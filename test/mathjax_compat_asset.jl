@@ -200,7 +200,7 @@ using Test, PlotlySupply
         uri = PlotlySupply._plotlyjs_render_asset_uri()
         @test occursin(uri, PlotlySupply._syncplot_html("font-live";autoplay=false,timeout_s=1.0))
         @test occursin(uri, PlotlySupply._export_window_html("font-export"))
-        @test PlotlySupply._plotlyjs_asset_uri() != uri
+        @test PlotlySupply._file_uri(PlotlySupply._plotlyjs_asset_path()) != uri
         p = plot_scatter(0:2, 0:2;legend=raw"$\mathit{Field}$",fontsize=18)
         before = savefig(p;format="json")
         exported = String(savefig(p;format="html"))

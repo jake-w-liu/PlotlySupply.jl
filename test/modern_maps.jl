@@ -22,7 +22,7 @@ PlotlyBase.JSON.lower(trace::_ModernMapCustomTrace) = trace.fields
         @test PlotlyBase.plotly_version() == "2.35.2"
 
         asset = PlotlySupply._plotlyjs_asset_path()
-        asset_uri = PlotlySupply._plotlyjs_asset_uri()
+        asset_uri = PlotlySupply._file_uri(PlotlySupply._plotlyjs_asset_path())
         render_uri = PlotlySupply._plotlyjs_render_asset_uri()
         @test isfile(asset)
         @test filesize(asset) > 4_000_000

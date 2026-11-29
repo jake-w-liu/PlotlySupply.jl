@@ -1319,8 +1319,11 @@ end
 	# does (measured 807 vs 810 B per triangle on this mesh); boxing the cell
 	# values into Any[] cost 883 (ratio 1.094).
 	cellv = sin.(1:size(T, 1)) .+ 0.0
+	# One measurement of each moved by about 3 % from call to call (12.25 to
+	# 12.45 MB, tests-ci-r2-03), so each side takes its least of several
+	# calls; the bound keeps its margin over that noise.
 	plot_tripcolor(px, py, T, cellv); plot_tripcolor(px, py, T, v)
-	per_cell = @allocated plot_tripcolor(px, py, T, cellv)
-	per_node = @allocated plot_tripcolor(px, py, T, v)
+	per_cell = minimum(_ -> @allocated(plot_tripcolor(px, py, T, cellv)), 1:7)
+	per_node = minimum(_ -> @allocated(plot_tripcolor(px, py, T, v)), 1:7)
 	@test per_cell / per_node < 1.04
 end

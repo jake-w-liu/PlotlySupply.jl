@@ -247,8 +247,16 @@ const _JSON_NONFINITE_AS_NULL = (allownan = true, nan = "null", inf = "null", ni
 # two-argument method is `json(filename, obj)`, which would bypass the
 # figure methods).
 if _JSON_IS_OWN
-	json(p::Plot; kwargs...) = PlotlyBase.JSON.json(p; _JSON_NONFINITE_AS_NULL..., kwargs...)
-	json(io::IO, p::Plot; kwargs...) = PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+	# JSON.jl's writer keywords (the fields of its `WriteOptions`, `pretty`
+	# included); any other keyword reached JSON.jl as a MethodError.
+	const _JSON_WRITE_KEYWORDS = isdefined(PlotlyBase.JSON, :WriteOptions) ?
+		Tuple(unique((:pretty, fieldnames(PlotlyBase.JSON.WriteOptions)...))) : nothing
+	_check_json_keywords(kwargs) =
+		_JSON_WRITE_KEYWORDS === nothing ? nothing : _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
+	json(p::Plot; kwargs...) = (_check_json_keywords(kwargs);
+		PlotlyBase.JSON.json(p; _JSON_NONFINITE_AS_NULL..., kwargs...))
+	json(io::IO, p::Plot; kwargs...) = (_check_json_keywords(kwargs);
+		PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL..., kwargs...))
 	json(sp::SyncPlot; kwargs...) = json(sp.plot; kwargs...)
 	json(io::IO, sp::SyncPlot; kwargs...) = json(io, sp.plot; kwargs...)
 	json(sf::SubplotFigure; kwargs...) = json(getfield(sf, :fig); kwargs...)
@@ -275,6 +283,8 @@ function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwa
 	lowercase(splitext(filename)[2]) == ".json" || throw(ArgumentError(
 		"savejson: the file name must end in .json; use savefig for other formats.",
 	))
+	# The destination is checked here so its errors name savejson.
+	_resolve_savefig_target(filename; who = "savejson")
 	savefig(filename, p; format = "json")
 	return p
 end
@@ -329,7 +339,21 @@ struct _PreparedRendererExport
 	layout_js::String
 	config_js::String
 	options::_ExportOptions
+	# Some text may hold math (a `\$...\$` pair): the export window loads
+	# MathJax before drawing it.
+	math::Bool
 end
+
+_PreparedRendererExport(data_js::String, layout_js::String, config_js::String, options::_ExportOptions) =
+	_PreparedRendererExport(
+		data_js, layout_js, config_js, options,
+		occursin(_HTML_MATH_PATTERN, layout_js) || occursin(_HTML_MATH_PATTERN, data_js),
+	)
+
+# The line of a draw script that loads MathJax (once per window) before a
+# figure with math is drawn (`_mathjax_lazy_loader_script`).
+_export_mathjax_js(prepared::_PreparedRendererExport) =
+	prepared.math ? "    await window.__plotlysupplyLoadMathJax();\n" : ""
 
 struct _PreparedDocumentExport
 	plot::Plot
@@ -684,7 +708,16 @@ function _apply_export_background!(layout::AbstractDict, data::AbstractVector, b
 			push!(subplots, String(reference))
 	end
 	for name in subplots
-		_lowered_set!(_lowered_child!(layout, Symbol(name)), :bgcolor, background)
+		subplot = _lowered_child!(layout, Symbol(name))
+		_lowered_set!(subplot, :bgcolor, background)
+		# A 3-D scene also draws an opaque pane behind each axis (the
+		# templates' `showbackground = true` with a white `backgroundcolor`):
+		# under :transparent the panes are not drawn (exp-02).
+		if startswith(name, "scene")
+			for axis in (:xaxis, :yaxis, :zaxis)
+				_lowered_set!(_lowered_child!(subplot, axis), :showbackground, false)
+			end
+		end
 	end
 	return layout
 end
@@ -1195,7 +1228,7 @@ $(_EXPORT_RESET_DIV_JS)
       if ($(_json_js(raster))) { if (scale > 1) config.plotGlPixelRatio = Math.min(4, 2 * scale); }
       else config.plotGlPixelRatio = 4;
     }
-    const figure = {data: $(prepared.data_js), layout: layout, config: config};
+$(_export_mathjax_js(prepared))    const figure = {data: $(prepared.data_js), layout: layout, config: config};
 """
 	body = if !raster
 		# imageDataOnly: the SVG markup itself, not plotly.js's
@@ -1230,7 +1263,11 @@ $(_RENDERER_RESULT_HANDOFF_JS)
     const canvas = document.createElement('canvas');
     canvas.width = pixelsW;
     canvas.height = pixelsH;
-    const ctx = canvas.getContext('2d');
+    // A CPU-backed canvas (willReadFrequently): the GPU-rasterized default
+    // drew the same SVG with 13-54 different edge pixels depending on what
+    // the window drew before (platform-deps-r2-02); this one draws it
+    // identically every time.
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
     if (!ctx || canvas.width !== pixelsW || canvas.height !== pixelsH) {
       return 'data:,';
     }
@@ -1362,11 +1399,11 @@ function _wait_for_pdf_job(ec, app, job_id::String; timeout_s::Real)
 	while (time_ns() - start_ns) / 1.0e9 < timeout
 		status = _ec_run(ec, app, status_js)
 		status === nothing &&
-			error("printToPDF job '$job_id' disappeared before completion")
+			error("savefig: the printToPDF job '$job_id' disappeared before completion")
 		if _pdf_status_field(status, :done) === true
 			err = _pdf_status_field(status, :error)
 			if err !== nothing && err !== false && err != ""
-				error("printToPDF failed: $err")
+				error("savefig: printToPDF failed: $err")
 			end
 			return nothing
 		end
@@ -1374,10 +1411,12 @@ function _wait_for_pdf_job(ec, app, job_id::String; timeout_s::Real)
 		remaining = timeout - elapsed
 		remaining > 0 && sleep(min(0.05, remaining))
 	end
-	error(
-		"printToPDF timed out after $(timeout)s; pass a larger `timeout` " *
-		"(seconds) to savefig.",
-	)
+	# Like the svg/png/eps renderer timeouts (export-06): the window is retired
+	# by `_export_outputs`, and the caller gets an ErrorException naming savefig.
+	throw(_ExportTimeoutError(
+		"savefig: printToPDF timed out after $(timeout) s; pass a larger `timeout` " *
+		"(seconds) to savefig if the figure is just slow to print.",
+	))
 end
 
 function _delete_pdf_job(ec, app, job_id::String)
@@ -1749,7 +1788,7 @@ $(_EXPORT_RESET_DIV_JS)
     // embedded at the largest ratio (384 ppi at the page size, above the 300
     // dpi journals ask for), whatever `scale` is.
     if (config.plotGlPixelRatio == null) config.plotGlPixelRatio = 4;
-    await Plotly.newPlot(div, $(prepared.data_js), layout, config);
+$(_export_mathjax_js(prepared))    await Plotly.newPlot(div, $(prepared.data_js), layout, config);
 $(_SHARPEN_PIXELATED_IMAGES_JS)
 $(_FLATTEN_COLORBAR_GRADIENTS_JS)
 $(flatten_translucency ? _FLATTEN_TRANSLUCENCY_JS : "")
@@ -1868,10 +1907,10 @@ function _capture_pdf_file(
 	try
 		result = _ec_run(ec, app, js_pdf)
 		result == "started" ||
-			error("printToPDF job '$job_id' failed to start (result: $result)")
+			error("savefig: the printToPDF job '$job_id' failed to start (result: $result)")
 		_wait_for_pdf_job(ec, app, job_id; timeout_s = timeout_s)
 		isfile(tmpfile) ||
-			error("printToPDF completed without writing its private output file")
+			error("savefig: printToPDF completed without writing its private output file")
 	catch
 		try
 			_delete_pdf_job(ec, app, job_id)
@@ -2067,6 +2106,114 @@ function _discard_captured_pdfs(captures)
 	return nothing
 end
 
+# ── Text an SVG can hold ─────────────────────────────────────────────
+# XML 1.0 allows tab, newline and carriage return below U+0020 and excludes
+# U+FFFE, U+FFFF and unpaired surrogates. plotly.js writes label text into the
+# SVG as it is, so a label with ESC (an ANSI colour code), BEL, NUL or U+FFFE
+# made an svg export write malformed XML and a png/jpeg/tiff export fail after
+# drawing with "the exported SVG could not be decoded" (exp-08). The renderer
+# payload (the figure's JSON: every text of data and layout) is checked before
+# anything is drawn.
+
+_xml_forbidden_codepoint(cp::UInt32) =
+	(cp < 0x20 && !(cp == 0x09 || cp == 0x0a || cp == 0x0d)) || cp == 0xfffe || cp == 0xffff
+
+function _hex4(bytes, i::Int)
+	value = UInt32(0)
+	for k in i:(i + 3)
+		b = bytes[k]
+		digit = UInt8('0') <= b <= UInt8('9') ? b - UInt8('0') :
+			UInt8('a') <= b <= UInt8('f') ? b - UInt8('a') + 0x0a :
+			UInt8('A') <= b <= UInt8('F') ? b - UInt8('A') + 0x0a : nothing
+		digit === nothing && return nothing
+		value = (value << 4) | UInt32(digit)
+	end
+	return value
+end
+
+# The byte index and code point of the first character in the JSON text
+# `json` that XML cannot hold, or `nothing`. JSON writes control characters as
+# `\\uXXXX` escapes; U+FFFE/U+FFFF appear as their UTF-8 bytes.
+function _xml_forbidden_in_json(json::AbstractString)
+	bytes = codeunits(json)
+	n = length(bytes)
+	i = 1
+	@inbounds while i <= n
+		b = bytes[i]
+		if b == UInt8('\\') && i < n
+			if bytes[i + 1] == UInt8('u') && i + 5 <= n
+				cp = _hex4(bytes, i + 2)
+				if cp !== nothing
+					if 0xd800 <= cp <= 0xdbff
+						low = (i + 11 <= n && bytes[i + 6] == UInt8('\\') && bytes[i + 7] == UInt8('u')) ?
+							_hex4(bytes, i + 8) : nothing
+						(low !== nothing && 0xdc00 <= low <= 0xdfff) || return (i, cp)
+						i += 12
+						continue
+					end
+					(0xdc00 <= cp <= 0xdfff || _xml_forbidden_codepoint(cp)) && return (i, cp)
+				end
+				i += 6
+				continue
+			end
+			i += 2
+			continue
+		elseif b == 0xef && i + 2 <= n && bytes[i + 1] == 0xbf && (bytes[i + 2] == 0xbe || bytes[i + 2] == 0xbf)
+			return (i, bytes[i + 2] == 0xbe ? UInt32(0xfffe) : UInt32(0xffff))
+		end
+		i += 1
+	end
+	return nothing
+end
+
+# The JSON string literal of `json` that contains byte `at`, decoded.
+function _json_string_around(json::AbstractString, at::Int)
+	bytes = codeunits(json)
+	start = at
+	while start > 1
+		start -= 1
+		if bytes[start] == UInt8('"')
+			backslashes = 0
+			k = start - 1
+			while k >= 1 && bytes[k] == UInt8('\\')
+				backslashes += 1
+				k -= 1
+			end
+			iseven(backslashes) && break
+		end
+	end
+	stop = at
+	while stop < length(bytes)
+		stop += 1
+		bytes[stop] == UInt8('\\') && (stop += 1; continue)
+		bytes[stop] == UInt8('"') && break
+	end
+	literal = String(bytes[start:stop])
+	return try
+		PlotlyBase.JSON.parse(literal)
+	catch
+		literal
+	end
+end
+
+function _check_xml_text(prepared::_PreparedRendererExport)
+	for json in (prepared.layout_js, prepared.data_js)
+		found = _xml_forbidden_in_json(json)
+		found === nothing && continue
+		at, cp = found
+		text = _json_string_around(json, at)
+		shown = text isa AbstractString && length(text) > 60 ? first(text, 60) * "…" : text
+		code = "U+" * uppercase(string(cp; base = 16, pad = 4))
+		throw(ArgumentError(
+			"savefig: the text $(repr(shown)) contains $(code), a character an SVG (and " *
+			"so an svg, png, jpeg or tiff export) cannot hold" *
+			(cp == 0x1b ? " (an ANSI colour code? `replace(s, r\"\\e\\[[0-9;]*m\" => \"\")` removes them)" : "") *
+			"; remove it from the figure's text.",
+		))
+	end
+	return nothing
+end
+
 # Produce the bytes of every format in `formats` (each drawn once). Decoding,
 # post-processing and Ghostscript run after the export lock is released.
 function _export_outputs(
@@ -2092,6 +2239,8 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
+	# svg and the rasters (drawn from the serialized SVG) need text XML can hold.
+	isempty(image_formats) || _check_xml_text(renderer)
 
 	urls, captures = _with_export_window(
 		state;
@@ -2122,7 +2271,17 @@ function _export_outputs(
 			# A request abandoned by an interrupt leaves the page drawing its
 			# figure: the next export uses a fresh window, retired once the
 			# connection has caught up (electron_channel.jl).
-			_ec_owed(app) > 0 && (state.ready = false)
+			if _ec_owed(app) > 0
+				state.ready = false
+			elseif !(err isa InterruptException)
+				# A renderer failure (plotly.js threw while drawing) can leave
+				# the page broken for later figures: after an all-NaN surface
+				# failed in WebGL, every later surface export failed with
+				# "Cannot set properties of null" (threed-live-r2-03). The next
+				# export draws in a fresh window.
+				_retire_export_window_locked!(state; throw_errors = false)
+				state.ready = false
+			end
 			rethrow()
 		end
 	end
@@ -2182,26 +2341,30 @@ end
 # Resolve the file a savefig destination really names: symbolic links are
 # followed (so the link survives and its target is written), and the
 # destination must be a regular file or not exist, inside an existing directory.
-function _resolve_savefig_target(filename::AbstractString)
+# `who` is the function the user called (`savefig`, `savejson`).
+function _resolve_savefig_target(filename::AbstractString; who::AbstractString = "savefig")
+	isempty(filename) && throw(ArgumentError("$(who): the file name is empty."))
 	target = abspath(filename)
 	hops = 0
 	while islink(target)
 		# Same bound as the kernel's MAXSYMLINKS on Linux.
 		hops += 1
 		hops > 40 && throw(ArgumentError(
-			"savefig: too many levels of symbolic links: $(repr(filename))",
+			"$(who): too many levels of symbolic links: $(repr(filename))",
 		))
 		link = readlink(target)
 		target = isabspath(link) ? link : normpath(joinpath(dirname(target), link))
 	end
 	isdir(target) &&
-		throw(ArgumentError("savefig: destination is a directory: $filename"))
+		throw(ArgumentError("$(who): destination is a directory: $(repr(filename))"))
 	ispath(target) && !isfile(target) && throw(ArgumentError(
-		"savefig: destination exists and is not a regular file: $(repr(filename))",
+		"$(who): destination exists and is not a regular file: $(repr(filename))",
 	))
 	parent = dirname(target)
 	isdir(parent) || throw(ArgumentError(
-		"savefig: destination directory does not exist: $(repr(parent))",
+		ispath(parent) ?
+			"$(who): the destination's parent is not a directory: $(repr(parent))" :
+			"$(who): destination directory does not exist: $(repr(parent))",
 	))
 	return target
 end
@@ -2468,7 +2631,9 @@ What each file contains:
 - `background = nothing`: figure background. `nothing` keeps the figure's own
   colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`)
   sets the paper background; `:transparent` clears the paper, plot-area and
-  3-D scene/polar/ternary/geo backgrounds (useful for png and svg).
+  3-D scene/polar/ternary/geo backgrounds, and leaves out the 3-D axis panes
+  (`showbackground`), so nothing opaque remains behind the data (useful for
+  png and svg).
 - `tight::Bool = false`: apply [`tight_layout!`](@ref) to the export copy, which
   trims the margins to the labels.
 - `timeout::Real = $(Int(_DEFAULT_EXPORT_TIMEOUT_S))`: seconds allowed for each
@@ -2561,6 +2726,8 @@ function PlotlyBase.savejson(sp::SyncPlot, filename::AbstractString; kwargs...)
 	lowercase(splitext(filename)[2]) == ".json" || throw(ArgumentError(
 		"savejson: the file name must end in .json; use savefig for other formats.",
 	))
+	# The destination is checked here so its errors name savejson.
+	_resolve_savefig_target(filename; who = "savejson")
 	savefig(filename, sp.plot; format = "json")
 	return sp.plot
 end
@@ -2608,20 +2775,57 @@ function _check_add_trace_cell(p::Plot, trace::GenericTrace, row, col)
 	))
 end
 
+# PlotlyBase's `row`/`col`/`secondary_y` of `add_trace!` on a Plot, checked
+# before anything changes (PlotlyBase raised a BoundsError for an index below
+# 1, only logged an unknown string and added the trace anyway, and raised its
+# own ErrorException for `secondary_y` on a cell without a secondary axis).
+# Returns `(row, col)` in the types PlotlyBase takes: "all" (also for `:`), an
+# `Int` or a `Vector{Int}`.
+function _check_add_trace_target(p::Plot, row, col, secondary_y)
+	secondary_y isa Bool || throw(ArgumentError(
+		"add_trace!: `secondary_y` must be true or false; got $(repr(secondary_y)).",
+	))
+	subplots = p.layout.subplots
+	grid = subplots === nothing ? nothing : subplots.grid_ref
+	(grid isa AbstractMatrix && !isempty(grid)) || throw(ArgumentError(
+		"add_trace!: the figure has no subplot grid to place the trace in; use " *
+		"`addtraces!(p, trace)` or `push!(p.data, trace)`.",
+	))
+	rows = _verb_plot_indices(row, size(grid, 1), "row", "add_trace!")
+	cols = _verb_plot_indices(col, size(grid, 2), "col", "add_trace!")
+	for c in cols, r in rows
+		(isassigned(grid, r, c) && !isempty(grid[r, c])) || throw(ArgumentError(
+			"add_trace!: subplot cell ($(r), $(c)) is empty (a `nothing` spec or a cell " *
+			"covered by a spanning one); select a cell that has axes.",
+		))
+		secondary_y && length(grid[r, c]) < 2 && throw(ArgumentError(
+			"add_trace!: `secondary_y = true` needs a secondary y axis in cell ($(r), $(c)); " *
+			"create the grid with `make_subplots(...; specs = ...)` and " *
+			"`Spec(secondary_y = true)` for that cell.",
+		))
+	end
+	normal(value, indices) = (value isa Colon || value isa AbstractString) ? "all" :
+		value isa Integer ? Int(value) : indices
+	return normal(row, rows), normal(col, cols)
+end
+
 function _invoke_plot_add_trace!(
 	p::Plot,
 	trace::GenericTrace;
 	kw...,
 )
 	_compat_reject_keywords("add_trace!", kw, (:row, :col, :secondary_y))
-	_check_add_trace_cell(p, trace, get(kw, :row, 1), get(kw, :col, 1))
+	row, col = _check_add_trace_target(p, get(kw, :row, 1), get(kw, :col, 1), get(kw, :secondary_y, false))
+	_check_add_trace_cell(p, trace, row, col)
 	try
 		return invoke(
 			PlotlyBase.add_trace!,
 			Tuple{Plot,GenericTrace},
 			p,
 			trace;
-			kw...,
+			row = row,
+			col = col,
+			secondary_y = get(kw, :secondary_y, false),
 		)
 	catch err
 		# PlotlyBase reports a cell outside the grid as a plain ErrorException.
@@ -2923,23 +3127,274 @@ const _PLOTLY_SHAPE_ATTRIBUTES = (
 # What the recession table and the target axes decide for every band.
 const _RECESSION_BAND_GEOMETRY = (:type, :path, :x0, :x1, :y0, :y1, :xref, :yref)
 
-# A style override of `add_recession_bands!` names a shape attribute, alone or
-# as the head of a nested name (`line_width`, `label_text`), and leaves the
-# band geometry alone; anything else is an ArgumentError before any change.
-function _check_recession_band_overrides(overrides, who::AbstractString)
-	for key in keys(overrides)
-		head = Symbol(first(split(String(key), '_')))
-		head in _PLOTLY_SHAPE_ATTRIBUTES || throw(ArgumentError(
-			"$(who): `$(key)` is not a shape attribute; the band style takes " *
-			"plotly shape attributes such as `fillcolor`, `opacity`, `layer` or " *
-			"`line_color`.",
-		))
-		head in _RECESSION_BAND_GEOMETRY && throw(ArgumentError(
-			"$(who): `$(key)` is set by the recession table and the target axes; " *
-			"the keywords style the bands.",
-		))
+# ── Layout shape and image attributes: names and values ──────────────
+# The schema of the bundled plotly.js 2.35.2 (`Plotly.PlotSchema.get().layout.
+# layoutAttributes.shapes.items.shape` and `.images.items.image`, without the
+# `editType`/`role` bookkeeping entries): each attribute maps to the kind of
+# value it takes, a tuple of its enumerated values, or the schema of a nested
+# object. plotly.js silently ignores an unknown name and drops an invalid
+# value (or draws its default), so a typo would do nothing (D5): every
+# attribute a shape/image verb writes is checked here first.
+const _PLOTLY_FONT_SCHEMA = Dict{Symbol, Any}(
+	:color => :color,
+	:family => :string,
+	:lineposition => :lineposition,
+	:shadow => :string,
+	:size => :positive,
+	:style => ("normal", "italic"),
+	:textcase => ("normal", "word caps", "upper", "lower"),
+	:variant => ("normal", "small-caps", "all-small-caps", "all-petite-caps", "petite-caps", "unicase"),
+	:weight => :fontweight,
+)
+const _PLOTLY_SHAPE_SCHEMA = Dict{Symbol, Any}(
+	:editable => :bool,
+	:fillcolor => :color,
+	:fillrule => ("evenodd", "nonzero"),
+	:label => Dict{Symbol, Any}(
+		:font => _PLOTLY_FONT_SCHEMA,
+		:padding => :nonnegative,
+		:text => :string,
+		:textangle => :angle,
+		:textposition => ("top left", "top center", "top right", "middle left", "middle center",
+			"middle right", "bottom left", "bottom center", "bottom right", "start", "middle", "end"),
+		:texttemplate => :string,
+		:xanchor => ("auto", "left", "center", "right"),
+		:yanchor => ("top", "middle", "bottom"),
+	),
+	:layer => ("below", "above", "between"),
+	:legend => :legend,
+	:legendgroup => :string,
+	:legendgrouptitle => Dict{Symbol, Any}(:font => _PLOTLY_FONT_SCHEMA, :text => :string),
+	:legendrank => :real,
+	:legendwidth => :nonnegative,
+	:line => Dict{Symbol, Any}(:color => :color, :dash => :dash, :width => :nonnegative),
+	:name => :string,
+	:opacity => :fraction,
+	:path => :string,
+	:showlegend => :bool,
+	:templateitemname => :string,
+	:type => ("circle", "rect", "path", "line"),
+	:visible => :visible,
+	:x0 => :coordinate, :x1 => :coordinate, :xanchor => :coordinate,
+	:x0shift => :shift, :x1shift => :shift,
+	:xref => :string, :xsizemode => ("scaled", "pixel"),
+	:y0 => :coordinate, :y1 => :coordinate, :yanchor => :coordinate,
+	:y0shift => :shift, :y1shift => :shift,
+	:yref => :string, :ysizemode => ("scaled", "pixel"),
+)
+const _PLOTLY_IMAGE_SCHEMA = Dict{Symbol, Any}(
+	:layer => ("below", "above"),
+	:name => :string,
+	:opacity => :fraction,
+	:sizex => :positive,
+	:sizey => :positive,
+	:sizing => ("fill", "contain", "stretch"),
+	:source => :string,
+	:templateitemname => :string,
+	:visible => :bool,
+	:x => :coordinate,
+	:xanchor => ("left", "center", "right"),
+	:xref => :string,
+	:y => :coordinate,
+	:yanchor => ("top", "middle", "bottom"),
+	:yref => :string,
+)
+const _PLOTLY_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+# plotly.js also accepts an explicit dash-length list ("5px,10px,2px", "5%,2%").
+const _PLOTLY_DASH_LENGTHS = r"^\s*\d+(\.\d+)?(px|%)?\s*(,\s*\d+(\.\d+)?(px|%)?\s*)*$"
+
+_plotly_attr_number(v) = v isa Real && !(v isa Bool) && isfinite(v)
+
+# A coordinate of a shape or image: a finite number, a date or a category
+# (string or Symbol). `nothing`, `missing`, Bool, NaN/Inf, vectors and other
+# objects would draw nothing or be written as garbage.
+_plotly_attr_coordinate(v) =
+	_plotly_attr_number(v) || v isa AbstractString || v isa Symbol || v isa Dates.Date || v isa Dates.DateTime
+
+_plotly_attr_bad(who::AbstractString, path::AbstractString, wants::AbstractString, value) =
+	ArgumentError("$(who): `$(path)` must be $(wants); got $(repr(value)).")
+
+_plotly_attr_text(value) = value isa Symbol ? String(value) : value
+
+# The value of the attribute `path` (of kind `kind`) as it is written:
+# colours as `_color_option` writes them (a matplotlib grey level becomes
+# "#RRGGBB"), Symbols of enumerated values as Strings, the rest unchanged.
+function _plotly_attr_value(kind, value, who::AbstractString, path::AbstractString)
+	if kind isa Tuple
+		text = _plotly_attr_text(value)
+		(text isa AbstractString && text in kind) ||
+			throw(_plotly_attr_bad(who, path, "one of $(join(repr.(kind), ", "))", value))
+		return String(text)
+	elseif kind === :color
+		(value isa AbstractString || value isa Symbol || value isa Colors.Colorant) ||
+			throw(_plotly_attr_bad(who, path, "a colour (a CSS colour string, Symbol or Colorant)", value))
+		return _color_option_scalar(value, who, path)
+	elseif kind === :string
+		value isa AbstractString || throw(_plotly_attr_bad(who, path, "a string", value))
+	elseif kind === :bool
+		value isa Bool || throw(_plotly_attr_bad(who, path, "true or false", value))
+	elseif kind === :visible
+		(value isa Bool || _plotly_attr_text(value) == "legendonly") ||
+			throw(_plotly_attr_bad(who, path, "true, false or \"legendonly\"", value))
+		return value isa Bool ? value : "legendonly"
+	elseif kind === :coordinate
+		_plotly_attr_coordinate(value) ||
+			throw(_plotly_attr_bad(who, path, "a finite number, a date or a category value", value))
+	elseif kind === :real
+		_plotly_attr_number(value) || throw(_plotly_attr_bad(who, path, "a finite number", value))
+	elseif kind === :fraction
+		(_plotly_attr_number(value) && 0 <= value <= 1) ||
+			throw(_plotly_attr_bad(who, path, "a number in [0, 1]", value))
+	elseif kind === :shift
+		(_plotly_attr_number(value) && -1 <= value <= 1) ||
+			throw(_plotly_attr_bad(who, path, "a number in [-1, 1]", value))
+	elseif kind === :nonnegative
+		(_plotly_attr_number(value) && value >= 0) ||
+			throw(_plotly_attr_bad(who, path, "a finite number >= 0", value))
+	elseif kind === :positive
+		(_plotly_attr_number(value) && value > 0) ||
+			throw(_plotly_attr_bad(who, path, "a finite number > 0", value))
+	elseif kind === :angle
+		(_plotly_attr_number(value) || _plotly_attr_text(value) == "auto") ||
+			throw(_plotly_attr_bad(who, path, "an angle in degrees or \"auto\"", value))
+		return _plotly_attr_text(value)
+	elseif kind === :dash
+		text = _plotly_attr_text(value)
+		(text isa AbstractString && (text in _PLOTLY_DASH_NAMES || occursin(_PLOTLY_DASH_LENGTHS, text))) ||
+			throw(_plotly_attr_bad(who, path, "one of $(join(repr.(_PLOTLY_DASH_NAMES), ", ")) " *
+				"or a dash-length list such as \"5px,10px\"", value))
+		return String(text)
+	elseif kind === :legend
+		text = _plotly_attr_text(value)
+		(text isa AbstractString && occursin(r"^legend([2-9]|[1-9][0-9]+)?$", text)) ||
+			throw(_plotly_attr_bad(who, path, "a legend id (\"legend\", \"legend2\", ...)", value))
+		return String(text)
+	elseif kind === :fontweight
+		text = _plotly_attr_text(value)
+		(text == "normal" || text == "bold" || (_plotly_attr_number(value) && 1 <= value <= 1000)) ||
+			throw(_plotly_attr_bad(who, path, "\"normal\", \"bold\" or a number in [1, 1000]", value))
+		return text
+	elseif kind === :lineposition
+		text = _plotly_attr_text(value)
+		ok = text isa AbstractString && (text == "none" ||
+			(!isempty(text) && all(in(("under", "over", "through")), split(text, '+'))))
+		ok || throw(_plotly_attr_bad(who, path,
+			"\"none\" or a '+'-joined list of \"under\", \"over\" and \"through\"", value))
+		return String(text)
+	else
+		throw(ArgumentError("$(who): internal error: unknown attribute kind $(repr(kind))."))
 	end
-	return nothing
+	return value
+end
+
+# The names of a plotly attribute key: PlotlyBase spells a nested attribute
+# with underscores (`line_color`), plotly with dots ("line.color").
+_plotly_attr_parts(key) = Symbol[Symbol(part) for part in split(String(key), ('_', '.'))]
+
+# Write the attribute `parts` (= `value`) into the nested Dict `out`,
+# validated against `schema`; `prefix` is the path of `out` for messages.
+function _plotly_attr_put!(
+	out::Dict{Symbol, Any},
+	schema::AbstractDict,
+	parts::Vector{Symbol},
+	value,
+	who::AbstractString,
+	what::AbstractString,
+	prefix::AbstractString,
+)
+	name = parts[1]
+	path = isempty(prefix) ? String(name) : string(prefix, "_", name)
+	kind = get(schema, name, nothing)
+	kind === nothing && throw(ArgumentError(
+		"$(who): `$(path)` is not $(what) attribute; the valid names " *
+		"$(isempty(prefix) ? "" : "under `$(prefix)` ")are " *
+		"$(join(sort!(String.(collect(keys(schema)))), ", ")).",
+	))
+	if kind isa AbstractDict
+		child = get(out, name, nothing)
+		child isa Dict{Symbol, Any} || (child = out[name] = Dict{Symbol, Any}())
+		if length(parts) > 1
+			_plotly_attr_put!(child, kind, parts[2:end], value, who, what, path)
+		else
+			fields = value isa PlotlyBase.AbstractPlotlyAttribute ? value.fields : value
+			fields isa AbstractDict || throw(_plotly_attr_bad(who, path,
+				"an `attr(...)` or Dict of its sub-attributes " *
+				"($(join(sort!(String.(collect(keys(kind)))), ", ")))", value))
+			for (key, inner) in fields
+				(key isa Symbol || key isa AbstractString) || throw(_plotly_attr_bad(who, path,
+					"keyed by attribute names", key))
+				_plotly_attr_put!(child, kind, _plotly_attr_parts(key), inner, who, what, path)
+			end
+		end
+		return out
+	end
+	length(parts) == 1 || throw(ArgumentError(
+		"$(who): `$(path)` takes a value, not sub-attributes " *
+		"(got `$(prefix)$(isempty(prefix) ? "" : "_")$(join(String.(parts), "_"))`).",
+	))
+	out[name] = _plotly_attr_value(kind, value, who, path)
+	return out
+end
+
+"""
+	_checked_plotly_attributes(pairs, schema, who, what; geometry = (), geometry_reason) -> Dict{Symbol,Any}
+
+Validate the attributes `pairs` (keyword arguments or the fields of a shape or
+image: `key => value`, a nested name spelt `line_color`, "line.color" or as a
+nested `attr(...)`/Dict) against the plotly.js `schema` and return them as the
+nested `Dict` that is written. An unknown name, a sub-attribute of a plain
+attribute, a value of the wrong kind or out of range, and a name listed in
+`geometry` (set by the verb itself) are `ArgumentError`s naming `who`.
+"""
+function _checked_plotly_attributes(
+	pairs,
+	schema::AbstractDict,
+	who::AbstractString,
+	what::AbstractString;
+	geometry = (),
+	geometry_reason::AbstractString = "set by the verb",
+)
+	out = Dict{Symbol, Any}()
+	for (key, value) in pairs
+		(key isa Symbol || key isa AbstractString) || throw(ArgumentError(
+			"$(who): attribute names must be Symbols or strings; got $(repr(key)).",
+		))
+		parts = _plotly_attr_parts(key)
+		parts[1] in geometry && throw(ArgumentError("$(who): `$(key)` is $(geometry_reason)."))
+		_plotly_attr_put!(out, schema, parts, value, who, what, "")
+	end
+	return out
+end
+
+# A style override of `add_recession_bands!` is a shape attribute (alone or
+# nested: `line_width`, `label_text`) with a valid value, and leaves the band
+# geometry alone; anything else is an ArgumentError before any change.
+# Returns the overrides as they are written (a nested Dict).
+_check_recession_band_overrides(overrides, who::AbstractString) = _checked_plotly_attributes(
+	pairs(overrides), _PLOTLY_SHAPE_SCHEMA, who, "a shape";
+	geometry = _RECESSION_BAND_GEOMETRY,
+	geometry_reason = "set by the recession table and the target axes; the keywords style the bands",
+)
+
+# Write the nested attribute Dict `attrs` into `fields`, merging nested
+# objects (the item keeps its other sub-attributes).
+function _merge_plotly_attributes!(fields::AbstractDict, attrs::AbstractDict)
+	for (key, value) in attrs
+		if value isa AbstractDict
+			current = get(fields, key, nothing)
+			target = if current isa AbstractDict
+				current
+			elseif current isa PlotlyBase.AbstractPlotlyAttribute
+				current.fields
+			else
+				fields[key] = Dict{Symbol, Any}()
+			end
+			_merge_plotly_attributes!(target, value)
+		else
+			fields[key] = value
+		end
+	end
+	return fields
 end
 
 # PlotlyBase's recession bands of `p` with the caller's style overrides.
@@ -2949,12 +3404,12 @@ end
 # `layer = "below"`) and each override is written onto every band here.
 # `nothing` when no trace has date x values.
 function _recession_band_shapes_styled(p::Plot, overrides, who::AbstractString)
-	_check_recession_band_overrides(overrides, who)
+	attrs = _check_recession_band_overrides(overrides, who)
 	bands = PlotlyBase._recession_band_shapes(p)
 	bands === nothing && return nothing
 	items = bands isa AbstractVector ? bands : [bands]
-	for item in items, (key, value) in pairs(overrides)
-		item[key] = value
+	for item in items
+		_merge_plotly_attributes!(item.fields, deepcopy(attrs))
 	end
 	return bands
 end
@@ -3421,8 +3876,11 @@ grid: `"all"` (the default), an index or a vector of indices; the item is
 added once per selected Cartesian (x/y) cell, on that cell's axes (blank and
 non-Cartesian cells are skipped). An index outside the grid, a single
 non-Cartesian cell, `show`, `secondary_y`, `inset`, `xref`/`yref` (set from
-the cell) and invalid coordinates are `ArgumentError`s, and the figure is left
-unchanged. On a [`SubplotFigure`](@ref) the call targets the active cell (or
+the cell), invalid coordinates (`nothing`, `missing`, `NaN`/`Inf`, values that
+are not numbers, dates or categories) and invalid shape/image attributes
+(checked against plotly.js's schema: an unknown or misspelt name such as
+`line_colour`, or a value of the wrong kind such as `opacity = 2`) are
+`ArgumentError`s, and the figure is left unchanged. On a [`SubplotFigure`](@ref) the call targets the active cell (or
 `row`/`col`, `secondary_y`, `inset`); see that method's documentation.
 """
 
@@ -3500,8 +3958,9 @@ Shade US recession bands (vertical spans) on a time-series `Plot` or
 [`SyncPlot`](@ref); `kwargs` style the bands: plotly shape attributes such as
 `fillcolor`, `opacity`, `layer` or `line_color` (defaults `fillcolor = "#E6E6E6"`,
 `opacity = 0.4`, `line_width = 0`, `layer = "below"`). A name that is no shape
-attribute, or one of the band geometry (`x0`, `x1`, `y0`, `y1`, `xref`, `yref`,
-`type`, `path`), is an `ArgumentError`.
+attribute (nested names included: `line_bogus`), a value of the wrong kind
+(`fillcolor = "nocolor"`, `opacity = 2`), or one of the band geometry (`x0`,
+`x1`, `y0`, `y1`, `xref`, `yref`, `type`, `path`), is an `ArgumentError`.
 `show`, `row`, `col`, `secondary_y` and `inset` are `ArgumentError`s on a
 `Plot`/`SyncPlot` (it has no cells to select).
 

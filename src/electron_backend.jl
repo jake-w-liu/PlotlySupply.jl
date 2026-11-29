@@ -46,7 +46,6 @@ function _plotlyjs_asset_path()
 	return path
 end
 
-_plotlyjs_asset_uri() = _file_uri(_plotlyjs_asset_path())
 
 function _validated_timeout_seconds(timeout_s::Real, operation::AbstractString)
 	timeout = try
@@ -200,9 +199,36 @@ function _electron_app_process(app)
 	return proc isa Base.Process ? proc : nothing
 end
 
+# Release what an owned application whose Electron process has exited still
+# holds: its connection and the stdin pipe of its process (2 file
+# descriptors). Its windows are gone with the process.
+function _release_dead_electron_app!(app, proc::Base.Process)
+	hasproperty(app, :exists) && (app.exists = false)
+	for io in (hasproperty(app, :connection) ? getproperty(app, :connection) : nothing, proc.in)
+		io isa IO || continue
+		try
+			close(io)
+		catch err
+			err isa Base.IOError || @warn "PlotlySupply: closing a pipe of an exited Electron application failed." exception = err
+		end
+	end
+	return nothing
+end
+
 function _record_owned_electron_app!(app)
 	_electron_app_process(app) === nothing && return nothing
 	lock(_OWNED_ELECTRON_APPS_LOCK) do
+		# Applications whose Electron process exited (it crashed or was
+		# killed, and a new one is being recorded in its place) are dropped
+		# and their pipes closed: they were kept, each with 2 open file
+		# descriptors, until Julia exited (mres-05).
+		filter!(_OWNED_ELECTRON_APPS) do owned
+			owned === app && return true
+			proc = _electron_app_process(owned)
+			(proc === nothing || !process_exited(proc)) && return true
+			_release_dead_electron_app!(owned, proc)
+			return false
+		end
 		any(owned -> owned === app, _OWNED_ELECTRON_APPS) ||
 			push!(_OWNED_ELECTRON_APPS, app)
 	end
@@ -1306,7 +1332,12 @@ function _plotlyjs_refresh_script(
 		_plotlyjs_newplot_script(model, sp.divid; autoplay = autoplay, purge = true)
 	else
 		divid_js = _json_js(sp.divid)
-		data_js = _json_js(data)
+		# A refresh re-sends every trace (Plotly.react). Its large numeric
+		# arrays go as typed arrays, as exports send them: about 11 characters
+		# per Float64 instead of about 19 written as JSON digits, and no digit
+		# parsing in the window (mres-06: a label change in a live grid with a
+		# 1000 x 1000 heatmap cost 283 MB as JSON text).
+		data_js = _json_js(_export_typed_arrays(Any[PlotlyBase.JSON.lower(trace) for trace in data]))
 		layout_js = _json_js(layout)
 		config_js = _json_js(model.config)
 		"""
@@ -1371,35 +1402,6 @@ function _run_plotlyjs_script!(
 	ec = _syncplot_backend(sp)
 	result = _ec_run(ec, sp.window, js)
 	_require_plotlyjs_success(result, operation)
-	return nothing
-end
-
-function _plotlyjs_command_script(sp::SyncPlot, command::Symbol)
-	command in (:redraw, :purge) ||
-		throw(ArgumentError("unsupported Plotly.js command: $command"))
-
-	divid_js = _json_js(sp.divid)
-	call_js = command === :redraw ?
-		"await Plotly.redraw(div);" :
-		"Plotly.purge(div);"
-	js = """
-(async function() {
-  if (typeof Plotly === "undefined") return "plotly-not-loaded";
-  const div = document.getElementById($divid_js);
-  if (!div) return "plot-div-not-found";
-  $call_js
-  return "ok";
-})();
-"""
-	return js
-end
-
-function _plotlyjs_command!(sp::SyncPlot, command::Symbol)
-	_require_open_syncplot_window(sp)
-	js = _plotlyjs_command_script(sp, command)
-	ec = _syncplot_backend(sp)
-	result = _ec_run(ec, sp.window, js)
-	_require_plotlyjs_success(result, string(command))
 	return nothing
 end
 
@@ -2235,7 +2237,10 @@ function _merge_raw_setter_dict!(
 	value_for = identity,
 )
 	property_paths = Pair{Vector{Symbol},Any}[]
-	for (key, value) in update
+	for (raw_key, value) in update
+		# A String key ("title.text", "opacity") names the same attribute as
+		# its Symbol (the fields are Symbol-keyed).
+		key = raw_key isa AbstractString ? Symbol(raw_key) : raw_key
 		path = _plotly_property_path(key, verb)
 		if path === nothing
 			fields[key] = value_for(value)
@@ -2296,8 +2301,14 @@ function _apply_restyle_setters!(
 	kwargs,
 	verb::Symbol,
 )
+	if trace isa GenericTrace && !all(key -> key isa Symbol, keys(update)) &&
+			all(key -> key isa Symbol || key isa AbstractString, keys(update))
+		# String keys ("opacity", "marker.color") name the same attributes as
+		# their Symbols; PlotlyBase has no method for them (MethodError).
+		update = Dict{Symbol, Any}(Symbol(key) => value for (key, value) in update)
+	end
 	if !(trace isa GenericTrace) || !all(key -> key isa Symbol, keys(update))
-		# Third-party traces and non-Symbol update keys keep PlotlyBase's own
+		# Third-party traces and other update keys keep PlotlyBase's own
 		# dispatch (including its errors).
 		restyle!(trace, position, update; kwargs...)
 		return trace
@@ -5573,8 +5584,9 @@ function _do_movetraces!(
 	src::AbstractVector{Int},
 	dest::AbstractVector{Int},
 )
-	length(src) == length(dest) || throw(DimensionMismatch(
-		"movetraces!: `src` and `dest` must contain the same number of indices.",
+	length(src) == length(dest) || throw(ArgumentError(
+		"movetraces!: `src` and `dest` must contain the same number of indices; " *
+		"got $(length(src)) and $(length(dest)).",
 	))
 	_check_trace_indices("movetraces!", p, src; unique = true)
 	_check_trace_indices("movetraces!", p, dest; unique = true)
@@ -5746,6 +5758,14 @@ end
 
 _trace_splice_tovec(value) = [[value]]
 _trace_splice_tovec(value::AbstractVector) = [value]
+# `update!(fig, update; layout, kwargs...)`: `update` holds trace attributes
+# (a Dict, or a trace index followed by one). Anything else reached the
+# internal `_do_update!` as a MethodError.
+_check_update_argument(update) = update isa AbstractDict || throw(ArgumentError(
+	"update!: expected a Dict of trace attributes (`update!(fig, Dict(:opacity => 0.5))`) " *
+	"or trace index(es) followed by one (`update!(fig, 1, Dict(...))`); got $(repr(update)).",
+))
+
 _trace_splice_tovec(value::AbstractVector{<:AbstractVector}) = value
 
 function _trace_splice_keyword_update(update)
@@ -8124,12 +8144,15 @@ function _prepare_full_model_mutation_transaction(
 	# the leaves it changed (Plotly.relayout), like `relayout!`: its cost follows
 	# the keys written, not the size of the figure. Anything the incremental
 	# path cannot express (renderer side effects, a replaced root) refreshes
-	# the whole figure as before.
+	# the whole figure as before. The traces are either shared (a scope that
+	# leaves data untouched) or each staged and compared here, so an unscoped
+	# mutation that wrote no trace (a SubplotFigure cell's `xlabel!`, whose
+	# finalize may write colorbars) qualifies too (mres-06: it re-sent a
+	# 1000 x 1000 heatmap, 283 MB, for a label).
 	layout_delta = nothing
 	if sp !== nothing &&
 			early_script === nothing &&
-			mutation_scope !== nothing &&
-			get(mutation_scope, :data_untouched, false) === true &&
+			(share_traces || length(staged_traces) == length(unique(objectid, p.data))) &&
 			!frames_changed && !config_changed &&
 			!replace_layout_root && !replace_data_root &&
 			!replace_frames_root && !replace_config_root &&
@@ -9344,6 +9367,7 @@ function PlotlyBase.update!(
 	layout = _CURRENT_PLOT_LAYOUT,
 	kwargs...,
 )
+	_check_update_argument(update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -10414,6 +10438,7 @@ function PlotlyBase.update!(
 	layout = _CURRENT_PLOT_LAYOUT,
 	kwargs...,
 )
+	_check_update_argument(update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -11171,6 +11196,41 @@ function _mathjax_head_html(
 		"\n  <script src=\"$(_MATHJAX_CDN_URL)\"></script>"
 end
 
+# The export window loads MathJax only when a figure with math is drawn
+# (`await window.__plotlysupplyLoadMathJax()` before `Plotly.newPlot`), so a
+# figure without math never waits on the CDN: a synchronous loader made the
+# first export of any figure wait for the CDN connection, about 70 s where a
+# firewall drops the packets (exp-07). The promise settles once MathJax has
+# finished starting up (its configuration above applied), or at once with
+# `false` when the script cannot be loaded; the figure is then drawn without
+# typeset math, as with the synchronous loader offline.
+function _mathjax_lazy_loader_script()
+	return """
+  <script>
+    window.__plotlysupplyLoadMathJax = (function () {
+      var pending = null;
+      return function () {
+        if (pending) return pending;
+        pending = new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = $(_json_js(_MATHJAX_CDN_URL));
+          script.onload = function () {
+            var hub = window.MathJax && window.MathJax.Hub;
+            if (hub && hub.Register) {
+              hub.Register.StartupHook('End', function () { resolve(true); });
+            } else {
+              resolve(false);
+            }
+          };
+          script.onerror = function () { resolve(false); };
+          document.head.appendChild(script);
+        });
+        return pending;
+      };
+    })();
+  </script>"""
+end
+
 function _export_window_html(
 	divid::String;
 	font::AbstractString = _mathjax_svg_font(),
@@ -11200,17 +11260,21 @@ function _export_window_html(
         max-width: 0 !important; max-height: 0 !important;
         overflow: hidden !important;
       }
-      /* plotly.js draws axis lines, ticks and grid lines with
-         shape-rendering: crispEdges, which Chromium prints as 0.12 pt
-         translucent hairlines; in print they keep their stroke width. */
-      #$divid .crisp { shape-rendering: geometricPrecision !important; }
+      /* plotly.js draws axis lines, ticks and grid lines (class .crisp)
+         and the legend and colorbar frames (a shape-rendering attribute)
+         with crispEdges, which Chromium prints as 0.12 pt translucent
+         hairlines; in print they keep their stroke width. */
+      #$divid .crisp,
+      #$divid [shape-rendering="crispEdges"],
+      #$divid [style*="crispEdges"] { shape-rendering: geometricPrecision !important; }
     }
   </style>
 </head>
 <body>
   <div id="$divid"></div>
   <script src="$plotlyjs_uri" charset="utf-8"></script>
-$(_mathjax_head_html(font; inherit_text_font = inherit_text_font))
+$(_mathjax_config_script(font; inherit_text_font = inherit_text_font))
+$(_mathjax_lazy_loader_script())
 </body>
 </html>
 """

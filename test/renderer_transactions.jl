@@ -3237,7 +3237,7 @@ PlotlyBase.JSON.lower(::_TransactionJSONFailure) =
     try
         @test_throws ArgumentError deletetraces!(sp, 3)
         @test_throws ArgumentError deletetraces!(sp, 1, 1)
-        @test_throws DimensionMismatch movetraces!(
+        @test_throws ArgumentError movetraces!(
             sp,
             [1],
             [1, 2],

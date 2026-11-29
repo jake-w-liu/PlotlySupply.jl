@@ -806,11 +806,17 @@ end
 	end
 end
 
+# The dry run executes every gallery script in full (about a sixth of the
+# suite's time): locally it runs when PLOTLYSUPPLY_TEST_GALLERY=1 is set; CI
+# sets it on every job (.github/workflows/CI.yml).
+const _RUN_GALLERY_DRY_RUN = get(ENV, "PLOTLYSUPPLY_TEST_GALLERY", "") == "1"
+
 @testset "the gallery runner runs every script (dry run) and reports failures" begin
 	runner = Module(:_GalleryRunner)
 	Base.include(runner, joinpath(_GALLERY_DIR, "runall.jl"))
 	args0 = copy(ARGS)
-	mktempdir() do out
+	_RUN_GALLERY_DRY_RUN || @info "docs_examples: the gallery dry run was skipped; set PLOTLYSUPPLY_TEST_GALLERY=1 to run it."
+	_RUN_GALLERY_DRY_RUN && mktempdir() do out
 		# Every script of the gallery is executed in full; savefig is a stand-in, nothing is rendered.
 		status = redirect_stdout(devnull) do
 			Base.invokelatest(runner.run_gallery, String[out]; render = false)

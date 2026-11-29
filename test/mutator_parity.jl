@@ -359,7 +359,11 @@ end
             :legend,
         ) == ["first", "second"]
 
-        target = Plot(scatter(x=[0], y=[0]), Layout())
+        # A trace of the figure's own subplot kind (a polar trace cannot join
+        # a Cartesian Plot, errors-inputs-r2-08).
+        target = string(expected.data[1][:type]) == "scatterpolar" ?
+            Plot(scatterpolar(r=[0], theta=[0]), Layout()) :
+            Plot(scatter(x=[0], y=[0]), Layout())
         initial_count = length(target.data)
         @test case.append(target) === nothing
         appended = target.data[(initial_count + 1):end]
@@ -439,7 +443,8 @@ end
         ),
     )
     for append! in appenders
-        figure = Plot(scatter(y=[1, 2, 3]), Layout())
+        # A domain figure: a pie cannot join a Cartesian Plot (errors-inputs-r2-08).
+        figure = Plot(GenericTrace("pie"; values=[1, 2, 3]), Layout())
         @test append!(figure) === nothing
         @test figure.layout.fields[:showlegend] === true
         @test haskey(figure.layout.fields, :legend)
@@ -715,49 +720,26 @@ end
         @test occursin("Plotly.animate(div, null)", rebuild_script)
         @test !occursin("await Plotly.animate", rebuild_script)
 
-        for command in (:redraw, :purge)
+        # A renderer reply other than "ok" fails the named operation.
+        for operation in ("react", "relayout")
             empty!(state.scripts)
-            state.result = "ok"
-            @test PlotlySupply._plotlyjs_command!(sp, command) ===
-                  nothing
-            @test length(state.scripts) == 1
-            @test occursin(
-                command === :redraw ?
-                "await Plotly.redraw(div);" :
-                "Plotly.purge(div);",
-                only(state.scripts),
-            )
-
             state.result = "plot-div-not-found"
             caught = try
-                PlotlySupply._plotlyjs_command!(sp, command)
+                PlotlySupply._run_plotlyjs_script!(sp, refresh_script, operation)
                 nothing
             catch err
                 err
             end
             @test caught isa ErrorException
-            @test occursin(
-                string(command),
-                sprint(showerror, caught),
-            )
+            @test occursin(operation, sprint(showerror, caught))
+            @test length(state.scripts) == 1
         end
-
-        call_count = length(state.scripts)
-        @test_throws ArgumentError PlotlySupply._plotlyjs_command!(
-            sp,
-            :unsupported,
-        )
-        @test length(state.scripts) == call_count
 
         empty!(state.scripts)
         state.open = false
         state.result = "plot-div-not-found"
         @test_throws InvalidStateException PlotlySupply._require_open_syncplot_window(
             sp,
-        )
-        @test_throws InvalidStateException PlotlySupply._plotlyjs_command!(
-            sp,
-            :redraw,
         )
         @test isempty(state.scripts)
 
@@ -780,7 +762,7 @@ end
             ErrorException("injected renderer isopen failure")
         state.isopen_error = isopen_error
         caught = try
-            PlotlySupply._plotlyjs_command!(sp, :redraw)
+            PlotlySupply._require_open_syncplot_window(sp)
             nothing
         catch err
             err

@@ -789,11 +789,9 @@ end
 	for (width, height, channels) in ((1, 1, 4), (7, 11, 4), (13, 10, 3))
 		pixels = UInt8[(i * 37 + i ÷ 5) % 256 for i in 1:(width * height * channels)]
 		png = _sci_encode_png(width, height, channels, pixels)
-		@test PlotlySupply._png_size(png) == (width, height)
 		@test PlotlySupply._png_decode(png) == (width, height, channels, pixels)
 	end
 	@test_throws ArgumentError PlotlySupply._png_decode(UInt8[0x01, 0x02])
-	@test_throws ArgumentError PlotlySupply._png_size(UInt8[0x01, 0x02])
 	png = _sci_encode_png(2, 2, 4, zeros(UInt8, 16))
 	@test_throws ArgumentError PlotlySupply._png_decode(png[1:(end - 20)])   # truncated
 	sixteen_bit = copy(png)

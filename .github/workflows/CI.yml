@@ -51,9 +51,25 @@ jobs:
           fi
           Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
+      # Ghostscript (EPS export, fonts = :outline PDF), poppler (pdfinfo,
+      # pdffonts, pdftotext) and libtiff (tiffinfo) let the export tests check
+      # EPS, PDF fonts and page sizes, and TIFF metadata; where a tool is
+      # missing (Windows) those checks are reported as skipped.
+      - name: Install export test tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ghostscript poppler-utils libtiff-tools
+      - name: Install export test tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ghostscript poppler libtiff imagemagick
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        env:
+          # The gallery dry run (every docs/gallery script, about 30 min) runs
+          # locally only when this is set; CI always runs it.
+          PLOTLYSUPPLY_TEST_GALLERY: '1'
         with:
           # Coverage instrumentation slows the suite down; one job (Linux, latest
           # Julia) measures it and uploads it, the others only test.

@@ -61,14 +61,33 @@ function _reg_constrained(title)
 	return p
 end
 
-_reg_has_ghostscript() =
-	try
+# The checks below that need an external tool run where it is installed (CI
+# installs Ghostscript, poppler and libtiff on Linux and macOS). Where a tool
+# is missing its checks are reported as skipped (a Broken result naming the
+# tool), not dropped without a trace (tests-ci-r2-02).
+function _reg_report_missing_tool(what::AbstractString)
+	@test_skip what == "installed"
+	@info "regression_export: $(what) is not installed; the checks that use it were skipped."
+	return nothing
+end
+
+function _reg_tool(name::AbstractString)
+	path = Sys.which(name)
+	path === nothing && _reg_report_missing_tool(name)
+	return path
+end
+
+function _reg_has_ghostscript()
+	found = try
 		PlotlySupply._ghostscript_command()
 		true
 	catch err
 		err isa ArgumentError || rethrow()
 		false
 	end
+	found || _reg_report_missing_tool("Ghostscript (gs)")
+	return found
+end
 
 @testset "regression export: each export starts from a clean renderer" begin
 	a = plot_scatter([1.0, 2.0, 3.0], [3.0, 1.0, 2.0]; title = "first")
@@ -145,7 +164,7 @@ end
 	x0, y0, x1, y1 = _reg_media_box(pdf)
 	@test abs((x1 - x0) - 252) < 0.01
 	@test abs((y1 - y0) - 189) < 0.01
-	pdfinfo = Sys.which("pdfinfo")
+	pdfinfo = _reg_tool("pdfinfo")
 	if pdfinfo !== nothing
 		mktempdir() do dir
 			path = joinpath(dir, "size.pdf")
@@ -172,7 +191,7 @@ end
 	hx0, hy0, hx1, hy1 = _reg_media_box(small)
 	@test abs((hx1 - hx0) - 225) < 0.01
 	@test abs((hy1 - hy0) - 150) < 0.01
-	pdftotext = Sys.which("pdftotext")
+	pdftotext = _reg_tool("pdftotext")
 	if pdftotext !== nothing
 		mktempdir() do dir
 			path = joinpath(dir, "small.pdf")
@@ -358,7 +377,7 @@ end
 		@test abs(pw - _reg_points(w, units)) < 0.01
 		@test abs(ph - _reg_points(h, units)) < 0.01
 	end
-	pdfinfo = Sys.which("pdfinfo")
+	pdfinfo = _reg_tool("pdfinfo")
 	if pdfinfo !== nothing
 		mktempdir() do dir
 			path = joinpath(dir, "cm.pdf")
@@ -407,7 +426,7 @@ end
 	@test xres == 600.0
 	# Lossless: the same pixels as the PNG of the same export.
 	png = savefig(p; format = "png", width = 88, height = 66, units = :mm, dpi = 600)
-	@test PlotlySupply._png_size(png) == (2079, 1559)
+	@test _reg_png_size(png) == (2079, 1559)
 	# Default: 300 dpi; `scale` sets 96 * scale dpi.
 	default_tags, default_res = _reg_tiff(savefig(p; format = "tiff", width = 336, height = 252))
 	@test (default_tags[256][3], default_tags[257][3], default_res) == (1050, 788, 300.0)
@@ -423,7 +442,7 @@ end
 		path = joinpath(dir, "figure.tif")
 		@test savefig(p, path; width = 88, height = 66, units = :mm, dpi = 600) == path
 		@test read(path) == tiff
-		tiffinfo = Sys.which("tiffinfo")
+		tiffinfo = _reg_tool("tiffinfo")
 		if tiffinfo !== nothing
 			info = read(`$tiffinfo $path`, String)
 			@test occursin("Image Width: 2079 Image Length: 1559", info)
@@ -437,7 +456,7 @@ end
 			@test occursin("pixelHeight: 1559", info)
 			@test occursin("dpiWidth: 600", info)
 		end
-		magick = Sys.which("magick")
+		magick = _reg_tool("magick")
 		if magick !== nothing
 			@test strip(read(`$magick identify -format "%w %h %x %U" $path`, String)) ==
 				  "2079 1559 600 PixelsPerInch"
@@ -479,7 +498,7 @@ end
 	if isempty(PlotlySupply._pdf_type3_fonts(plain_embed))
 		@test savefig(plain; format = "pdf") == plain_embed
 		@test font_objects(plain_embed) > 0
-		pdftotext = Sys.which("pdftotext")
+		pdftotext = _reg_tool("pdftotext")
 		if pdftotext !== nothing
 			mktempdir() do dir
 				path = joinpath(dir, "plain.pdf")
@@ -514,7 +533,7 @@ end
 			@test abs(pw - 252) < 0.01 && abs(ph - 187.2) < 0.01
 		end
 		@test savefig(plain; format = "pdf", width = w, height = h, units = :in, fonts = :outline) == outlined
-		pdffonts = Sys.which("pdffonts")
+		pdffonts = _reg_tool("pdffonts")
 		if pdffonts !== nothing
 			mktempdir() do dir
 				path = joinpath(dir, "outlined.pdf")
@@ -550,7 +569,7 @@ end
 			run(pipeline(`$gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -r96 -dEPSCrop -sOutputFile=$png_path $eps_path`;
 				stdout = devnull, stderr = devnull))
 			drawn = read(png_path)
-			@test PlotlySupply._png_size(drawn) == (400, 300)
+			@test _reg_png_size(drawn) == (400, 300)
 			# The square prints light red (blended), not opaque red.
 			@test all(abs.(_reg_png_centre(drawn) .- [255, 179, 179]) .<= 3)
 		end

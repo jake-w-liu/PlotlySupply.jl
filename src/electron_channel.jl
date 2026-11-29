@@ -11,7 +11,8 @@
 #
 # PlotlySupply's own scripts therefore go through `_ec_run`: the script's value
 # (or error) comes back tagged with a request id, the request line is written
-# with Ctrl-C deferred (the connection never holds half a request), and the
+# in one write with Ctrl-C deferred (the connection never holds half a
+# request), and the
 # reply loop skips replies that are not its own. ElectronCall's main.js answers
 # every line it reads with exactly one line, so the number of replies that
 # abandoned requests still owe is counted per application; an untagged line
@@ -55,35 +56,126 @@ function _default_electron_app(
 	else
 		() -> Base.invokelatest(() -> ec.default_application())
 	end
+	# The binary ElectronCall starts (`Electron_jll.electron_path`, read when
+	# it starts one): a start that times out stops the process it spawned.
+	binary = if isdefined(ec, :get_electron_binary_cmd)
+		try
+			path = Base.invokelatest(ec.get_electron_binary_cmd)
+			path isa AbstractString ? String(path) : nothing
+		catch
+			nothing
+		end
+	else
+		nothing
+	end
 	lock(_DEFAULT_ELECTRON_APP_LOCK) do
-		app = _bounded_electron_start(start, timeout_s, who)
+		app = _bounded_electron_start(start, timeout_s, who; binary = binary)
 		if _ec_poisoned(app)
 			# A given-up application is being shut down; ElectronCall hands
 			# out a new default once the old one no longer `exists`.
 			hasproperty(app, :exists) && (app.exists = false)
-			app = _bounded_electron_start(start, timeout_s, who)
+			app = _bounded_electron_start(start, timeout_s, who; binary = binary)
 		end
 		_record_owned_electron_app!(app)
 		return app
 	end
 end
 
+# ── Child processes of this Julia process ───────────────────────────
+# libuv's handles of the running child processes (`uv_walk` over Julia's event
+# loop, UV_PROCESS handles): each is the `Base.Process` object Julia created
+# when it spawned that child, so a process found here is one this Julia
+# started (no PID, name or parent matching). Used to stop the Electron
+# process of a start that timed out: ElectronCall spawns it inside
+# `Application()` and, when the start is interrupted, rethrows without
+# stopping it (platform-deps-01: hung Electron processes outlived Julia).
+const _UV_WALK_HANDLES = Ptr{Cvoid}[]
+
+function _uv_walk_collect(handle::Ptr{Cvoid}, ::Ptr{Cvoid})
+	ccall(:uv_handle_get_type, Cint, (Ptr{Cvoid},), handle) == Base.UV_PROCESS &&
+		push!(_UV_WALK_HANDLES, handle)
+	return nothing
+end
+
+"""
+	_live_child_processes() -> Vector{Base.Process}
+
+The child processes this Julia process spawned whose libuv handle is still
+open (running, or exited but not yet reaped). An empty vector, with a debug
+log, if the event loop cannot be walked.
+"""
+function _live_child_processes()
+	found = Base.Process[]
+	try
+		callback = @cfunction(_uv_walk_collect, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}))
+		Base.iolock_begin()
+		try
+			empty!(_UV_WALK_HANDLES)
+			ccall(:uv_walk, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), Base.eventloop(), callback, C_NULL)
+			for handle in _UV_WALK_HANDLES
+				data = ccall(:jl_uv_handle_data, Ptr{Cvoid}, (Ptr{Cvoid},), handle)
+				data == C_NULL && continue
+				object = unsafe_pointer_to_objref(data)
+				object isa Base.Process && push!(found, object)
+			end
+			empty!(_UV_WALK_HANDLES)
+		finally
+			Base.iolock_end()
+		end
+	catch err
+		@debug "PlotlySupply: the child processes could not be listed." exception = err
+		empty!(found)
+	end
+	return found
+end
+
+# Stop the Electron processes that a timed-out start spawned: children of this
+# Julia that did not exist before the start (`before`) and run `binary`.
+# SIGTERM first, then SIGKILL, each waited for (bounded).
+function _stop_abandoned_electron_starts!(before, binary::Union{Nothing,String})
+	binary === nothing && return 0
+	stopped = 0
+	for proc in _live_child_processes()
+		proc in before && continue
+		process_exited(proc) && continue
+		exec = proc.cmd isa Base.Cmd ? proc.cmd.exec : String[]
+		(!isempty(exec) && exec[1] == binary) || continue
+		kill(proc, Base.SIGTERM)
+		if !_wait_process_exit(proc, _ELECTRON_APP_TERM_TIMEOUT_S)
+			kill(proc, Base.SIGKILL)
+			_wait_process_exit(proc, _ELECTRON_APP_KILL_TIMEOUT_S) ||
+				@warn "PlotlySupply: an Electron process that did not start in time could not be stopped." pid = getpid(proc)
+		end
+		stopped += 1
+	end
+	return stopped
+end
+
 # Run `start()`, which starts (or returns) an Electron application, with a
 # bound: ElectronCall's `Application()` waits in `accept` for the new Electron
 # process to connect, forever if the process exited at once (no display) or
 # hangs. On timeout the waiting task is interrupted (ElectronCall then closes
-# its pipe servers) and an error is raised, so the caller's locks are released
-# and Julia stays able to exit.
-function _bounded_electron_start(start, timeout_s::Real, who::AbstractString)
+# its pipe servers), the Electron process it spawned (a new child running
+# `binary`) is stopped, and an error is raised, so the caller's locks are
+# released and Julia stays able to exit with no Electron left behind.
+function _bounded_electron_start(
+	start,
+	timeout_s::Real,
+	who::AbstractString;
+	binary::Union{Nothing,String} = nothing,
+)
 	timeout = Float64(timeout_s)
 	(isfinite(timeout) && timeout > 0) || throw(ArgumentError(
 		"$(who): the Electron start timeout must be a positive finite number of " *
 		"seconds; got $(timeout_s).",
 	))
+	before = binary === nothing ? Base.IdSet{Base.Process}() :
+		Base.IdSet{Base.Process}(_live_child_processes())
 	task = @async start()
 	if timedwait(() -> istaskdone(task), timeout; pollint = 0.05) !== :ok
 		istaskdone(task) || schedule(task, InterruptException(); error = true)
 		timedwait(() -> istaskdone(task), 5.0; pollint = 0.05)
+		_stop_abandoned_electron_starts!(before, binary)
 		error(
 			"$(who): the Electron renderer did not start within $(timeout) s. Electron " *
 			"needs a display (on a headless Linux machine run Julia under `xvfb-run`) " *
@@ -101,7 +193,13 @@ end
 mutable struct _ECChannelState
 	owed::Int        # replies abandoned requests still owe
 	poisoned::Bool   # the connection was given up
+	# The request line being written. libuv writes it from this buffer; a
+	# write interrupted while its task waited for libuv keeps it referenced
+	# here (so the bytes stay valid) until the next request replaces it.
+	inflight::Union{Nothing, String}
 end
+
+_ECChannelState(owed::Int, poisoned::Bool) = _ECChannelState(owed, poisoned, nothing)
 
 const _EC_CHANNELS = WeakKeyDict{Any, _ECChannelState}()
 const _EC_CHANNELS_LOCK = ReentrantLock()
@@ -282,12 +380,19 @@ function _ec_run(ec, target, code::AbstractString)
 	state = _ec_state(app)
 	return lock(app.comm_lock) do
 		state.poisoned && throw(_ec_poisoned_error("PlotlySupply"))
-		# Ctrl-C is deferred while the line is written (the connection never
-		# holds half a request) and delivered while the reply is awaited.
+		# The request and its newline go out as ONE write: libuv queues every
+		# byte of it before the task waits, so an exception delivered into the
+		# waiting task (an interrupt scheduled by a timeout, mres-02) cannot
+		# leave half a line that Electron would join with the next request.
+		# A real Ctrl-C is also deferred while the line is written and
+		# delivered while the reply is awaited.
+		line = string(command, '\n')
+		state.inflight = line
 		disable_sigint() do
 			try
-				write(app.connection, command, '\n')
+				write(app.connection, line)
 				flush(app.connection)
+				state.inflight = nothing
 			catch err
 				err isa Base.IOError || rethrow()
 				app.exists = false

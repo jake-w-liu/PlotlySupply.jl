@@ -4421,7 +4421,7 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
         @test_throws ArgumentError movetraces!(p, [1, 9], [3, 1])
         @test snapshot_atomic(p) == before
         @test p.data === data_ref
-        @test_throws DimensionMismatch movetraces!(p, [1, 2], [3])
+        @test_throws ArgumentError("movetraces!: `src` and `dest` must contain the same number of indices; got 2 and 1.") movetraces!(p, [1, 2], [3])
         @test snapshot_atomic(p) == before
         movetraces!(p, [1, 3], [2, 1])
         @test [trace[:name] for trace in p.data] == ["three", "two", "one"]

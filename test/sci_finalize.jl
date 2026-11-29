@@ -1501,12 +1501,9 @@ const _SFN_TITLE_JS = raw"""
 """
 
 function _sfn_measure_titles(p::Plot)
-	sp = try
-		to_syncplot(p; show = false)
-	catch err
-		@warn "sci_finalize: the renderer could not start; renderer checks are skipped" exception = (err, catch_backtrace())
-		return nothing
-	end
+	# A renderer that cannot start is a test error, never a skipped check
+	# (tests-ci-05; ElectronCall is a hard dependency).
+	sp = to_syncplot(p; show = false)
 	try
 		backend = _SFN._syncplot_backend(sp)
 		script = replace(_SFN_TITLE_JS, "__DIV__" => _SFN._json_js(sp.divid))
@@ -1695,12 +1692,9 @@ const _SFN_ANN_JS = raw"""
 """
 
 function _sfn_annotation_boxes(p::Plot)
-	sp = try
-		to_syncplot(p; show = false)
-	catch err
-		@warn "sci_finalize: the renderer could not start; renderer checks are skipped" exception = (err, catch_backtrace())
-		return nothing
-	end
+	# A renderer that cannot start is a test error, never a skipped check
+	# (tests-ci-05; ElectronCall is a hard dependency).
+	sp = to_syncplot(p; show = false)
 	try
 		backend = _SFN._syncplot_backend(sp)
 		script = replace(_SFN_ANN_JS, "__DIV__" => _SFN._json_js(sp.divid))
@@ -1712,7 +1706,7 @@ function _sfn_annotation_boxes(p::Plot)
 			end
 			sleep(0.05)
 		end
-		return nothing
+		error("sci_finalize: the annotations did not render (with their math) within 20 s")
 	finally
 		close(sp)
 	end
@@ -2871,12 +2865,9 @@ function _sfn_render_js(fig, js::AbstractString; width = nothing, height = nothi
 		relayout!(p; width = width, height = height)
 		_SFN._finalize_figure!(p)
 	end
-	sp = try
-		to_syncplot(p; show = false)
-	catch err
-		@warn "sci_finalize: the renderer could not start; renderer checks are skipped" exception = (err, catch_backtrace())
-		return nothing
-	end
+	# A renderer that cannot start is a test error, never a skipped check
+	# (tests-ci-05; ElectronCall is a hard dependency).
+	sp = to_syncplot(p; show = false)
 	try
 		backend = _SFN._syncplot_backend(sp)
 		script = replace(js, "__DIV__" => _SFN._json_js(sp.divid))

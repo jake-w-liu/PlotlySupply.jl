@@ -158,10 +158,15 @@ if isdefined(_R1, :_ec_native)
 end
 
 @testset "r1 platform-deps-01: savefig fails within its timeout when Electron cannot start" begin
+	# An executable that exits at once without connecting (a missing display).
+	# On Windows a missing binary fails at spawn instead, before the bounded
+	# start (ElectronCall's ApplicationError), so only the time bound is checked
+	# there (tests-ci-r2-05: "/usr/bin/false" does not exist on Windows).
+	never_connects = Sys.isunix() ? "/usr/bin/false" : joinpath(mktempdir(), "no-electron.exe")
 	code = """
 	using PlotlySupply
 	ec = PlotlySupply._electroncall()
-	Core.eval(ec.Electron_jll, :(electron_path = "/usr/bin/false"))
+	Core.eval(ec.Electron_jll, :(electron_path = $(repr(never_connects))))
 	t = time()
 	msg = try
 		savefig(plot_scatter(1:3, [1, 4, 9]); format = "svg", timeout = 5)
@@ -178,7 +183,9 @@ end
 	@test r.finished
 	m = match(r"ELAPSED ([0-9.]+)", r.output)
 	@test m !== nothing && parse(Float64, m.captures[1]) < 30
-	@test occursin("MESSAGE savefig: the Electron renderer did not start within 5.0 s", r.output)
+	@test !occursin("MESSAGE no error", r.output)
+	Sys.isunix() &&
+		@test occursin("MESSAGE savefig: the Electron renderer did not start within 5.0 s", r.output)
 	r.finished && @test r.exitcode == 0
 end
 
