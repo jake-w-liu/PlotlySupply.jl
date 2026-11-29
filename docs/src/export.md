@@ -66,6 +66,15 @@ savefig(fig, "wide.tif"; width = 90, height = 60, units = :mm, dpi = 600)
 `scale = 2` doubles the pixels of a raster, or the page of a vector file with
 the same layout.
 
+A 3-D scene is drawn by WebGL and embedded as a bitmap in every image format, at
+most 4 pixels per CSS px of the layout (plotly.js's limit). That is 384 ppi on
+a PDF or SVG page at `scale = 1`, and 384 / `scale` ppi on a page that `scale`
+enlarges (192 ppi at `scale = 2`). A PNG or TIFF above 384 dpi draws the
+scene resampled from that bitmap, so 600 or 1200 dpi adds no detail to the
+scene (the axes, text and 2-D panels are drawn at the full resolution). For
+the sharpest scene in a vector file, give the physical size with `width`,
+`height` and `units` at `scale = 1`.
+
 ## Fonts in PDF and EPS
 
 `fonts = :auto` (default) keeps PDF text as text in subset-embedded TrueType
@@ -90,8 +99,14 @@ format. Check a file with `pdffonts figure.pdf`.
 - `background`: `nothing` keeps the figure's colours; a colour sets the paper
   background; `:transparent` clears the paper and plot backgrounds.
 - `tight = true` applies [`tight_layout!`](@ref) to the exported copy.
-- `deterministic = true` (default): repeated exports of the same figure are
-  byte-identical (no creation dates, fixed element ids).
+- `deterministic = true` (default): no creation dates and fixed element ids.
+<!-- PENDING platform-deps-r2-02 -->
+  Repeated PDF, SVG, EPS, HTML and JSON exports of the same 2-D figure are
+  byte-identical. Rasters (PNG, JPEG, TIFF) and the WebGL bitmap of a 3-D
+  scene show the same picture each time, but a few anti-aliased edge pixels
+  can differ between exports of one session, so their bytes are not
+  guaranteed to match.
+<!-- /PENDING -->
 - `timeout = 300`: seconds allowed for each renderer step.
 - An unwritable destination directory, an unsupported `format` and an invalid
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` raise an `ArgumentError` before anything is

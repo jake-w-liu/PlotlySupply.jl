@@ -20,6 +20,14 @@ The plotly.js built-ins `Bluered`, `Picnic`, `Portland`, `Electric`,
 name raises an `ArgumentError` with suggestions. A `colorscale` may also be a
 vector of colours, a vector of `(t, colour)` stops, or a `ColorScheme`.
 
+This applies to the keywords of PlotlySupply functions. A trace you build
+with a PlotlyBase constructor (`heatmap(z = U; colorscale = "RdBu")`,
+`surface`, `mesh3d`, ...) and pass to `plot` or `addtraces!` keeps the name
+string, so plotly.js draws its own scale of that name: `"RdBu"`, `"Greys"`,
+`"Blues"`, `"Greens"`, `"YlGnBu"` and `"YlOrRd"` then run the other way round
+than in `plot_heatmap(...; colorscale = "RdBu")`. To get the same picture
+from both, pass the stops: `heatmap(z = U; colorscale = colormap("RdBu"))`.
+
 ```julia
 using PlotlySupply
 

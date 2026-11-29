@@ -1,8 +1,17 @@
 # Migrating from 1.x
 
-PlotlySupply 2.0 keeps every name that 1.9.3 exported; the changes are in
-behaviour. Code blocks marked "1.x" show the old usage; the block after it is
-the 2.0 form.
+PlotlySupply 2.0 keeps every name that 1.9.4, the last 1.x release, exported;
+the changes are in behaviour. This page lists what changed for code written
+against 1.9.4. Code blocks marked "1.x" show the old usage; the block after it
+is the 2.0 form.
+
+Functions, keywords and styles that 1.x did not have are new, not changed, and
+are listed under "Added" in the changelog: among them the axis helpers
+(`grid!`, `xticks!`, `inset!`, `secondary_xaxis!`, `spines!`, `axis_equal!`),
+`title!`, `legend_entry!`, `colorbar!`, `shared_colorbar!`, `figsize!`,
+`tight_layout!`, the 3-D helpers (`view!`, `scene!`, `zrange!`), `PlotStyle`
+with `with_style`, `:publication` and the journal presets, and
+`set_default_mathtext!`.
 
 ## Colour scale orientation (read this first)
 
@@ -35,8 +44,13 @@ purple `rgb(150,0,90)` through blue to red, matplotlib's from violet `#8000FF`
 through green-cyan to red. To keep the 1.x picture, pass plotly.js's stops
 (below). `"Bluered"`, `"Picnic"`, `"Portland"`, `"Electric"`,
 `"Blackbody"` and `"Earth"` are still plotly.js's own. The rule applies to
-every function with a `colorscale`: 2-D, 3-D, statistical, hierarchy and map
-functions, `shared_colorbar!` and `colorbar!`.
+every PlotlySupply function with a `colorscale`: 2-D, 3-D, statistical,
+hierarchy and map functions, `shared_colorbar!` and `colorbar!`. It does not
+apply to traces built with the PlotlyBase constructors (`heatmap`, `surface`,
+`mesh3d`, ... passed to `plot`, `addtraces!` or `add_trace!`): they keep the
+name string, so plotly.js draws them as in 1.x. Only the PlotlySupply calls
+need the `_r` name; a raw trace that should match them takes the stops,
+`colorscale = colormap("RdBu")`.
 
 ```julia
 # fragment: 1.x code
@@ -72,8 +86,8 @@ stops) too.
 ## Ranges and annotations on log axes
 
 Ranges on logarithmic axes are data values everywhere (`xrange!`, `yrange!`,
-`zrange!`, and the `xrange`/`yrange` keywords of constructors and mutators).
-1.x passed exponents through. `annotate!` on log axes also takes data values.
+and the `xrange`/`yrange` keywords of constructors and mutators; the new
+`zrange!` too). 1.x passed exponents through. `annotate!` on log axes also takes data values.
 
 ```julia
 # fragment: 1.x code
@@ -118,27 +132,6 @@ xrange!(fig, nothing)            # automatic again
 yrange!(fig, (0, nothing))       # one-sided: bottom fixed at 0, top autoranges
 ```
 
-## Axis helpers
-
-- `grid!(fig; which = :minor)` and `which = :major` change only that grid. In
-  1.x each call defined the whole grid: `which = :minor` switched the major
-  grid off.
-- `xticks!`/`yticks!(direction = :both)` and `:inout` raise an `ArgumentError`
-  (plotly.js has no crossing ticks); `direction = :none` is new.
-- `inset!` tick labels default to one size step smaller (the host's tick size
-  divided by 1.2), and the inset's frame and tick colours follow the template
-  (no longer black on dark templates).
-- `secondary_xaxis!` on a heatmap or image cell computes its ticks over the
-  tight cell-edge range and keeps the field's sticky autorange instead of
-  freezing a range at the cell centres.
-- `spines!` has new keywords (`bottom`, `top`, `left`, `right`, `ticks`);
-  `xticks!` has `offset`; `inset!` has `coords = :data` and `fontsize`.
-
-```julia
-fig = plot_scatter(1:10, (1:10) .^ 2)
-grid!(fig; which = :minor, alpha = 0.05)    # the major grid keeps its state
-```
-
 ## Labels go through mathtext
 
 Titles, axis labels, legend names, tick labels and annotations are converted
@@ -176,16 +169,17 @@ fig.layout[:title_text]          # "Run 3"
 An empty `title`, `xlabel` or `ylabel` is no longer written at all.
 
 The figure title is centred over the plot area (`title.x = 0.5`,
-`xref = "paper"`), with its top at the top of the figure (`yref =
-"container"`) and the margin grown to hold it; 1.x left it to plotly.js,
-which centres it on the whole figure. A figure with a wide left margin (a long
-y label) therefore shows its title further right than in 1.x. To get the 1.x
-position back, or any other, set the title attributes; later calls keep them:
+`xref = "paper"`), with its top 10 px below the top of the figure (`yref =
+"container"`) and the margin grown to hold it. 1.x stored the title as a
+bare string and left its place to the template: under the default
+`plotly_white` template it starts at 5 % of the figure width (`title.x =
+0.05`, left-aligned on the whole figure). To get the 1.x horizontal position
+back, or any other, set the title attributes; later calls keep them:
 
 ```julia
 fig = plot_scatter(1:3, [1, 2, 3]; title = "Run 3", ylabel = "a long y label")
-relayout!(fig; title_x = 0.5, title_xref = "container")   # centred on the figure, as in 1.x
-title!(fig, "Run 3"; align = :left)                       # flush with the plot area's left edge
+relayout!(fig; title_x = 0.05, title_xref = "container", title_xanchor = "left")  # as in 1.x
+title!(fig, "Run 3"; align = :left)       # or: flush with the plot area's left edge
 ```
 
 ## Legends
@@ -206,8 +200,9 @@ title!(fig, "Run 3"; align = :left)                       # flush with the plot 
   numeric, category or date axes) goes to the first free corner or edge while
   the package default position is `:topright`, and outside the plot (right,
   or below a narrow plot) when none is free; a legend you place is never
-  moved. In 1.x it stayed at the top right; histograms and the other trace
-  types still keep it there. Polar figures follow the rule too.
+  moved. In 1.x it stayed at the top right; histograms that plotly.js bins
+  and the other trace types still keep it there (a histogram with `bins`
+  is drawn as bars and follows the rule). Polar figures follow the rule too.
 - The default legend box follows the template (a dark box on dark
   templates).
 - Cell legends of a `SubplotFigure` at the default `:topright` also move to
@@ -224,12 +219,8 @@ title!(fig, "Run 3"; align = :left)                       # flush with the plot 
   their labels (not `entrywidth` fractions); a click toggles one entry, and
   columns that do not fit are reduced with a warning. A cell legend above or
   below its axes may reach over the gap to the next cell.
-- `legend_entry!` validates colours (`ArgumentError`) and writes hex CSS
-  (`"red"` becomes `"#FF0000"`).
-<!-- PENDING D22 -->
 - An unknown legend position name (`position = :nowhere`) raises an
   `ArgumentError` listing the valid names; 1.x warned and used `:topright`.
-<!-- /PENDING -->
 
 ```julia
 # fragment: 1.x code
@@ -310,9 +301,8 @@ set_legend!(sf; position = :outside_bottom, dedupe = false)
   tick font. In 1.x each cell was changed alone.
 - Grid titles (`subplot_titles`, `column_titles`, `row_titles`, `x_title`,
   `y_title`) are typeset by mathtext (`$...$` converts, an unbalanced `$` is an
-  `ArgumentError`), are named annotations that `title!(sf, text; row, col)`
-  replaces, and take the active style's title size (10.67 px under `:ieee`
-  instead of 16). `column_titles`/`row_titles` need one string per column/row.
+  `ArgumentError`) and are named annotations that `title!(sf, text; row, col)`
+  replaces. `column_titles`/`row_titles` need one string per column/row.
 - Whole-figure verbs on a `SubplotFigure` (`relayout!`, `restyle!`, `update!`,
   `react!`, `redraw!`, `deletetraces!`, `movetraces!`, `extendtraces!`,
   `prependtraces!`, `purge!`) reject the cell keywords `row`, `col`,
@@ -324,10 +314,6 @@ set_legend!(sf; position = :outside_bottom, dedupe = false)
   `addTraces` plus `relayout` when no existing trace is rewritten (1.x
   re-rendered the page); next to an existing colorbar or an equal-aspect cell
   the figure is rebuilt.
-- `plot_bar!`/histogram calls with `bargap`/`bargroupgap` on a `SubplotFigure`
-  are one transaction. `figsize!`, `tight_layout!`, `colorbar!` and
-  `shared_colorbar!` with `show` or a cell keyword that does not apply raise an
-  `ArgumentError`, not a `MethodError`.
 
 ```julia
 # fragment: 1.x code
@@ -371,24 +357,12 @@ update_xaxes!(sf; row = 1, col = 2, title_text = "x (right cell only)")
 - Box and violin series of one call are grouped only when their positions
   collide.
 - Error-bar magnitudes must be non-negative.
-- The style's line width now also applies to segments, vertical and
-  horizontal lines, ECDF and KDE curves.
-- `plot_bar` with a single series: a `color`, `hatch` or `barwidth` vector with
-  one entry per bar now sets each bar. In 1.x a colour vector was read per
-  series and only its first entry was used; a vector of any other length is
-  an `ArgumentError`. `hatch` also accepts nested per-bar vectors.
-- On a `SubplotFigure` the `barmode` warning appears only when another axis pair
-  holds two or more bar-like traces.
-- With `markevery` and `text`, the new traces carry their own `textfont.color`,
-  pinned to the text colour at the call, so a later template change does not
-  recolour the labels.
+- `plot_bar` with a single series: a `color` vector with one entry per bar
+  sets each bar. In 1.x a colour vector was read per series and only its first
+  entry was used; a vector of any other length is an `ArgumentError`.
 - `plot_bar!`, `plot_histogram!`, `plot_box!`, `plot_violin!` and
   `plot_histogram2d!` accept `secondary_y = true` on a `Plot`/`SyncPlot`
-  (they raised an `ArgumentError`).
-- Messages for tick presets and range keywords use the shared wording
-  (`` `xrange` bounds on a linear axis must be numbers``). The internal helpers
-  `_scat_validate_ticks`, `_scat_require_axis_range`, `_scat_apply_axis_options!`
-  and `_stats_reject_keywords` are gone.
+  (1.x took it only on a `SubplotFigure`).
 
 ```julia
 # fragment: 1.x code
@@ -419,25 +393,14 @@ fig3 = plot_scatter(1:3, real.([1im, 2, 3]))
   matrices; `plot_image!` applies equal aspect by default.
 - Field mutators change only the primary axes.
 - Field traces carry `meta = "plotlysupply:field"`.
-- `linewidth = 0` in `plot_streamlines`, `plot_triplot` and
-  `plot_tricontour` means the style's width.
 - `plot_image(...; interpolation = :bilinear)` writes a PNG `source` with
   smoothing instead of `z`/`colormodel`; hover shows the RGBA pixel and
   non-finite pixels are transparent.
-- Contours with non-uniform line `levels` are one trace per level
-  (`coloring = "none"`, explicit line colour, no legend entry) plus a colorbar
-  carrier trace.
-- The keywords `style`, `pivot`, `scale`, `headwidth` of `plot_quiver` and
-  `interpolation` of heatmaps and images raise an `ArgumentError`, not a
-  `MethodError`, for a wrong value; the `plot_quiver` `color` default is
-  `nothing`.
-- `plot_quiver` and `plot_streamlines` overlays no longer widen the tight axes
-  of a field under them: their anchor points count, not the arrows' length;
-  parts of arrows beyond the frame are clipped. Fields fit their axes exactly
-  also with overlays; where overlays reach past the field the range is padded
-  by 2.5 % of the span.
-- Field axes: `plot_matrix` and the mesh functions take the tick keywords
-  (`xticks`, `yticks`, `xticklabels`, ...).
+- Axes that carry a field fit the field exactly, also under a `plot_quiver!`
+  overlay: the arrows' anchor points count, not their length, and parts of
+  arrows beyond the frame are clipped (1.x left the range to plotly's
+  autorange over the whole arrows). Where the anchors reach past the field the range is
+  padded by 2.5 % of the span.
 - `plot_quiver(...; style = :triangle)`, `pivot`, `scale` and `colorby` are new:
   see [2-D fields](fields.md).
 
@@ -482,8 +445,6 @@ fig2 = plot_heatmap(xs, ys, permutedims(Z))
   ratios.
 - `annotate!(fig, x, y, z, text)` takes data values on log scene axes.
 - `plot_scatter3d` series with `mode = ""` draw lines.
-- `view!(fig)` and `scene!(fig)` on a `Plot` or `SyncPlot` return `nothing`
-  (1.x returned `fig`); the `SubplotFigure` methods still return `sf`.
 - 3-D line, edge, arrow and marker colours with an alpha channel (`rgba(...)`,
   `#RRGGBBAA`) are drawn opaque, blended over the scene background, as
   `opacity < 1` already was. Before they passed through unchanged.
@@ -494,11 +455,6 @@ fig2 = plot_heatmap(xs, ys, permutedims(Z))
   matplotlib marker codes `o . s D d + P x X`.
 - 3-D colour keyword errors read `` `<fn>: `<kw>`: invalid colour ...` `` and grey
   levels such as `"0.35"` are accepted.
-- `zrange!`/`axis_equal!` on a scene with `aspectmode` `"data"` or `"auto"` pin
-  `"manual"` with ratios from the drawn spans, so later `zrange!` calls keep
-  the box proportions.
-- Scene cells can get a higher automatic `nticks` than before (the smallest
-  count that labels two ticks).
 
 ```julia
 # fragment: 1.x code
@@ -562,10 +518,6 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
 
 - `savefig` without `width`/`height` uses the figure's `layout.width` and
   `layout.height`; 1.x always used 700 x 500 px.
-- Under a style with a physical size (the journal presets) PNG and JPEG
-  default to 300 dpi like TIFF when neither `dpi` nor `scale` is given (1.x:
-  96 dpi). `:default` and `:publication` keep `scale = 1`; `dpi` and `scale`
-  always win.
 - Layout-only `update_*` verbs on a `SyncPlot` send `Plotly.relayout` with the
   changed leaves instead of `Plotly.react` of the whole figure (same result);
   in EPS export a translucent area fill is drawn below the other traces of its
@@ -574,16 +526,10 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
 - `redraw!` rebuilds the page from the Julia figure.
 - At Julia exit, the Electron processes PlotlySupply started are closed and
   waited for (scripts take 1 to 4 s longer to exit).
-- A figure without a size exports at the size of the style it carries (a
-  journal preset sets one; a figure without a recorded style uses the active
-  style's size) instead of always 700 x 500 px.
 - PDF with `fonts = :auto` (the default): when Chromium embedded Type 3 fonts
   (STIX, Latin Modern) and Ghostscript is on `PATH`, all text of the page is
   converted to outlines and can no longer be selected. TrueType figures
   (Times New Roman, Arial) are unchanged.
-- EPS text is outlined unless `fonts = :embed`; the `%%BoundingBox` is the whole
-  page; translucent colours are blended over their background instead of being
-  flattened to opaque.
 - Raster pixel counts are rounded, not truncated (6.35 cm at 300 dpi is 750 px,
   was 749). PNG and JPEG exported with physical units and no `dpi` record
   96 x `scale` dpi; pixel-unit exports record none, as in 1.x.
@@ -604,28 +550,14 @@ savefig(fig, "small.png")                       # 400 x 300 px
 savefig(fig, "default.png"; width = 700, height = 500)
 ```
 
-## Templates, styles and math settings
+## Templates and labels
 
-- Tick labels never use SI prefixes: "2x10^-4" (not "200µ") and "5x10^3" (not
+- Tick labels never use SI prefixes: "2x10^-4" (not "200μ") and "5x10^3" (not
   "5k"), because every template sets `exponentformat = "power"`. For the 1.x
   labels: `update_yaxes!(fig; exponentformat = "SI")` (or `"B"`), or the same
   keyword in `xticks!`/`yticks!`/`colorbar!`.
-- Layout estimates of text width follow the font family of the style, so Times
-  titles and legends are no longer wrapped or given room for width they do not
-  need.
-- Under the presets and `:publication` the text of mixed math labels is drawn
-  in the figure's font at the plain-text size (`inherit_text_font` is on by
-  default); `set_default_mathtext!(true; inherit_text_font = false)` restores
-  the earlier look.
-- Math in colorbar tick labels is converted to Unicode text (`"\$\\mu\$"`
-  becomes `"μ"` in `ticktext`).
 - Axis titles longer than their axis are wrapped at spaces (with `<br>`)
   when the figure is finalized.
-- A figure carries the style it was built under in
-  `layout.meta.plotlysupply.style`; mutators, the layout engine and `savefig`
-  read it, not the active style. `with_style(:x) do xlabel!(fig, "t") end` no
-  longer restyles a figure built under another style (a figure built under
-  `:default` adopts `:x` from then on).
 - On dark templates the axis lines, ticks and the default legend box use the
   template's colours instead of black and white.
 - `set_template!` also replaces the colours that were derived from the
@@ -638,30 +570,6 @@ savefig(fig, "default.png"; width = 700, height = 500)
   `Gyre-Termes`, `Latin-Modern`).
 - New polar plots put the radial tick labels at 22.5° with at most 6 ticks
   (`rlabel_angle` changes the angle).
-- `:publication` and `colorway = :okabe_ito` use `COLOR_CYCLES[:okabe_ito]` in a
-  line-safe order whose first colour is `#0072B2`; 1.x followed PlotlyBase's
-  order, starting with `#E69F00`. A symbol `colorway` looks in `COLOR_CYCLES`
-  before `PlotlyBase.colors`.
-- The `:publication` font family changed from "STIXGeneral, Times New Roman,
-  serif" to "Times New Roman, Times, Liberation Serif, serif" so that PDF
-  export embeds TrueType fonts instead of Type 3. Sans presets use "Arial,
-  Helvetica, Liberation Sans, sans-serif".
-- `figsize!` stores exact (unrounded) sizes: 10 cm is 377.95 px, not 378.
-  `figsize!` with `show`, an unknown keyword or `String` units raises an
-  `ArgumentError` (a `MethodError` before).
-- Under a style that sets `linewidth`, `errorbar_width`, `axis_linewidth` or
-  `tick_length`, contour line widths, error-bar thickness and trace colorbar
-  fonts, outline and ticks follow it. `:default` is unchanged.
-- Journal presets (`:ieee`, `:aps`, `:nature`, `:elsevier`, `:springer`,
-  `:aip`), `figsize!(fig, :ieee; columns = 2)`, `journal_width`, the
-  `PlotStyle` fields `width`, `aspect`, `axis_linewidth`, `tick_length`,
-  `mirror_ticks`, `errorbar_width`, `reference_linewidth` and the
-  `:dash_symbol` cycle are new, as is `COLOR_CYCLES`.
-- Grey levels as strings (`"0.35"`) are accepted wherever PlotStyle,
-  `set_fonts!` and the 3-D colour keywords take a colour.
-- Colorbar settings of `shared_colorbar!`: `cmid` inside `crange` builds a
-  two-slope scale and no longer throws; a matches-group root that has a range
-  gets an explicit `autorange = false`.
 
 ## Errors
 

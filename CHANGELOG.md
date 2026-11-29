@@ -6,9 +6,10 @@
 journal presets with exact column widths, fonts in points and embedded fonts,
 TIFF/PDF/EPS export at exact sizes, tight field plots, layouts in which
 colorbars, legends and titles never overlap their neighbours, and a much
-faster first figure. Every name exported by 1.9.3 is still exported. The
-behaviour changes below are listed with before/after code in the documentation
-page "Migrating from 1.x".
+faster first figure. Every name exported by 1.9.4 is still exported. The
+breaking changes below are changes to what 1.9.4 had, listed with before/after
+code in the documentation page "Migrating from 1.x"; functions, keywords and
+styles that 1.x did not have are under "Added".
 
 It includes the fixes of 1.9.4 (listed at the end).
 
@@ -56,8 +57,6 @@ Colours
   `_r` (`"Greys_r"`, `"RdBu_r"`) for the 1.x direction. Traces store the
   resolved colour stops instead of the name. Unknown names raise an
   `ArgumentError` (1.x fell back to `"RdBu"`).
-- `:publication` and `colorway = :okabe_ito` use the Okabe-Ito cycle in a
-  line-safe order starting with `#0072B2` (1.x started with `#E69F00`).
 
 Axes and ranges
 
@@ -74,28 +73,12 @@ Axes and ranges
 - `grid = nothing` (the mutator default) keeps the grid.
 - `tick0` is no longer written.
 - Logarithmic axes label ticks as powers of ten.
-- Under `:publication` and the journal presets a logarithmic axis that spans
-  two decades or more labels decades only without any tick call
-  (`PlotStyle.log_ticks = :decades`; a figure remembers the rule of the style
-  it was built under). `PlotStyle(...)` constructors given positional arguments
-  take `log_ticks` as a trailing argument (default `:auto`).
 - A full range with bounds that are neither numbers nor dates on an
   automatically typed axis (`yrange = ("a", "b")`) raises an `ArgumentError`.
 - Axis titles that would run off the figure are wrapped between words by the
-  layout engine only; each break it writes is a zero-width space (U+200B)
-  before a bare `<br>` (plotly.js counts the extra lines of a title with a
-  greedy `<br...>` pattern, which makes a run of `<br />` one tag; your own
-  `<br>` stay as you wrote them) (`xlabel!(...; wrap = false)` keeps
-  one line); `secondary_xaxis!` no longer writes `title.pad.b` onto a placed
-  figure title, the top margin is raised when the figure is finalized.
+  layout engine, with a bare `<br>` at each break it writes (your own `<br>`
+  stay as you wrote them; `xlabel!(...; wrap = false)` keeps one line).
 - Changing an axis scale converts an explicit range.
-- `grid!(which = :major | :minor)` changes only that grid (1.x: each call
-  defined the whole grid).
-- `xticks!`/`yticks!(direction = :both | :inout)` raise an `ArgumentError`.
-- `zrange!`/`axis_equal!` on a 3-D scene pin `aspectmode = "manual"` with the
-  drawn proportions.
-- Inset tick labels default to one size step smaller, and inset frames follow
-  the template colours.
 
 Labels and titles
 
@@ -124,7 +107,6 @@ Legends
   restores the 1.x corner); a legend placed by you stays.
 - `set_legend!(ncols = k)` lays columns out as legend groups; a click toggles
   one entry.
-- `legend_entry!` validates colours and writes hex CSS.
 
 Subplots
 
@@ -153,15 +135,10 @@ Subplots
   `SubplotFigure`.
 - Arguments are validated.
 - `to_image` on a `sync = false` grid raises an `ArgumentError`.
-- `panel_labels!(sf; row, col)` and `subplot_legends!(sf; row, col)` raise an
-  `ArgumentError` (they were a `MethodError`); the `update_*!` functions on a
+- `subplot_legends!(sf; row, col)` raises an `ArgumentError` (1.x: a
+  `MethodError`); the `update_*!` functions on a
   `Plot` or `SyncPlot` raise an `ArgumentError` for `row`, `col`, `secondary_y`,
   `inset` and `show` (they wrote them into the layout).
-- A plot area may give up two thirds of its cell for decorations (was one
-  half), so crowded grids shrink more instead of overlapping; titles and
-  legends are placed after the room is solved, so an outside-right legend of a
-  single plot sits at `x` about 1.007, not 1.02. A figure title that already
-  carries `pad.t` keeps it.
 
 Plot functions
 
@@ -178,13 +155,12 @@ Plot functions
 - `plot_quiver` separates arrows with `null`, anchors equal aspect on the y
   axis and hides unnamed arrows from the legend. `plot_quiver!` and
   `plot_image!` apply equal aspect by default.
-- `plot_bar` with one series: `color`, `hatch` and `barwidth` vectors with one
-  entry per bar set each bar (1.x used the first entry only).
+- `plot_bar` with one series: a `color` vector with one entry per bar sets
+  each bar (1.x used the first entry only).
 - `plot_image(interpolation = :bilinear)` writes a PNG source; contours with
   non-uniform levels are one trace per level.
-- `plot_quiver`/`plot_streamlines` overlays do not widen a field's tight axes;
-  `plot_quiver` `color` defaults to `nothing`.
-- `view!(fig)` and `scene!(fig)` return `nothing` on a `Plot` or `SyncPlot`.
+- Axes that carry a field fit it exactly, also under `plot_quiver!` arrows
+  (their anchor points count, not their length).
 - 3-D colours with an alpha channel are drawn opaque, blended over the
   background; `plot_scatter3d(marker_color = ...)` adds a 1.5 px outline.
 - `plot_quiver3d` cones use `sizemode = "scaled"`: the largest cone is sized
@@ -228,18 +204,11 @@ Validation and errors
 
 Styles and layout
 
-- A figure carries the style it was built under (`layout.meta.plotlysupply.style`,
-  the fields that differ from `PlotStyle()`); mutators, the layout engine and
-  `savefig` read it, not the active style. A `with_style(:x)` around a mutator
-  no longer restyles an existing styled figure; a figure built under `:default`
-  that a mutator changes inside `with_style(:x)` adopts `:x` from then on.
-  A size-less figure is laid out at its carried style's size, else 700 x 500 px.
 - The default legend of a `Plot` goes outside the plot when no inside position
   is free, and quiver and streamline figures follow the same rule.
 - A colorbar shows at least two tick labels, and `len` is never longer than the
   fitted plot box of an equal-aspect cell. Cells that share a coloraxis give up
-  the same room. `figsize!` after the content re-solves the room (the old
-  advice to size the figure first is gone).
+  the same room.
 - Layout-only `update_*` verbs on a `SyncPlot` (`update_xaxes!`, `update_yaxes!`,
   `update_polars!`, `update_geos!`, `update_mapboxes!`, `update_scenes!`,
   `update_ternaries!`, `update_annotations!`, `update_shapes!`, `update_images!`,
@@ -252,8 +221,7 @@ Styles and layout
   needs is taken per column and row gap (the largest need along it) instead of
   from the neighbouring cell only; `column_widths`/`row_heights` ratios,
   narrowed domains, equal-aspect boxes, spanning cells and insets are exempt.
-  Figures whose right panel used to give up room alone now have equal
-  panels.
+  1.x kept PlotlyBase's fixed domains, which give a decoration no room.
 - Rows and columns of fixed-aspect cells are compressed (no bands of
   white between and around equal-aspect maps; the page shrinks to the content
   when its size is free); `subplots(...; compress = false)` keeps the
@@ -264,44 +232,24 @@ Styles and layout
   `color` explicitly to keep them.
 - Tick labels never use SI prefixes: every template sets
   `exponentformat = "power"` on Cartesian, colorbar, polar, ternary and scene
-  axes ("2x10^-4", not "200µ"; "5x10^3", not "5k"). Ask for the old labels with
+  axes ("2x10^-4", not "200μ"; "5x10^3", not "5k"). Ask for the old labels with
   `exponentformat = "SI"` (or `"B"`).
-- Text extents follow the font family of the style (advance tables
-  for Times, Arial/Helvetica, Verdana, DejaVu Sans, Computer Modern and STIX):
-  under Times titles are no longer wrapped, and room is no longer reserved, for
-  width the text does not need.
-- Under a style with a text face (the presets, `:publication`) the
-  text of a mixed math string is drawn in the figure's font at the plain-text
-  size (`inherit_text_font` is on by default).
 
 Export, windows and templates
 
 - `savefig` uses the figure's `layout.width`/`layout.height` when no size is
   given (1.x: always 700 x 500 px).
-- PNG and JPEG under a style with a physical size (the journal presets) default
-  to 300 dpi like TIFF when neither `dpi` nor `scale` is given (`:default` and
-  `:publication`: scale 1).
 - Exports are deterministic by default.
-- A figure without a size exports at the size of the style it carries (a figure
-  without a recorded style: the active style's size), else 700 x 500 px.
 - PDF with `fonts = :auto`: text of a page with Type 3 fonts is outlined by
-  Ghostscript (TrueType figures are unchanged). EPS text is outlined and its
-  bounding box is the page; translucent EPS colours are blended.
-- Raster sizes are rounded, not truncated; PNG/JPEG with physical units record
-  `96 * scale` dpi; SVG with physical units carries them (`88mm`).
+  Ghostscript (TrueType figures are unchanged).
 - `.tif`/`.tiff` are a format; an unwritable destination raises an
   `ArgumentError` before rendering.
 - HTML export embeds plotly.js (about 4.5 MB per file). HTML and JSON
   documents have un-panned 3-D cameras (they orbit the middle of the scene).
-- In EPS export a translucent area fill trace is drawn below the other traces
-  of its layer (it used to hide them).
 - `savefig` sends dense numeric arrays of 50 000 elements or more (`x`, `y`,
   `z`, `r`, `theta`, `lat`, `lon`) to the export window as plotly.js typed
   arrays; the picture is byte-identical and a 2000 x 2000 heatmap exports
   about twice as fast.
-- `figsize!` stores exact, unrounded sizes; its errors are `ArgumentError`.
-- The `:publication` font family is "Times New Roman, Times, Liberation Serif,
-  serif" (PDF embeds TrueType).
 - `redraw!` rebuilds the page from the Julia figure.
 - At exit, Julia waits for the Electron processes it started.
 - Dark templates use light axis lines and ticks.
@@ -312,21 +260,9 @@ Export, windows and templates
 - Static exports (PDF, SVG, EPS, PNG, JPEG, TIFF) draw every vertex of a line
   (`line.simplify = false`); windows and HTML keep plotly.js' simplification,
   and `simplify = true`/`false` on a scatter constructor sets it for a trace.
-- Under a style with a line width, box and violin traces get that line width
-  where unset (plotly's default was 2 px); polar and ternary figures keep a
-  margin of at least one tick-label height; the constructor colour of
-  `plot_band` follows the style's colour cycle (was `#636EFA`); equal-aspect
-  single figures keep a width you set exactly (journal columns are no longer
-  rounded to whole pixels).
-<!-- PENDING D22 -->
+- Polar and ternary figures keep a margin of at least one tick-label height.
 - An unknown legend position name raises an `ArgumentError` listing the valid
   names in every function that takes one (1.x warned and used `:topright`).
-<!-- /PENDING -->
-<!-- PENDING D24 -->
-- Under the journal presets the axis titles sit half an em of the title font
-  from the tick labels (`PlotStyle.title_gap`; plotly's placement was 1.3 to
-  1.5 em); `:default` and `:publication` keep plotly's placement.
-<!-- /PENDING -->
 - `set_template!` replaces colours derived from the previous template.
 - `get_default_template` may return a `Template`.
 - `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts only the MathJax 2.7 SVG fonts.
@@ -353,6 +289,11 @@ Plot keywords
   under `equalar = true`.
   `plot_pcolormesh` keeps matplotlib's automatic aspect (`equalar = false`);
   pass `equalar = true` for a mesh that draws physical space.
+- Contours: `showlabels` (labelled contour lines).
+<!-- PENDING D23 vm3-10 -->
+  Labels next to `NaN` or `missing` gaps of the field are drawn whole, on a
+  drawn part of their line, and the line is broken under each label.
+<!-- /PENDING -->
 - 3-D: `view`, `edges`, `lighting`, `style = :arrow` for `plot_quiver3d`;
   `plot_scatter3d` `marker_line_color`, `marker_line_width`, `markevery`,
   hollow markers and the matplotlib marker codes.
@@ -398,6 +339,13 @@ Subplots
 Annotations and shapes
 
 - `hline!`, `vline!`, `hspan!`, `vspan!`.
+  On an autoranged axis the range includes a reference line with the data's
+  padding, so a line at the edge of the data is not drawn on the frame.
+<!-- PENDING D26 -->
+  A line at a sticky edge of the data (the baseline of bars, a filled area's
+  base) adds no padding beyond it, so `hline!(fig, 0)` on positive bars keeps
+  the bars on the axis.
+<!-- /PENDING -->
 - `slope_guide!`, `slope_triangle!`.
 - `circle!`, `ellipse!`, `rectangle!`, `polygon!`, `arc!`, `arrow!`.
 - `legend_entry!`.
@@ -420,15 +368,35 @@ Styles and export
   `figsize!(fig, :ieee; columns = 2, aspect = 0.4)` (a taller figure than the
   journal's maximum is an error). Optica is not included: its widths could not
   be confirmed.
+- A figure carries the style it was built under (`layout.meta.plotlysupply.style`,
+  the fields that differ from `PlotStyle()`); mutators, the layout engine and
+  `savefig` read it, not the active style. A `with_style(:x)` around a mutator
+  does not restyle a figure built under another style; a figure built under
+  `:default` that a mutator changes inside `with_style(:x)` adopts `:x` from
+  then on. A figure without a size is laid out and exported at the size of
+  the style it carries (a journal preset sets one), else 700 x 500 px; a
+  figure that carries no style exports at 700 x 500 px also inside
+  `with_style`.
+- Under a preset (a style with a physical width) PNG and JPEG default to
+  300 dpi like TIFF when neither `dpi` nor `scale` is given (`:default` and
+  `:publication`: scale 1).
 - `PlotStyle` fields `width`, `aspect`, `axis_linewidth`, `tick_length`,
-  `mirror_ticks`, `errorbar_width`, `reference_linewidth`; `COLOR_CYCLES`
+  `mirror_ticks`, `errorbar_width`, `reference_linewidth`, `log_ticks`
+  (`:decades` under `:publication` and the presets: a logarithmic axis that
+  shows two decade ticks or more and has no tick setting of its own labels
+  decades only) and `title_gap` (`:auto`: under a style with a width, every
+  preset, the axis title sits 0.5 em of its font from the tick labels;
+  `:default` and `:publication` keep plotly's placement). `PlotStyle(...)`
+  given positional arguments takes `log_ticks` and `title_gap` last.
+  `COLOR_CYCLES`
   (`:okabe_ito`, `:tol_bright`, `:tol_vibrant`, `:tol_muted`,
   `:tol_high_contrast`); greyscale-safe and uniform colormaps are tabulated in
   the `COLORMAPS` docstring; grey levels such as `"0.35"` are accepted as
   colours.
 - `figsize!`, `tight_layout!`.
 - `savefig` options:
-  - EPS output (through Ghostscript);
+  - EPS output (through Ghostscript; text outlined unless `fonts = :embed`,
+    the bounding box is the page, translucent colours are blended);
   - TIFF output (`.tif`/`.tiff`, LZW, resolution tags);
   - the `fonts` keyword (`:auto`, `:embed`, `:outline`) for PDF and EPS;
   - exact PDF/EPS page sizes in points;
@@ -520,14 +488,6 @@ Layout
   neighbouring panels, and fields fit their axes without a white border.
 - The axis title of a shared-axis grid keeps its text when fonts are
   restyled.
-<!-- PENDING D23 -->
-- Contour labels next to `NaN` or `missing` gaps are drawn whole instead of
-  being clipped with the lines.
-<!-- /PENDING -->
-<!-- PENDING V4 -->
-- A reference line at the edge of the data of an autoranged axis is drawn
-  inside the range instead of on the frame.
-<!-- /PENDING -->
 <!-- PENDING O1 -->
 - On an autoranged equal-aspect plot (`plot_complex`, `equalar = true`) the
   default legend and `annotate!(...; coords = :axes)` use the drawn plot box.

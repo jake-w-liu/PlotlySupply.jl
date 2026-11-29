@@ -262,9 +262,17 @@ savefig(fig_conv, "fig1.eps")                          # vector, text as outline
 | PNG, JPEG | Exactly `round(width * scale)` pixels; `dpi` records the resolution (`dpi = 300` on a 3.5 in figure gives 1050 px). With physical sizes and no `dpi`, 96 x `scale` dpi is recorded. Under a journal preset (a style with a physical size) and with neither `dpi` nor `scale`, the default is 300 dpi, as for TIFF. JPEG is lossy (quality 0.92). |
 | SVG | With physical units the root `width`/`height` carry the unit (`88mm`); text is `<text>` in the figure's font (not embedded); math is glyph paths. |
 
-Exports are deterministic (`deterministic = true`): repeated exports are
-byte-identical. The figure you pass is never modified. See [Export](export.md)
-for every keyword.
+Exports are deterministic (`deterministic = true`: no creation dates, fixed
+element ids).
+<!-- PENDING platform-deps-r2-02 -->
+Repeated PDF, SVG, EPS, HTML and JSON exports of a 2-D figure are
+byte-identical; rasters and 3-D scenes show the same picture each time, but a
+few anti-aliased edge pixels can differ between exports.
+<!-- /PENDING -->
+The figure you pass is never modified. A 3-D scene is embedded as a WebGL
+bitmap of at most 384 ppi of the page at `scale = 1` (384 / `scale` ppi at a
+larger `scale`; a 600 dpi raster resamples it), which is above the 300 dpi
+journals ask for. See [Export](export.md) for every keyword.
 
 The files of the convergence example (`fig_conv`, 7.16 in wide) check out
 with the usual tools: `pdfinfo fig1.pdf` gives a page of 515.52 x 195.9 pt,
@@ -275,13 +283,13 @@ Roman (no Type 3), and `fig1.tif` is 4296 x 1632 pixels at 600 dpi.
 
 - The presets already set the sizes. To change them, use
   `set_fonts!(fig; label = 9, tick = 8, legend = 8, units = :pt)`.
-<!-- PENDING D24 -->
 - Under the presets (every style with a width) the gap between the tick
-  labels and the axis title is half an em of the title font on every axis
-  (`PlotStyle.title_gap = 0.5`, in em), for plain, math, wrapped and
-  multi-line titles; `title_gap = nothing` keeps plotly's placement, as
-  `:default` and `:publication` do, and a `title_standoff` you set wins.
-<!-- /PENDING -->
+  labels and the axis title is half an em of the title font on every axis,
+  for plain, math, wrapped and multi-line titles: `PlotStyle.title_gap` is
+  `:auto` in every built-in style, which means 0.5 em for a style with a width
+  and plotly's own placement for `:default` and `:publication`. A number sets
+  the gap in em, `nothing` keeps plotly's placement, and a `title_standoff`
+  you set wins.
 - Text and math share a label: `"time \$t\$ (s)"`. MathJax typesets the math in
   Latin Modern by default; `set_default_mathtext!(; font = "STIX-Web")` and the
   other MathJax fonts are listed under [`savefig`](@ref).

@@ -1013,3 +1013,270 @@ end
 	end
 	@test linked == length(rows)
 end
+
+# ── Round 2 of the 2.0 deep debug: the docs say what the code does ───────────
+# The prose checks read the files under _DOCS_ROOT (docstrings from their
+# source files), so the same checks can be pointed at an older tree.
+
+_docs_flat(s::AbstractString) = replace(String(s), r"\s+" => " ")
+_docs_flat_read(rel::AbstractString) = _docs_flat(_docs_read(rel))
+# Whether file `rel` contains `needle` (whitespace runs read as one space); a
+# failure prints the file name, not the file.
+_docs_has(rel::AbstractString, needle) = occursin(needle, _docs_flat_read(rel))
+
+# The bullets and paragraphs of a Markdown text, one string each (code blocks
+# and HTML comments left out).
+function _docs_paragraphs(text::AbstractString)
+	out = String[]
+	cur = String[]
+	incode = false
+	function flush_paragraph!()
+		isempty(cur) || push!(out, join(cur, " "))
+		empty!(cur)
+	end
+	for line in split(text, '\n')
+		if startswith(line, "```")
+			flush_paragraph!()
+			incode = !incode
+		elseif incode
+			continue
+		elseif isempty(strip(line)) || startswith(line, "#") || startswith(line, "<!--")
+			flush_paragraph!()
+		elseif startswith(line, "- ")
+			flush_paragraph!()
+			push!(cur, String(line))
+		else
+			push!(cur, String(strip(line)))
+		end
+	end
+	flush_paragraph!()
+	return out
+end
+
+# Exported names and styles that the last 1.x release (1.9.4) did not have
+# (checked against its export list): no breaking change and no migration bullet
+# is about one of them.
+const _DOCS_NEW_IN_2 = ("grid!", "xticks!", "yticks!", "inset!", "secondary_xaxis!", "spines!",
+	"legend_entry!", "view!", "scene!", "zrange!", "axis_equal!", "figsize!", "PlotStyle",
+	"set_default_style!", "with_style", "tight_layout!", "colorbar!", "shared_colorbar!", "title!",
+	"set_fonts!", "set_default_mathtext!", "panel_labels!", "plot_band", "plot_streamlines",
+	"COLOR_CYCLES", ":publication", ":ieee")
+
+_docs_svg_title_tag(svg::AbstractString) = match(r"<text class=\"gtitle\"[^>]*>", svg)
+
+@testset "r2 docs: tight_layout! and the title pin (apib2-03)" begin
+	PSd = PlotlySupply
+	makers = (() -> plot_scatter(1:10, (1:10) .^ 2; xlabel = "x", ylabel = "y", title = "Tight"),
+		() -> (f = plot_scatter(1:10, (1:10) .^ 2; xlabel = "x", ylabel = "y"); title!(f, "Tight"); f))
+	for mk in makers, pad in (0, 30)
+		f = mk()
+		tight_layout!(f; pad = pad)
+		@test f.layout[:title][:pad][:t] == 10
+		@test f.layout[:margin][:t] == pad
+		@test !PSd._finalize_figure!(f)
+		# Rendered: the title's baseline stays 10 px below the top edge.
+		tag = _docs_svg_title_tag(String(savefig(f; format = "svg")))
+		@test tag !== nothing
+		tag === nothing || @test parse(Float64, match(r"\by=\"([0-9.]+)\"", tag.match).captures[1]) ≈ 10 atol = 0.5
+	end
+	f = plot_scatter(1:10, (1:10) .^ 2)
+	relayout!(f; title = "Tight")
+	tight_layout!(f; pad = 30)
+	@test f.layout[:title][:pad][:t] == 30
+	@test _docs_has("src/sci/style.jl", "places (the `title` keyword of a constructor, [`title!`](@ref)) has one and stays pinned 10 px below the top edge whatever `pad` is")
+	@test !_docs_has("src/sci/style.jl", "and (unless it has its own `title.pad.t`) `title.pad.t = pad`, so it keeps `pad` px from the top edge")
+end
+
+@testset "r2 docs: an unstyled figure exports at 700 x 500 px (exp-01)" begin
+	PSd = PlotlySupply
+	plain = plot_scatter(1:3, 1:3)
+	@test PSd._png_size(with_style(() -> savefig(plain; format = "png"), :ieee)) == (700, 500)
+	@test PSd._png_size(savefig(plain; format = "png")) == (700, 500)
+	for rel in ("README.md", "CHANGELOG.md", "docs/src/migration.md", "docs/src/export.md")
+		stale = _docs_has(rel, r"active style's (default )?size")
+		@testset "$(rel)" begin
+			@test !stale
+		end
+	end
+	@test _docs_has("src/plotlyjs_compat.jl", "is exported at 700 x 500 px, also inside `with_style(:ieee)`")
+end
+
+@testset "r2 docs: the resolution of a 3-D scene in exports (exp-04)" begin
+	PSd = PlotlySupply
+	x = collect(range(0, 1; length = 12))
+	s = with_style(:ieee) do
+		plot_surface(x, x, [sin(5a) * cos(3b) for a in x, b in x]; xlabel = "x", ylabel = "y", zlabel = "z")
+	end
+	svg = String(savefig(s; format = "svg"))
+	tag = match(r"<image[^>]*>", svg)
+	@test tag !== nothing
+	if tag !== nothing
+		css = parse(Float64, match(r"\swidth=\"([0-9.]+)\"", tag.match).captures[1])
+		b64 = match(r"href=\"data:image/png;base64,([A-Za-z0-9+/=]+)\"", tag.match).captures[1]
+		px = PSd._png_size(PSd.Base64.base64decode(b64))[1]
+		@test px / css ≈ 4 atol = 0.02                 # 384 ppi of the page at scale 1
+	end
+	for rel in ("docs/src/export.md", "docs/src/threed.md", "docs/src/papers.md", "README.md")
+		@test _docs_has(rel, "384 / `scale` ppi")
+	end
+	@test !_docs_has("src/plotlyjs_compat.jl", "(384 ppi at the page size, above the 300 dpi journals ask for), whatever `scale` is")
+	@test _docs_has("src/plotlyjs_compat.jl", "384 / `scale` ppi of a larger page (192 ppi at scale 2)")
+end
+
+@testset "r2 docs: shared_colorbar! recolours carrier builds (seams-23)" begin
+	PSd = PlotlySupply
+	X = [[0.0, 1, 1, 0], [1.0, 2, 2, 1]]
+	Y = [[0.0, 0, 1, 1], [0.0, 0, 1, 1]]
+	function build()
+		sf = subplots(1, 2; sync = false)
+		plot_polygons!(sf, X, Y, [1.0, 2.0]; row = 1, col = 1)      # carrier drawn for 1..2
+		plot_polygons!(sf, X, Y, [10.0, 20.0]; row = 1, col = 2)    # carrier drawn for 10..20
+		return sf
+	end
+	fills(sf) = [t[:fillcolor] for t in sf.plot.data if get(t.fields, :fill, nothing) == "toself"]
+	sf = build()
+	before = fills(sf)
+	shared_colorbar!(sf)
+	@test (sf.plot.layout[:coloraxis][:cmin], sf.plot.layout[:coloraxis][:cmax]) == (1.0, 20.0)
+	@test fills(sf) != before && length(unique(fills(sf))) == 4
+	@test !PSd._finalize_figure!(sf.fig)
+	sf = build()
+	shared_colorbar!(sf; crange = [0, 30])
+	@test (sf.plot.layout[:coloraxis][:cmin], sf.plot.layout[:coloraxis][:cmax]) == (0.0, 30.0)
+	sf = build()
+	snap = PSd.PlotlyBase.JSON.json(sf.plot)
+	e = try shared_colorbar!(sf; cmid = 5); nothing catch err; err end
+	@test e isa ArgumentError && startswith(e.msg, "shared_colorbar!: ")
+	@test PSd.PlotlyBase.JSON.json(sf.plot) == snap
+	@test !_docs_has("src/sci/colorbar.jl", "were sampled in Julia) cannot be recoloured")
+	@test _docs_has("src/sci/colorbar.jl", "are recoloured for the shared limits")
+end
+
+@testset "r2 docs: no 1.x behaviour for what 1.x did not have (docs-truth-r2-02, dependents-04)" begin
+	changelog = _docs_read("CHANGELOG.md")
+	breaking = changelog[first(findfirst("### Breaking changes", changelog)):first(findfirst("### Added", changelog))-1]
+	migration = _docs_read("docs/src/migration.md")
+	for (rel, text) in (("CHANGELOG.md, Breaking changes", breaking), ("docs/src/migration.md", migration))
+		for para in _docs_paragraphs(text)
+			lead = match(r"^- `([^`(]+)", para)
+			lead === nothing && continue
+			@testset "$(rel): $(first(para, 60))" begin
+				@test !(lead.captures[1] in _DOCS_NEW_IN_2)
+			end
+		end
+	end
+	stale = ("each call defined the whole grid", "(1.x returned `fig`)", "1.x followed PlotlyBase's",
+		"changed from \"STIXGeneral", "(a `MethodError` before)", "no longer black on dark templates",
+		"zero-width space (U+200B)", "centres it on the whole figure", "centred on the figure, as in 1.x",
+		"1.x started with `#E69F00`", "instead of 16", "(they raised an `ArgumentError`)")
+	for rel in ("CHANGELOG.md", "docs/src/migration.md"), phrase in stale
+		@test !_docs_has(rel, phrase)
+	end
+	# The 1.x title position the migration page gives back: the plotly_white
+	# template's title.x = 0.05, left-aligned on the whole figure.
+	@test PlotlySupply.PlotlyBase.templates.plotly_white.layout[:title][:x] == 0.05
+	fig = plot_scatter(1:3, [1, 2, 3]; title = "Run 3", ylabel = "a long y label")
+	relayout!(fig; title_x = 0.05, title_xref = "container", title_xanchor = "left")
+	xlabel!(fig, "x")
+	@test (fig.layout[:title][:x], fig.layout[:title][:xref], fig.layout[:title][:xanchor]) == (0.05, "container", "left")
+	@test !PlotlySupply._finalize_figure!(fig)
+	tag = _docs_svg_title_tag(String(savefig(fig; format = "svg")))
+	@test tag !== nothing
+	if tag !== nothing
+		@test parse(Float64, match(r"\bx=\"([0-9.]+)\"", tag.match).captures[1]) ≈ 0.05 * 700 atol = 0.5
+		@test occursin("text-anchor=\"start\"", tag.match)
+	end
+	@test _docs_has("docs/src/migration.md", "relayout!(fig; title_x = 0.05, title_xref = \"container\", title_xanchor = \"left\")")
+end
+
+@testset "r2 docs: wrap breaks, SI tick labels, title_gap, PlotStyle fields (docs-truth-r2-03/04/07)" begin
+	PSd = PlotlySupply
+	f = plot_scatter(1:3, [1.0, 2, 3]; width = 250, height = 200,
+		xlabel = "a very long axis title that cannot fit on one line of this narrow figure")
+	t = f.layout[:xaxis][:title][:text]
+	@test occursin("<br>", t) && !occursin('\u200b', t)
+	@test !_docs_has("CHANGELOG.md", "U+200B")
+	ticks(fig) = [m.captures[1] for m in eachmatch(r"class=\"ytick\"[^>]*>.*?<text[^>]*>(.*?)</text>", String(savefig(fig; format = "svg")))]
+	fig = plot_scatter(1:4, 1e-4 .* (1:4))
+	power = ticks(fig)
+	@test !isempty(power) && all(occursin("×10", s) for s in power)
+	update_yaxes!(fig; exponentformat = "SI")
+	si = ticks(fig)
+	@test !isempty(si) && all(endswith(s, "μ") for s in si) && "100μ" in si && "400μ" in si
+	@test _docs_has("docs/src/axes.md", "fig = plot_scatter(1:4, 1e-4 .* (1:4))")
+	for s in (:default, :publication, :ieee, :aps, :nature, :elsevier, :springer, :aip)
+		@test with_style(get_default_style, s).title_gap === :auto
+	end
+	@test with_style(() -> PSd._style_title_gap(), :ieee) == 0.5
+	@test with_style(() -> PSd._style_title_gap(), :default) === nothing
+	for rel in ("docs/src/styles.md", "docs/src/papers.md", "CHANGELOG.md")
+		@test !_docs_has(rel, "title_gap = 0.5")
+	end
+	styles = _docs_read("docs/src/styles.md")
+	start = findfirst("More `PlotStyle` fields:", styles)
+	@test start !== nothing
+	if start !== nothing
+		fields = styles[first(start):end]
+		fields = fields[1:first(findfirst("\n\n", fields))]
+		for name in fieldnames(PlotStyle)[findfirst(==(:width), fieldnames(PlotStyle)):end]
+			@test occursin("`$(name)`", fields)
+		end
+	end
+end
+
+@testset "r2 docs: the histogram legend rule and raw-trace colour scales (vm3-04, dependents-r2-04)" begin
+	PSd = PlotlySupply
+	a = [1.6 * sin(0.37k) for k in 1:600]
+	b = [1.1 * cos(0.21k) + 1.2 for k in 1:600]
+	free = plot_histogram([a, b]; legend = ["c", "t"])
+	@test all(t[:type] == "histogram" for t in free.data)
+	@test (free.layout[:legend][:x], free.layout[:legend][:xanchor]) == (0.98, "right")
+	binned = with_style(:ieee) do
+		plot_histogram([a, b]; bins = (-4, 5, 0.2), legend = ["control", "treated \$\\Delta = 1.2\$"])
+	end
+	@test all(t[:type] == "bar" for t in binned.data)
+	@test (binned.layout[:legend][:x], binned.layout[:legend][:xanchor]) != (0.98, "right")   # moved off the bars
+	@test !PSd._finalize_figure!(binned)
+	@test _docs_has("docs/src/lines.md", "A histogram with explicit `bins`, or on a logarithmic axis, is counted in Julia and drawn as bars")
+	@test _docs_has("docs/src/subplots.md", "histograms with explicit `bins` or on a log axis")
+	# Raw PlotlyBase traces keep plotly.js's scale names; `colormap` stops match plot_heatmap.
+	U = [1.0 2; 3 4]
+	@test plot(PSd.heatmap(z = U, colorscale = "RdBu")).data[1][:colorscale] == "RdBu"
+	sf = subplots(1, 1; sync = false)
+	addtraces!(sf, PSd.heatmap(z = U, colorscale = "YlOrRd"); row = 1, col = 1)
+	@test sf.plot.data[1][:colorscale] == "YlOrRd"
+	mine = plot_heatmap(U; colorscale = "RdBu").data[1][:colorscale]
+	stops = plot(PSd.heatmap(z = U, colorscale = colormap("RdBu"))).data[1][:colorscale]
+	@test [(Float64(s[1]), String(s[2])) for s in mine] == [(Float64(s[1]), String(s[2])) for s in stops]
+	for rel in ("docs/src/migration.md", "docs/src/colors.md")
+		@test _docs_has(rel, "PlotlyBase constructor")
+	end
+end
+
+@testset "r2 docs: validated options and legend positions (apib-07, D22)" begin
+	caught(f) = try f(); nothing catch err; err end
+	e = caught(() -> subplots(1, 1; sync = false, show = 1))
+	@test e isa ArgumentError && startswith(e.msg, "subplots: ")
+	@test _docs_has("src/api.jl", "Every option except `app` is validated before the figure (or window) is created")
+	old = get_default_legend_position()
+	e = caught(() -> set_default_legend_position!(:nowhere))
+	@test e isa ArgumentError && startswith(e.msg, "set_default_legend_position!: unknown legend position :nowhere")
+	@test get_default_legend_position() == old
+	for rel in ("docs/src/styles.md", "docs/src/migration.md", "CHANGELOG.md")
+		@test !_docs_has(rel, "PENDING D22")
+	end
+end
+
+@testset "r2 docs: PENDING blocks are well formed" begin
+	for rel in [_docs_files(); "CONTRIBUTING.md"]
+		text = _docs_read(rel)
+		ids = [m.captures[1] for m in eachmatch(r"<!-- PENDING ([^>]*?) -->", text)]
+		@test all(id -> !isempty(strip(id)), ids)
+		@test length(ids) == count("<!-- /PENDING -->", text)
+		depth = 0
+		for m in eachmatch(r"<!-- (/?)PENDING", text)
+			depth += isempty(m.captures[1]) ? 1 : -1
+			@test 0 <= depth <= 1
+		end
+	end
+end

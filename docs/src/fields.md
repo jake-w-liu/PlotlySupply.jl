@@ -52,7 +52,7 @@ plot_contour!(fig, xs, ys, U; levels = [0.0], coloring = "none",
 `origin = :upper` puts the first row of `y` at the top (image convention);
 `text`/`texttemplate` write values into the cells.
 
-<!-- PENDING D23 -->
+<!-- PENDING D23 vm3-10 -->
 Contour labels (`showlabels = true`) are drawn whole, on a drawn part of their
 line, also next to `NaN` or `missing` gaps of the field (plotly.js alone clips
 the labels there together with the lines).

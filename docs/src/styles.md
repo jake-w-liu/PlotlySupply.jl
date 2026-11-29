@@ -29,11 +29,13 @@ Built-in styles:
   and sources is in [Figures for papers](papers.md); `journal_width` returns
   any width and `figsize!(fig, :ieee; columns = 2)` sizes a figure.
 
-<!-- PENDING D24 -->
 Under the journal presets the axis titles sit half an em of the title font
-from the tick labels (`title_gap = 0.5`; `nothing`, as under `:default` and
-`:publication`, keeps plotly's placement).
-<!-- /PENDING -->
+from the tick labels (matplotlib's `labelpad`), on every axis side, for plain,
+math, wrapped and multi-line titles. The field is `title_gap`: its default
+`:auto` means 0.5 em under a style with a width (every preset) and plotly's
+own placement otherwise (`:default`, `:publication`); a number sets the gap in
+em, `nothing` always keeps plotly's placement, and a `title_standoff` you set
+wins.
 
 ```julia
 using PlotlySupply
@@ -85,11 +87,14 @@ get_default_style()
 successive line traces different dash patterns or markers (`:bw` also draws
 them all in one ink colour), so figures stay readable in greyscale.
 
-Fields added in 2.0 to `PlotStyle`: `width` and `aspect` (the default figure
+More `PlotStyle` fields: `width` and `aspect` (the default figure
 size: a new figure that sets no size of its own gets `width` px and height
 `aspect * width`, and `savefig` uses it), `axis_linewidth` (spine, tick and
 grid width), `tick_length`, `mirror_ticks` (ticks on the top and right of a
-closed frame), `errorbar_width` and `reference_linewidth`. Sizes are CSS px;
+closed frame), `errorbar_width`, `reference_linewidth`, `log_ticks`
+(`:decades`, used by `:publication` and the presets, labels a logarithmic axis
+that shows two decade ticks or more at the decades only; `:auto` keeps
+plotly's labels) and `title_gap` (above). Sizes are CSS px;
 1 pt = 4/3 px. `colorway` takes a name from `COLOR_CYCLES` (`:okabe_ito`,
 `:tol_bright`, `:tol_vibrant`, `:tol_muted`, `:tol_high_contrast`), a
 `PlotlyBase.colors` palette name, or a list of colours; grey levels such as
@@ -140,11 +145,9 @@ tight_layout!(fig)
 [`set_default_legend_position!`](@ref) sets where new figures put their
 legend (`:topright`, `:bottomleft`, ..., or outside: `:outside_right`,
 `:outside_bottom`, ...); [`get_default_legend_position`](@ref) returns it.
-<!-- PENDING D22 -->
 An unknown position name raises an `ArgumentError` that lists the valid names,
 here and in every function that takes a legend position (`set_legend!`,
 `subplot_legends!`, ...), before the figure changes.
-<!-- /PENDING -->
 
 ```julia
 set_default_legend_position!(:outside_bottom)
