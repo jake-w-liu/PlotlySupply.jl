@@ -3856,6 +3856,20 @@ end
 # an axis kept plotly.js's own count); `_s3_capped_rounds!` frames the scene
 # with the counts held to it until a round writes nothing (the camera is then
 # fitted for the labels drawn) and says whether it got there.
+# How much closer (camera distance ratio) the capped framing must be than the
+# best state of a tick-count cycle that draws as well, for its fewer ticks to
+# be worth it: a box drawn at least 1/0.85 ≈ 1.18 times as large. (Measured:
+# seams-21's capped framings come 0.52 to 0.64 times as far; the top view of a
+# 170 px cell in sci_scene3d cycles between framings 6 % apart, and keeps the
+# counts its axes' lengths give.)
+const _S3_CAP_CLOSER = 0.85
+
+# Distance from the camera of scene `key` to its centre (camera units).
+function _s3_camera_distance(p::Plot, key::Symbol)
+	camera = _cmn_mapping_get(get(p.layout.fields, key, nothing), :camera)
+	return _s3_norm(_s3_vector3(_cmn_mapping_get(camera, :eye), NaN) .- _s3_vector3(_cmn_mapping_get(camera, :center)))
+end
+
 function _s3_cycle_tick_cap(cycle, state::_S3SceneState)
 	varied = false
 	cap = ntuple(3) do d
@@ -4021,14 +4035,18 @@ function _s3_refit_rounds!(p::Plot, key::Symbol, target::_CellTarget, state::_S3
 			_s3_restore!(p, key, snapshots[index])
 			collisions, overflow = _s3_drawn_score(p, key)
 			rank = (collisions, overflow, string(values[index]))
-			(best === nothing || rank < best[1]) && (best = (rank, index))
+			(best === nothing || rank < best[1]) && (best = (rank, index, _s3_camera_distance(p, key)))
 		end
 		# seams-21: a cycle of tick counts (see above) is settled with the
-		# counts held at the fewest it wrote, when that draws no worse.
+		# counts held at the fewest it wrote when that draws better than every
+		# state of the cycle, or as well with the box drawn markedly larger
+		# (`_S3_CAP_CLOSER`); otherwise the cycle's best keeps the counts its
+		# axes' lengths give.
 		cap = _s3_cycle_tick_cap(view(snapshots, first_seen:length(snapshots)), state)
 		if cap !== nothing && _s3_capped_rounds!(p, key, target, state, pan, cap)
 			collisions, overflow = _s3_drawn_score(p, key)
-			if (collisions, overflow) <= (best[1][1], best[1][2])
+			score, best_score = (collisions, overflow), (best[1][1], best[1][2])
+			if score < best_score || (score == best_score && _s3_camera_distance(p, key) < _S3_CAP_CLOSER * best[3])
 				# Entered in the state it settles on: nothing was written.
 				_s3_same_values(_s3_state_values(p, key), values[1]) || return true
 				_s3_restore!(p, key, initial)
