@@ -1350,10 +1350,40 @@ end
 		sf = subplots(1, 1; sync = false)
 		@test plot_polygons!(sf, xs, ys, [v, v]; row = 1, col = 1) === sf
 	end
-	# Opposite signs near floatmax: the bins come out of halved limits.
-	f = plot_polygons(xs, ys, [-1e308, 1e308]; colorscale = "viridis")
-	lo, hi = limits(f)
-	@test (lo, hi) == (-1e308, 1e308)
+	# The colour bar as drawn: its fill on the bar, not 1e12 px off it.
+	num(s, k) = parse(Float64, match(Regex("\\b" * k * "=\"([-0-9.e]+)\""), s)[1])
+	for v in (1e17, 1e300)
+		svg = String(savefig(plot_polygons(xs, ys, [v, v]); format = "svg"))
+		outline = match(r"<rect class=\"cboutline\"[^>]*>", svg).match
+		bars = [m.match for m in eachmatch(r"<rect class=\"cbfill[^\"]*\"[^>]*>", svg)]
+		@test length(bars) == 1
+		@test num(only(bars), "y") == num(outline, "y")
+		@test num(only(bars), "height") == num(outline, "height")
+	end
+	# Limits past plotly.js FP_SAFE (1e-4 floatmax) draw the bar fill off the
+	# bar: refused before the figure changes.
+	M = floatmax(Float64)
+	for vals in ([1.8e304, 1.8e304], [M, M], [-1e308, 1e308], [0.0, M], [1.7e308, M])
+		@test _m2_throws(() -> plot_polygons(xs, ys, vals), "plot_polygons: the colour limits")
+		@test _m2_throws(() -> plot_tripcolor(tx, ty, tri, [vals; vals]), "plot_tripcolor: the colour limits")
+		@test _m2_throws(() -> plot_tripcolor(tx, ty, tri, [vals; vals]; shading = :gouraud), "plot_tripcolor: the colour limits")
+		sf = subplots(1, 1; sync = false)
+		before = _m2_json(sf)
+		@test _m2_throws(() -> plot_polygons!(sf, xs, ys, vals; row = 1, col = 1), "plot_polygons!: the colour limits")
+		@test _m2_json(sf) == before
+	end
+	@test _m2_throws(() -> plot_polygons(xs, ys, [1.0, 2.0]; crange = (0, 1e305)), "the colour limits")
+	# Huge node values under drawable limits: each flat cell takes the top
+	# colour (their sum passes floatmax; the cells were dropped).
+	f = plot_tripcolor(tx, ty, tri, fill(1e308, 4); shading = :flat, crange = (0, 1))
+	ref = plot_tripcolor(tx, ty, tri, fill(1.0, 4); shading = :flat, crange = (0, 1))
+	drawn(g) = [collect(t.fields[:x]) for t in _M2._cmn_plot(g).data if haskey(t.fields, :fillcolor)]
+	@test limits(f) == (0.0, 1.0)
+	@test fills(f) == fills(ref) && length(fills(f)) == 1
+	@test drawn(f) == drawn(ref) && !isempty(drawn(f))
+	# Opposite signs below it: the bins come out of halved limits.
+	f = plot_polygons(xs, ys, [-1e304, 1e304]; colorscale = "viridis")
+	@test limits(f) == (-1e304, 1e304)
 	@test length(fills(f)) == 2
 	@test !_M2._finalize_figure!(f)
 end

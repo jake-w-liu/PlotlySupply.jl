@@ -1020,6 +1020,11 @@ function _checked_real_vector(v, who::AbstractString, name::AbstractString)
 	return out
 end
 
+# plotly.js 2.35.2 `FP_SAFE` (constants/numerical.js, `1e-4*Number.MAX_VALUE`):
+# axis values beyond it are not drawn, so a colour bar whose limits pass it
+# draws its fill off the bar (errors-inputs-r2-01, measured at 1.8e304).
+const _PLOTLYJS_FP_SAFE = 1e-4 * floatmax(Float64)
+
 # Compact plain-text number for colorbar labels: "0.05", "250", "−3",
 # "2×10<sup>−7</sup>". Negative numbers and exponents carry plotly's minus
 # sign (U+2212), as the tick labels plotly draws next to them (numerics-11).
@@ -1027,6 +1032,9 @@ function _format_colorbar_number(v::Float64)
 	v == 0 && return "0"
 	isfinite(v) || return v > 0 ? "∞" : v < 0 ? "−∞" : "NaN"
 	r = round(v; sigdigits = 4)
+	# Rounding floatmax overflows: Julia 1.12/1.13 return 0.0 for it, not
+	# 1.798e308 (v is nonzero and finite here, so keep v unrounded).
+	(r == 0 || !isfinite(r)) && (r = v)
 	sign = r < 0 ? "−" : ""
 	a = abs(r)
 	if 1e-4 <= a < 1e6

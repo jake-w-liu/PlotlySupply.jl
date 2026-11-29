@@ -694,12 +694,15 @@ function _mesh2d_colour(
 				lo -= 0.5
 				hi += 0.5
 				# errors-inputs-r2-01: at |value| >= 2^53 the ±0.5 rounds
-				# away (one ulp of 1e17 is 16); the range is then one ulp
-				# wide on each side, so the colour bar has limits and the
-				# field its middle colour.
+				# away (one ulp of 1e17 is 16). The range is then 2^20 ulps
+				# wide on each side: plotly maps it to bar pixels in Float64,
+				# and a span of a few ulps draws the bar fill past its outline;
+				# 2^20 steps resolve any bar height. The field keeps its
+				# middle colour and the bar one tick at the value (below).
 				if lo == hi
 					constant = lo
-					lo, hi = prevfloat(lo), nextfloat(hi)
+					pad = 2.0^20 * eps(abs(lo))
+					lo, hi = max(lo - pad, -floatmax(Float64)), min(hi + pad, floatmax(Float64))
 				end
 			end
 			cmin, cmax = lo, hi
@@ -707,6 +710,13 @@ function _mesh2d_colour(
 	end
 	if joined !== nothing && cmin !== nothing
 		cmin, cmax = min(cmin, joined[1]), max(cmax, joined[2])
+	end
+	if cmin !== nothing && !(abs(cmin) <= _PLOTLYJS_FP_SAFE && abs(cmax) <= _PLOTLYJS_FP_SAFE)
+		throw(ArgumentError(
+			"$(who): the colour limits [$(cmin), $(cmax)] lie beyond ±$(_PLOTLYJS_FP_SAFE), " *
+			"the largest colour value plotly.js draws (its colour bar is then drawn off " *
+			"the bar); scale the values (e.g. `values ./ 1e300`) or use `colornorm = :log`.",
+		))
 	end
 	stops = norm.stops isa AbstractString ? _colorscale_stops(norm.stops; who = who) : norm.stops
 	band_edges = nothing
@@ -2152,6 +2162,17 @@ function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::I
 	return xc, yc, Z
 end
 
+# Flat colour of a triangle from its node values. Node values whose sum passes
+# floatmax (three values of 1e308) took Inf and the cell was silently dropped;
+# their thirds are summed then, clamped to the node values (the mean lies
+# between them; three thirds of floatmax round up to Inf). Other sums keep the
+# plain mean bit for bit.
+function _mesh2d_mean3(a::Float64, b::Float64, c::Float64)
+	s = a + b + c
+	(isfinite(s) || !(isfinite(a) && isfinite(b) && isfinite(c))) && return s / 3
+	return clamp(a / 3 + b / 3 + c / 3, min(a, b, c), max(a, b, c))
+end
+
 function _mesh2d_tripcolor_impl!(
 	fig,
 	target::_Mesh2dTarget,
@@ -2242,7 +2263,7 @@ function _mesh2d_tripcolor_impl!(
 		cell_values = if at === :nodes
 			nodev = Float64[_mesh2d_tvalue(v, who, i) for (i, v) in enumerate(values)]
 			Float64[
-				(nodev[tri.indices[3i - 2]] + nodev[tri.indices[3i - 1]] + nodev[tri.indices[3i]]) / 3
+				_mesh2d_mean3(nodev[tri.indices[3i - 2]], nodev[tri.indices[3i - 1]], nodev[tri.indices[3i]])
 				for i in 1:tri.ntri if _mesh2d_tri_drawn(tri, i)
 			]
 		else
