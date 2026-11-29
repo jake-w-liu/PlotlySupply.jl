@@ -1343,6 +1343,9 @@ end
 			@test isfinite(lo) && isfinite(hi) && lo < v < hi
 			@test length(fills(f)) == 1
 			@test !_M2._finalize_figure!(f)
+			# Only ulps wide: one tick at the value (not "0.9999999999999999×10¹⁷").
+			bar = _M2._cmn_mapping_get(carrier(f).fields[:marker], :colorbar)
+			abs(v) >= 2.0^53 && @test collect(_M2._cmn_mapping_get(bar, :tickvals)) == [v]
 		end
 		sf = subplots(1, 1; sync = false)
 		@test plot_polygons!(sf, xs, ys, [v, v]; row = 1, col = 1) === sf

@@ -679,6 +679,7 @@ function _mesh2d_colour(
 		_mesh2d_tvalues(norm.values, who)
 	end
 	cmin, cmax = norm.cmin, norm.cmax
+	constant = nothing
 	if cmin === nothing
 		extent = _finite_extrema(tvals)
 		if extent !== nothing
@@ -696,7 +697,10 @@ function _mesh2d_colour(
 				# away (one ulp of 1e17 is 16); the range is then one ulp
 				# wide on each side, so the colour bar has limits and the
 				# field its middle colour.
-				lo == hi && (lo = prevfloat(lo); hi = nextfloat(hi))
+				if lo == hi
+					constant = lo
+					lo, hi = prevfloat(lo), nextfloat(hi)
+				end
 			end
 			cmin, cmax = lo, hi
 		end
@@ -709,6 +713,12 @@ function _mesh2d_colour(
 	if levels !== nothing
 		boundaries = Float64.(collect(levels))
 		band_edges = norm_kind === :log ? log10.(boundaries) : boundaries
+	end
+	# A constant field whose bar is only ulps wide (above): one tick at the
+	# value, not plotly's ticks of a 32-unit span ("0.9999999999999999×10¹⁷").
+	if constant !== nothing && norm.tickvals === nothing && colorbar_ticks === nothing
+		norm = merge(norm, (tickvals = [constant], ticktext = colorbar_ticklabels === nothing ?
+			[_format_colorbar_number(Float64(norm_kind === :log ? exp10(constant) : constant))] : norm.ticktext))
 	end
 	ticktext = if colorbar_ticklabels !== nothing
 		# math as Unicode with <sup>/<sub>: plotly.js 2.35.2 never finishes
