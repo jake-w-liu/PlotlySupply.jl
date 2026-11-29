@@ -1528,9 +1528,11 @@ end
 		@test explicit / length(v) < 24
 		@test logaxis / length(vp) < 80
 		counts = zeros(10); positions = collect(range(0.05, 0.95; length = 1000))
-		kernel(c, p) = @allocated PST._stats_count_bins!(c, p, 0.0, 0.1, 10, true)
-		kernel(counts, positions)
-		@test kernel(counts, positions) == 0
+		many = collect(range(0.05, 0.95; length = 100_000))
+		kernel(c, p) = @allocated PlotlySupply._stats_count_bins!(c, p, 0.0, 0.1, 10, true)
+		kernel(counts, positions); kernel(counts, many)
+		# Nothing per sample (a closure in a test set may box its result: 16 B).
+		@test kernel(counts, many) <= 16
 	end
 
 	@testset "Time and Period coordinates are refused (errors-inputs-r2-02)" begin

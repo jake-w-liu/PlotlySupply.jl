@@ -2869,7 +2869,8 @@ end
 		@test (_AX.json(f), _AX.json(sf), _AX.json(s3)) == before
 	end
 	@test xlabel!(f, "time (s)"; wrap = false) === nothing
-	@test occursin("time (s)", _AX.json(f))
+	# The title as written (a no-break space binds the unit to its word).
+	@test replace(_ax_get(_ax_get(_ax_axis(f, :xaxis), :title), :text), "\u00a0" => " ") == "time (s)"
 end
 
 @testset "v8 r2 axes-style: a reference line on the bars' baseline adds no padding (D26, rendered)" begin
