@@ -426,8 +426,10 @@ end
 	@test p.data[3].fields[:showlegend] === false
 	plot_area!(p, 1:3, 1:3; legend = "w", showlegend = [false])
 	@test p.data[5].fields[:showlegend] === false
-	plot_scatterpolar!(p, [0, 90, 180], 1:3; legend = "v", showlegend = [false])
-	@test p.data[6].fields[:showlegend] === false
+	# A polar trace joins a polar figure only (errors-inputs-r2-08).
+	pp = plot_scatterpolar([0, 90, 180], 1:3; legend = "u")
+	plot_scatterpolar!(pp, [0, 90, 180], 1:3; legend = "v", showlegend = [false])
+	@test pp.data[2].fields[:showlegend] === false
 	q = plot_scatter(1:3, 1:3; showlegend = [true])
 	@test q.data[1].fields[:showlegend] === true
 end
@@ -604,7 +606,9 @@ end
 		(plot_scatterpolar!, ([0, 90, 180], [1, 2, 3])),
 		(plot!, (1:3, [1, 2, 3])),
 	)
-		p = plot_scatter(1:3, [1, 2, 3])
+		# A polar mutator needs a polar figure (errors-inputs-r2-08).
+		p = mutate! === plot_scatterpolar! ? plot_scatterpolar([0, 90, 180], [1, 2, 3]) :
+			plot_scatter(1:3, [1, 2, 3])
 		snapshot = _rsc_snapshot(p)
 		err = try
 			mutate!(p, args...; show = true)

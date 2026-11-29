@@ -136,7 +136,10 @@ end
     for (name, mutate!, expected_delta) in explicit_mutators
         @testset "$name explicit coordinates" begin
             # A 3-D mutator needs a scene (it refuses a Cartesian figure).
-            fig = startswith(name, "scatter3d") ? plot_scatter3d(1:3, 1:3, 1:3) : plot_scatter(1:3, 1:3)
+            # A polar mutator needs a polar figure (errors-inputs-r2-08).
+            fig = startswith(name, "scatter3d") ? plot_scatter3d(1:3, 1:3, 1:3) :
+                startswith(name, "scatterpolar") ? plot_scatterpolar([0, 90, 180], 1:3) :
+                plot_scatter(1:3, 1:3)
             initial_count = length(fig.data)
             @test mutate!(fig) === nothing
             @test length(fig.data) == initial_count + expected_delta
