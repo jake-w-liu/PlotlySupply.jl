@@ -3496,3 +3496,145 @@ end
 	end
 	@test append_bytes(true, 200) <= 1.5 * append_bytes(false, 200)
 end
+
+
+@testset "settled: an equal-aspect field with a colorbar fits once (sm2-02, apib2-01, vm-cbtitle)" begin
+	# The first fit pass measured the margins with the bar where an earlier
+	# fit drew it, the bar's width at its drawn length, and the size search
+	# tried the drawn size first: each made the fit depend on the state it
+	# started from, and the figure went back and forth between two fits on
+	# every finalize (4 relayouts per call at full pass count).
+	Z = [sin(i / 4) + j / 10 for i in 1:30, j in 1:10]
+	Z2 = [sin(i / 4) + j / 10 for i in 1:40, j in 1:20]
+	for sty in (:default, :publication, :ieee, :nature)
+		for build in (() -> plot_heatmap(1:30, 1:10, Z; equalar = true),
+				() -> plot_pcolormesh(collect(0.0:30), collect(0.0:10), Z; equalar = true),
+				() -> plot_heatmap(1:40, 1:20, Z2; equalar = true))
+			fig = with_style(build, sty)
+			@test all(_ -> _sfn_settled(fig), 1:3)
+		end
+	end
+	# apib2-01: a quiver coloured by magnitude adds the bar.
+	q = plot_quiver([0.0, 1.0, 2.0], [0.0, 0.0, 0.0], [1.0, 0.0, -4.0], [0.0, 2.0, 0.0]; colorby = :magnitude)
+	@test all(_ -> _sfn_settled(q), 1:3)
+	xs = collect(range(0, 30; length = 3)); ys = collect(range(0, 10; length = 2))
+	U = [cos(a + b) for a in xs, b in ys]; V = [sin(a - b) for a in xs, b in ys]
+	for sty in (:default, :publication)
+		t = with_style(() -> plot_quiver(xs, ys, U, V; style = :triangle, colorby = :magnitude, sizeref = 10.0), sty)
+		@test all(_ -> _sfn_settled(t), 1:3)
+	end
+	# vm-cbtitle: a math bar title on a wide field.
+	Zw = [sin(i / 5) * cos(j / 3) for i in 1:40, j in 1:10]
+	for sty in (:ieee, :nature)
+		m = with_style(() -> plot_pcolormesh(collect(range(0, 4; length = 41)), collect(range(0, 1; length = 11)), Zw;
+			equalar = true, colorbar_title = "\$E_z\$ (V/m)"), sty)
+		@test all(_ -> _sfn_settled(m), 1:3)
+	end
+	# The settled wide field costs no more than a settled square one (the
+	# unsettled one ran every fit pass: 4.15 MB against 1.41 MB).
+	wide = plot_heatmap(1:30, 1:10, Z; equalar = true)
+	square = plot_heatmap(1:10, 1:10, [sin(i / 4) + j / 10 for i in 1:10, j in 1:10]; equalar = true)
+	_SFN._finalize_figure!(wide); _SFN._finalize_figure!(square)
+	cost(f) = minimum(_ -> @allocated(_SFN._finalize_figure!(f)), 1:3)
+	@test cost(wide) <= 1.5 * cost(square)
+end
+
+@testset "settled: a plain heatmap above an equal-aspect one keeps its right margin (layout-fuzz-r2-02)" begin
+	# The room a bar at the paper edge may take from the right margin
+	# counted the margin raised for that bar: the margin lost 2 px per
+	# finalize (69 -> 4 px) and every finalize reported a write.
+	field(nx, ny) = (xx = collect(range(0, 2; length = nx)); yy = collect(range(0, 1; length = ny));
+		(xx, yy, [sin(3a) * cos(2b) for a in xx, b in yy]))
+	for sty in (:default, :ieee, :aps, :nature, :elsevier, :springer, :aip, :publication)
+		sf = with_style(sty) do
+			sf = subplots(2, 1; sync = false)
+			plot_heatmap!(sf, field(8, 10)...; row = 1, col = 1)
+			plot_heatmap!(sf, field(8, 5)...; row = 2, col = 1, equalar = true)
+			sf
+		end
+		margin(f) = _SFN._cmn_mapping_get(_sfn_plot(f).layout.fields[:margin], :r)
+		r = margin(sf)
+		@test all(_ -> _sfn_settled(sf), 1:4)
+		@test margin(sf) == r
+	end
+end
+
+@testset "settled: an :aps plot with a polar trace keeps one top margin (sm2-09)" begin
+	# The polar margin rule raised margin.t past what the plot's least
+	# height leaves (the room engine lowered it again): 49 <-> 53 px.
+	f = with_style(:aps) do
+		f = plot_scatter(collect(1.0:10), [0.8768, 0.2586, 0.6554, 0.3501, 0.2866, 0.7996, 0.3799, 0.6252, 0.8755, 0.3348]; legend = "base")
+		set_legend!(f; position = :outside_right)
+		title!(f, "x")
+		panel_labels!(f; outside = true, position = :topleft)
+		plot_scatterpolar!(f, collect(0.0:30:330), [0.9454, 0.7395, 0.5786, 1.2802, 0.7748, 1.3487, 1.1168, 0.5567, 0.6562, 0.8691, 1.2008, 1.2944])
+		plot_quiver!(f, [1.0, 2, 3], [1.0, 2, 3], [1.0, 0, -1], [0.5, 1, 0.2]; style = :arrow)
+		yrange!(f, (nothing, 2.0))
+		f
+	end
+	@test all(_ -> _sfn_settled(f), 1:3)
+	m = f.layout.fields[:margin]
+	H = f.layout.fields[:height]
+	t, b = _SFN._cmn_mapping_get(m, :t), _SFN._cmn_mapping_get(m, :b)
+	# The plot keeps plotly's least height (64 px, or half a small figure).
+	@test H - t - b >= min(_SFN._FIN_MIN_PLOT_PX, H / 2) - 1
+	# What the polar rule asks never exceeds that.
+	need = _SFN._fin_domain_margin_needs(f, Float64(H), Float64(f.layout.fields[:width]))
+	@test need[:t] + b <= H - min(_SFN._FIN_MIN_PLOT_PX, H / 2)
+end
+
+@testset "settled: an equal-aspect field with a bar after plot_bar! records its bar (sm2-08)" begin
+	# The append-only fast path left the bar record of a bar already in
+	# place to the next finalize, which wrote only `plotlysupply:cbar`.
+	for st in (:default, :ieee, :nature, :publication)
+		f = with_style(() -> (f = plot_heatmap([mod(7i + 3j, 5) / 5 for i in 1:6, j in 1:3]; equalar = true);
+			plot_bar!(f, [1.0, 2.0], [1.0, 2]); f), st)
+		@test _sfn_settled(f)
+		g = with_style(() -> (f = plot_heatmap([mod(5i + 2j, 7) / 7 for i in 1:6, j in 1:3]; equalar = true);
+			plot_histogram!(f, [mod(3k, 11) / 11 for k in 1:13]); xlabel!(f, "x"); f), st)
+		@test _sfn_settled(g)
+		h = with_style(() -> (f = plot_pcolormesh(collect(0.0:6), collect(0.0:3), [mod(7i + 3j, 5) / 5 for i in 1:6, j in 1:3];
+			equalar = true); plot_bar!(f, [1.0, 2.0], [1.0, 2]); f), st)
+		@test _sfn_settled(h)
+		@test _SFN._fin_meta_get(h.layout, _SFN._ROOM_CBAR_KEY) !== nothing
+	end
+end
+
+@testset "settled: titles wrapped against each other settle in one call (seams-25, oscsweep)" begin
+	# seams-25: each wrap moved the other title's room; run once per
+	# finalize round, the rounds ran out before the titles settled.
+	long = "Displacement of the free end of the beam (mm)"
+	for st in (:aps, :ieee, :nature, :default)
+		sf = with_style(st) do
+			sf = subplots(2, 2; sync = false)
+			xlabel!(sf, long; row = 1, col = 2)
+			ylabel!(sf, long; row = 1, col = 1)
+			sf
+		end
+		@test all(_ -> _sfn_settled(sf), 1:2)
+	end
+	# oscsweep: an x and a y title that swap lines with each other (x
+	# 1 <-> 2, y 3 <-> 2) on every pass; the wrap with more lines holds.
+	words = split("applied magnetic field strength in the sample plane measured with the reference probe at room temperature (kA/m)")
+	for (st, nx, ny) in ((:ieee, 11, 11), (:aip, 11, 7), (:elsevier, 13, 5))
+		LX = join(words[1:nx], " "); LY = join(words[1:ny], " ")
+		for build in (() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3]; xlabel = LX, ylabel = LY),
+				() -> plot_quiver(repeat(1.0:4, 4), repeat(1.0:4, inner = 4), ones(16), ones(16); xlabel = LX, ylabel = LY, title = "Title"))
+			f = with_style(build, st)
+			@test all(_ -> _sfn_settled(f), 1:3)
+		end
+	end
+	# The hold is no more than that: a larger export joins the titles.
+	LX = join(words[1:11], " ")
+	f = with_style(() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3]; xlabel = LX, ylabel = LX), :ieee)
+	@test occursin("<br>", _SFN._fin_title_text(f.layout.fields[:xaxis]))
+	q = Plot(deepcopy(f.data), deepcopy(f.layout))
+	_SFN._finalize_figure!(q; size = (1600, 1200))
+	@test _SFN._fin_title_text(q.layout.fields[:xaxis]) == LX
+	@test _SFN._fin_meta_get(q.layout, _SFN._FIN_WRAP_HOLD_KEY) === nothing
+	# A user's new title is theirs: no hold carries over to it.
+	xlabel!(f, "x (m)")
+	@test _SFN._fin_title_text(f.layout.fields[:xaxis]) == "x (m)"
+	@test !haskey(something(_SFN._fin_meta_get(f.layout, _SFN._FIN_WRAP_HOLD_KEY), Dict()), :xaxis)
+	@test _sfn_settled(f)
+end
