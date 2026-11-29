@@ -1150,6 +1150,7 @@ end
 	@test PSd.PlotlyBase.JSON.json(sf.plot) == snap
 	@test !_docs_has("src/sci/colorbar.jl", "were sampled in Julia) cannot be recoloured")
 	@test _docs_has("src/sci/colorbar.jl", "are recoloured for the shared limits")
+	@test _docs_has("docs/src/subplots.md", "are recoloured for the shared limits")
 end
 
 @testset "r2 docs: no 1.x behaviour for what 1.x did not have (docs-truth-r2-02, dependents-04)" begin

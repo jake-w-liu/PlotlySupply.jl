@@ -154,6 +154,12 @@ colorbar!(sf2; row = 1, col = 2, title = "level", side = :bottom)
   `colorbar!` moves, but not `relayout!` edits of the bar.
 - In `shared_colorbar!`, an explicit `crange` is the colour limit of every
   bound trace, and `cmid` inside it builds a two-slope colour scale.
+- Builds whose colours are computed in Julia (for example `plot_polygons`,
+  drawn with an invisible colorbar carrier) are recoloured for the shared
+  limits, so equal values get equal colours in every cell. A build
+  that cannot follow (with `levels`, or with a clamping `crange` the shared
+  range reaches past) raises an `ArgumentError` naming the reason before the
+  figure changes, as does a `cmid` or a second scale among such builds.
 
 ## Room for decorations
 
