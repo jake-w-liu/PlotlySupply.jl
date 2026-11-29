@@ -5247,7 +5247,7 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 			return Dict{Symbol, Any}(:x => x, :xanchor => "left", :xref => release ? nothing : "paper",
 				:y => (y0 + y1) / 2, :yanchor => "middle",
 				:len => max(entry.ratio * (y1 - y0), _room_min_bar_len(plan.font, item.bar, plan.Hp)), :lenmode => "fraction",
-				:ypad => 0)
+				:ypad => _room_bar_end_ypad(plan, item, entry.areas))
 		end
 		low = argmin(slot -> slot.edge - slot.offset / plan.Hp, slots)
 		return _room_hbar_placement(plan, item, low.edge, low.offset, (x0 + x1) / 2,
@@ -5257,7 +5257,7 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 	if slot.side === :right
 		x = slot.edge + (slot.offset - _ROOM_GAP) / plan.Wp + _CBAR_CELL_PAD
 		placement = Dict{Symbol, Any}(:x => x, :xanchor => "left", :xref => slot.release ? nothing : "paper",
-			:lenmode => "fraction", :ypad => 0)
+			:lenmode => "fraction", :ypad => _room_bar_end_ypad(plan, item, (slot.area,)))
 		if item.inset
 			# Level with its inset.
 			default = _cbar_placement(:right, item.own.xdomain, item.own.ydomain, _CBAR_CELL_PAD)
@@ -5287,6 +5287,16 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 	_room_bar_len_ours(item.bar, current; floor = floor, wrote = wrote) || push!(_room_user_len_bars(plan), key)
 	len = _room_bar_len(item.bar, current, _room_span(xd); floor = floor, wrote = wrote)
 	return _room_hbar_placement(plan, item, slot.edge, slot.offset, (xd[1] + xd[2]) / 2, len, slot.release)
+end
+
+# threed (layout-fuzz-r2-16): beside a 3-D scene no axis tick labels line up
+# with a vertical bar's end tick labels (centred on the bar's ends), so its
+# `ypad` of half a label line keeps them inside the scene's extent; under the
+# 4 px margins of the journal styles the end labels of a bar spanning a lone
+# scene were drawn past the page edges. 0 beside other plot areas.
+function _room_bar_end_ypad(plan::_RoomPlan, item::_FinBar, areas)
+	any(k -> k isa Symbol && occursin(r"^scene\d*$", String(k)), areas) || return 0
+	return ceil(0.5 * _CBAR_LINE_EM * _fin_mapping_font_size(item.bar, :tickfont, plan.font))
 end
 
 # A horizontal bar `offset` px below `edge` (paper), centred on `xc`: its
@@ -5539,8 +5549,19 @@ function _fin_title_annotations(p::Plot, moved, base = nothing)
 	existing isa AbstractVector || return base
 	result = collect(Any, existing)
 	changed = false
+	# vm3-11: several trace bars of one plot area (one per trace, side by
+	# side) share the area's one title annotation. It belongs to the first of
+	# them that shows without a title of its own (by trace order), not to
+	# whichever of them moved last: following the last moved bar put the
+	# title over the outermost bar, and once that bar moved back (figsize!)
+	# without the first one moving, the title stayed far right, off the page.
+	owners = nothing
 	for (item, placement) in moved
 		key = item.coloraxis !== nothing ? item.coloraxis : item.own.key
+		if item.coloraxis === nothing
+			owners === nothing && (owners = _fin_title_bar_owners(p))
+			get(owners, key, item.index) == item.index || continue
+		end
 		found = _cbar_find_title_annotation(p, key)
 		found === nothing && continue
 		bar = merge(item.bar, placement)
@@ -5561,6 +5582,22 @@ function _fin_title_annotations(p::Plot, moved, base = nothing)
 		end
 	end
 	return changed ? result : base
+end
+
+# Per plot-area key (`_cbar_trace_region`), the index of the first trace
+# whose own bar shows without a title (the bar a math title annotation of the
+# area labels, see `_fin_title_annotations`). One scan of the traces.
+function _fin_title_bar_owners(p::Plot)
+	owners = Dict{String, Int}()
+	for (index, trace) in enumerate(p.data)
+		slot = _cbar_slot(trace, index)
+		(slot === nothing || slot.coloraxis !== nothing || !slot.shows || !_fin_visible(trace)) && continue
+		text = _cbar_title_text(_symbol_dict(_cbar_slot_bar(trace, slot)))
+		(text === nothing || isempty(text)) || continue
+		key = _cbar_trace_region(p, trace).key
+		haskey(owners, key) || (owners[key] = index)
+	end
+	return owners
 end
 
 # sm-01, sm-13: a math colorbar title is an annotation named after the

@@ -1732,13 +1732,14 @@ end
 			PS._s3_write_pads!(fig.layout, :scene, pads)
 			@test PS._s3_scene_pads(fig, :scene) == pads
 		end
-		# The record is copied on write: the record object that existed before
-		# is untouched. `meta` itself is written in place like every finalizer
-		# record (`_fin_meta_set!`), so references to it stay valid
-		# (layout_merge_preservation); a staged run owns its `meta` first.
+		# The record is copied on write: the record that existed before is
+		# untouched. `meta` itself is written in place like every finalizer
+		# record (`_fin_meta_set!`), so a reference into the layout taken
+		# before shows the figure's meta as it is now (layout_merge_preservation);
+		# a staged run owns its `meta` first.
 		@test old_record == old_pads
-		@test PS._s3_pads_record(fig.layout) !== old_record
-		@test fig.layout.fields[:meta] === old_meta
+		@test PS._s3_pads_record(fig.layout)[:scene] == [9.5, 17.0]
+		@test _r3_json(old_meta) == _r3_json(fig.layout.fields[:meta])
 		stage = deepcopy(fig.layout)
 		shared_record = PS._s3_pads_record(stage)
 		PS._s3_write_pads!(stage, :scene, (7.0, 15.0))
@@ -1753,7 +1754,7 @@ end
 		PS._fin_own_meta!(staged)
 		PS._s3_write_pads!(staged, :scene, (6.0, 14.0))
 		@test PS._s3_scene_pads(fig, :scene) == (9.5, 17.0)
-		@test fig.layout.fields[:meta] === live_meta
+		@test _r3_json(live_meta) == _r3_json(fig.layout.fields[:meta])
 	end
 end
 
@@ -2006,7 +2007,12 @@ $(PS._EXPORT_RESET_DIV_JS)
 	@testset "vm-mixed3d: a scene next to a heatmap fills its cell under the sized styles" begin
 		xs = range(-2, 2; length = 31)
 		Z = [exp(-(x^2 + y^2)) for x in xs, y in xs]
-		for style in (:default, :ieee, :aps), eq in (true, false)
+		# vm-mixed3d (r2): one floor for every style did not guard the sized
+		# ones (0.45 sat under :aps's 0.51); each style has its own, a few
+		# hundredths under what it draws (v8 r2: :default 0.68-0.69, :ieee
+		# 0.59-0.60, :aps 0.51-0.52, :nature 0.45).
+		floors = Dict(:default => 0.65, :ieee => 0.56, :aps => 0.48, :nature => 0.43)
+		for style in (:default, :ieee, :aps, :nature), eq in (true, false)
 			sf = with_style(style) do
 				sf = subplots(1, 2; sync = false, specs = [Spec() Spec(kind = "scene")])
 				plot_heatmap!(sf, xs, xs, Z; row = 1, col = 1, colorscale = "viridis", colorbar_title = "\$u\$", equalar = eq,
@@ -2019,12 +2025,10 @@ $(PS._EXPORT_RESET_DIV_JS)
 			@test settled(sf.plot)
 			# The model: no label on another and nothing outside the cell.
 			@test PS._s3_drawn_score(sf.plot, :scene) == (0, 0.0)
-			# Rendered: the surface spans at least 45 % of the cell's width
-			# (0.31 under :ieee before, its titles outside the cell; 0.48 to
-			# 0.53 now, 0.49 under :aps and 0.69 under :default, where the
-			# tick labels and titles take a smaller share of the cell).
+			# Rendered: the surface spans its style's share of the cell's width
+			# (0.31 under :ieee at v7, its titles outside the cell).
 			box, cell = drawn_surface_box(sf)
-			@test (box[2] - box[1]) / (cell[2] - cell[1]) >= 0.45
+			@test (style, (box[2] - box[1]) / (cell[2] - cell[1]) >= floors[style]) == (style, true)
 		end
 	end
 
@@ -2066,5 +2070,324 @@ $(PS._EXPORT_RESET_DIV_JS)
 		finally
 			close(sp2)
 		end
+	end
+end
+
+@testset "v8 r2 threed" begin
+	PS = PlotlySupply
+	settled(fig) = (j = _r3_json(fig); !PS._finalize_figure!(fig) && _r3_json(fig) == j)
+	# Draw `fig` as `savefig` does (its export copy, at its export size) and
+	# return what `js` (statements ending in `return <JSON string>`, the plot
+	# div is `div`) reads from the drawing.
+	function drawn(fig, js::AbstractString)
+		p = fig isa SubplotFigure ? fig.plot : fig
+		prepared = PS._prepare_export(p, ("png",), NamedTuple()).renderer
+		w, h = prepared.options.width, prepared.options.height
+		body = """
+$(PS._EXPORT_RESET_DIV_JS)
+    const layout = Object.assign({}, $(prepared.layout_js), {width: $(PS._json_js(w)), height: $(PS._json_js(h))});
+    await Plotly.newPlot(div, $(prepared.data_js), layout, Object.assign({}, $(prepared.config_js)));
+    $(js)
+"""
+		raw = PS._with_export_window(PS._EXPORT_STATE) do ec, app, win, divid
+			Base.invokelatest(() -> ec.run(win, PS._guarded_export_script(divid, 60.0, body)))
+		end
+		return PlotlyBase.JSON.parse(raw)
+	end
+	# gl-axes's label edges and axis signs (`lastCubeProps`) of every scene as drawn.
+	cube_js = """
+    const out = {};
+    for (const k of Object.keys(div._fullLayout)) {
+      if (!/^scene\\d*\$/.test(k)) continue;
+      const props = div._fullLayout[k]._scene.glplot.axes.lastCubeProps;
+      out[k] = {edges: Array.from(props.cubeEdges), axis: Array.from(props.axis)};
+    }
+    return JSON.stringify(out);
+"""
+	# The label edges and axis signs the framing's model gives scene `key`.
+	function model_cube(p::Plot, key::Symbol)
+		PS._with_figure_style(p) do
+			scene = get(p.layout.fields, key, nothing)
+			camera = PS._cmn_mapping_get(scene, :camera)
+			box = PS._s3_drawn_box(p, key)
+			center = PS._s3_vector3(PS._cmn_mapping_get(camera, :center))
+			offset = PS._s3_vector3(PS._cmn_mapping_get(camera, :eye), NaN) .- center
+			distance = PS._s3_norm(offset)
+			v, r, u = PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera))
+			w, h = PS._s3_viewport(p, PS._s3_layout_target(p, key))
+			eye = Tuple(center) .+ distance .* v
+			t3(x) = (Float64(x[1]), Float64(x[2]), Float64(x[3]))
+			project = PS._S3Projector(t3(eye), t3(v), t3(r), t3(u), tan(PS._S3_HALF_FOVY), w / h, w, h)
+			edges, signs = PS._s3_cube_edges(box, eye, project)
+			(edges = edges, axis = collect(signs))
+		end
+	end
+
+	@testset "threed-live-r2-01: the label model picks gl-axes's label edges for side and top views" begin
+		# Cameras level with a face pair of the box (side views, the top view):
+		# gl-axes breaks the tie by the clipped fan area of its bow-tie face
+		# quads, which the model followed only for generic cameras (df57553:
+		# 9 of these 13 differed, and the framing kept z labels it placed
+		# 150 px inside the figure that were drawn past its left edge).
+		t = range(0, 4π; length = 120)
+		for (elev, azim) in ((0, 0), (10, 0), (10, -90), (0, 45), (0, 270), (10, -10), (10, -2), (10, 0.5), (10, 85),
+				(20, -100), (25, 0), (30, -60), (90, -90))
+			fig = plot_scatter3d(cos.(t), sin.(t), t ./ 4π; xlabel = "x", ylabel = "y", zlabel = "z/(4π)")
+			view!(fig; elev = elev, azim = azim)
+			gl = drawn(fig, cube_js)["scene"]
+			model = model_cube(fig, :scene)
+			@test (elev, azim, model.edges) == (elev, azim, Int.(gl["edges"]))
+			@test (elev, azim, model.axis) == (elev, azim, Int.(gl["axis"]))
+			@test settled(fig)
+		end
+	end
+
+	@testset "docs-truth-r2-01: an orthographic view draws gl-axes's own label offsets" begin
+		vx = [0.0, 1, 0, 0]; vy = [0.0, 0, 1, 0]; vz = [0.0, 0, 0, 1]
+		fig = plot_mesh3d(vx, vy, vz; i = [0, 0, 0], j = [1, 1, 2], k = [2, 3, 3],
+			intensity = [1.0, 2.0, 3.0], intensitymode = "cell", edges = true, crange = [0, 4])
+		@test PS._s3_scene_pads(fig, :scene) != PS._S3_GL_DEFAULT_PADS     # framed: compact offsets
+		view!(fig; elev = 30, azim = -60, projection = "orthographic")
+		scene!(fig; aspectratio = (1, 1, 0.5))
+		# The compact offsets were fitted for the perspective camera; under
+		# the orthographic one they put "z" on the tick "0.5" (df57553 kept
+		# them). No offsets are written, so plotly.js draws its own.
+		@test PS._s3_scene_pads(fig, :scene) == PS._S3_GL_DEFAULT_PADS
+		@test PS._cmn_mapping_get(PS._s3_pads_record(fig.layout), :scene) === nothing
+		@test settled(fig)
+		# Back to perspective: framed again, with compact offsets.
+		view!(fig; elev = 30, azim = -60, projection = "perspective")
+		@test PS._s3_scene_pads(fig, :scene) != PS._S3_GL_DEFAULT_PADS
+		@test settled(fig)
+	end
+
+	@testset "perf-poly3d: explicit polygon faces cost no boxed closure per coordinate" begin
+		faces = [rand(4, 3) .+ i for i in 1:10_000]
+		values = rand(10_000)
+		PS._s3_explicit_polygons(faces, "test")
+		bytes = minimum(_ -> @allocated(PS._s3_explicit_polygons(faces, "test")), 1:3)
+		# df57553: 2439 B per face (`face` reassigned inside the closure that
+		# reads it, so every coordinate went through a Core.Box); 668 B now.
+		@test bytes / length(faces) < 1200
+		xs, ys, zs, polygons = PS._s3_explicit_polygons(faces, "test")
+		@test length(polygons) == length(faces)
+		@test all(f -> [xs[polygons[f]] ys[polygons[f]] zs[polygons[f]]] == faces[f], (1, 5000, 10_000))
+		@test_throws ArgumentError PS._s3_explicit_polygons([[0.0 0 0; 1 0 0; 0 NaN 0]], "test")
+		@test settled(plot_polygons3d(faces[1:100], values[1:100]))
+	end
+
+	@testset "threed-live-r2-02: a shared coloraxis without a colorscale keeps the surface default" begin
+		xs = range(-2, 2; length = 31)
+		Z = [exp(-(x^2 + y^2)) * cos(2x) * cos(2y) for x in xs, y in xs]   # signed: plotly.js would autocolour it diverging
+		scale(fig) = _r3_json(fig)["layout"]["coloraxis"]["colorscale"]
+		for style in (:default, :ieee)
+			default = PS._cbar_default_scale(with_style(() -> plot_surface(xs, xs, Z), style), "surface")
+			@test default !== nothing
+			# df57553 wrote no colorscale: plotly.js drew its PiYG autoscale.
+			single = with_style(() -> plot_surface(xs, xs, Z; shared_coloraxis = true), style)
+			@test scale(single) == _r3_json(default)
+			@test settled(single)
+			later = with_style(style) do
+				f = plot_surface(xs, xs, Z)
+				plot_surface!(f, xs, xs, Z .+ 1; shared_coloraxis = true)
+				f
+			end
+			@test scale(later) == _r3_json(default)
+			sf = with_style(style) do
+				sf = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+				plot_surface!(sf, xs, xs, Z; row = 1, col = 1, shared_coloraxis = true)
+				plot_surface!(sf, xs, xs, 2 .* Z; row = 1, col = 2, shared_coloraxis = true)
+				sf
+			end
+			@test scale(sf.plot) == _r3_json(default)
+		end
+		# A colorscale given is the axis's; one a trace had is inherited.
+		@test scale(plot_surface(xs, xs, Z; shared_coloraxis = true, colorscale = "viridis")) == _r3_json(_r3_viridis())
+		kept = plot_surface(xs, xs, Z; colorscale = "viridis")
+		plot_surface!(kept, xs, xs, Z .+ 1; shared_coloraxis = true)
+		@test scale(kept) == _r3_json(_r3_viridis())
+	end
+
+	@testset "seams-24: power-format tick labels are counted at their drawn width" begin
+		# "2×10⁻⁵" (D21: every template draws "power"); df57553 counted 4 ("B").
+		@test PS._s3_tick_text_chars(2e-5, 1e-5, "power", 2e-5) == 6
+		@test PS._s3_tick_text_chars(-2e-5, 1e-5, "power", 2e-5) == 7
+		@test PS._s3_tick_text_chars(1.5e-5, 5e-6, "power", 2e-5) == 8      # "1.5×10⁻⁵"
+		@test PS._s3_tick_text_chars(0.0, 1e-5, "power", 2e-5) == 1
+		@test PS._s3_tick_text_chars(2e5, 1e5, "power", 2e5) == 5           # "2×10⁵"
+		@test PS._s3_tick_text_chars(2e5, 1e5, "e", 2e5) == 4               # "2e+5"
+		@test PS._s3_tick_text_chars(2e-5, 1e-5, "E", 2e-5) == 4            # "2E-5"
+		@test PS._s3_tick_text_chars(2e5, 1e5, "B", 2e5) == 4               # "200k"
+		@test PS._s3_tick_text_chars(0.002, 0.001, "power", 0.002) == 5     # |e| = 3: plain "0.002"
+		@test PS._s3_tick_text_chars(2e5, 1e5, "none", 2e5) == 6
+		xg = collect(range(-1, 1; length = 21))
+		for style in (:ieee, :nature)
+			fig = with_style(() -> plot_surface(xg, xg, 1e-5 .* [x^2 + y^2 for x in xg, y in xg]; zlabel = "z"), style)
+			zaxis = PS._cmn_mapping_get(fig.layout.fields[:scene], :zaxis)
+			@test PS._s3_axis_number_format(fig, zaxis, 3) == ("power", 3.0)
+			@test PS._s3_tick_extent(fig, :scene, 3, zaxis)[3] >= 6
+			@test PS._s3_drawn_score(fig, :scene) == (0, 0.0)
+			@test settled(fig)
+		end
+	end
+
+	@testset "quiver3d: arrows of one length get a non-degenerate cone colour range" begin
+		t = range(0, 2π; length = 20)
+		fig = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), cos.(t), zero(t))
+		cone = fig.data[1].fields
+		# Every norm is 1: with cmin == cmax plotly.js drew every cone in one
+		# end colour of the scale (df57553 wrote no range).
+		@test cone[:cmin] < 1 < cone[:cmax]
+		@test (cone[:cmin] + cone[:cmax]) / 2 ≈ 1
+		@test settled(fig)
+		still = plot_quiver3d([0.0, 1], [0.0, 0], [0.0, 0], [0.0, 0], [0.0, 0], [0.0, 0]).data[1].fields
+		@test still[:cmin] < 0 < still[:cmax]
+		varied = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), 2 .* cos.(t), zero(t)).data[1].fields
+		@test !haskey(varied, :cmin) && !haskey(varied, :cmax)
+		given = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), cos.(t), zero(t); crange = (0, 2)).data[1].fields
+		@test (given[:cmin], given[:cmax]) == (0, 2)
+	end
+
+	@testset "vm3-06/vm3-11: one colorbar per trace in a scene: the margin model, the title follows the first bar" begin
+		n = 8
+		node(i, j) = j * (n + 1) + i + 1
+		x = [i / n for j in 0:n for i in 0:n]; y = [j / n for j in 0:n for i in 0:n]
+		tris = reduce(vcat, [[node(i, j) node(i + 1, j) node(i + 1, j + 1); node(i, j) node(i + 1, j + 1) node(i, j + 1)]
+			for j in 0:(n - 1) for i in 0:(n - 1)])
+		function slabs()
+			f = nothing
+			for z0 in (0.2, 0.5, 0.8)
+				val = [sin(3sum(x[tris[t, :]]) / 3) * (1 + z0) for t in axes(tris, 1)]
+				kw = (colorscale = "viridis", crange = (-2, 2), edgecolor = "")
+				if f === nothing
+					f = plot_polygons3d(x, y, fill(z0, length(x)), tris, val; colorbar_title = "\$|\\mathbf{u}|\$", kw...)
+				else
+					plot_polygons3d!(f, x, y, fill(z0, length(x)), tris, val; kw...)
+				end
+			end
+			f
+		end
+		size_js = "const s = div._fullLayout._size; return JSON.stringify([s.l, s.r, s.t, s.b]);"
+		title_x(f) = only(PS._cmn_mapping_get(a, :x) for a in f.layout.fields[:annotations]
+			if startswith(string(PS._cmn_mapping_get(a, :name)), "plotlysupply:colorbar_title:"))
+		first_bar_x(f) = PS._symbol_dict(f.data[1].fields[:colorbar])[:x]
+		for style in (:ieee, :nature, :default)
+			f = with_style(slabs, style)
+			@test settled(f)
+			# The right margin plotly.js grows for three bars side by side
+			# (the last at x ≈ 2): the model's iteration diverged there
+			# (df57553: 165 px against plotly's 200 under :ieee, 93 against
+			# 206 under :nature), so the scene was framed for a plot area
+			# wider than drawn and cut at its right edge.
+			r = drawn(f, size_js)[2]
+			model = PS._with_figure_style(() -> PS._s3_plot_area(f).r, f)
+			@test r - 2 <= model <= r + 12
+			@test PS._s3_drawn_score(f, :scene) == (0, 0.0)
+			# The math title belongs to the first bar (df57553: the last).
+			@test title_x(f) == first_bar_x(f)
+		end
+		f = with_style(slabs, :nature)
+		figsize!(f, :nature; columns = 2)
+		# df57553 left the title at the x of the old last bar (2.06, off the page).
+		@test title_x(f) == first_bar_x(f)
+		@test settled(f)
+	end
+
+	@testset "layout-fuzz-r2-16: a lone scene cell's colorbar labels and a titled scene stay on the page" begin
+		gl = collect(range(0, 1; length = 10))
+		S = [a * b for a in gl, b in gl]
+		labels_js = """
+    const s = div._fullLayout._size;
+    const boxes = Array.from(div.querySelectorAll('.colorbar text')).map(t => { const r = t.getBoundingClientRect(); return [r.top, r.bottom]; });
+    return JSON.stringify({t: s.t, H: div._fullLayout.height, boxes: boxes});
+"""
+		for style in (:ieee, :nature, :aps), titled in (false, true)
+			sf = with_style(style) do
+				sf = subplots(1, 1; sync = false, specs = fill(Spec(kind = "scene"), 1, 1))
+				plot_surface!(sf, gl, gl, S; row = 1, col = 1)
+				titled && title!(sf, "A figure title")
+				sf
+			end
+			@test settled(sf.plot)
+			d = drawn(sf, labels_js)
+			# The bar's end labels are centred on its ends; with `ypad = 0`
+			# (df57553) they ran 1-3 px past the page top and bottom.
+			@test minimum(b[1] for b in d["boxes"]) >= 0
+			@test maximum(b[2] for b in d["boxes"]) <= d["H"]
+			# A title's margin: the scene is framed for the plot area plotly.js
+			# draws (df57553 framed it for a 4 px top margin plotly grew to 26).
+			model_t = PS._with_figure_style(() -> PS._s3_plot_area(sf.plot).t, sf.plot)
+			@test d["t"] - 3 <= model_t <= d["t"] + 3
+			@test PS._s3_drawn_score(sf.plot, :scene) == (0, 0.0)
+		end
+	end
+
+	@testset "seams-21: a shared colorbar next to a scene does not halve its box" begin
+		g = collect(range(-1, 1; length = 31))
+		G = [exp(-(x^2 + y^2) * 3) for x in g, y in g]
+		# The fit for few ticks gave a box large enough for more ticks, whose
+		# longer labels sent the camera far away (the box 0.40 of the cell's
+		# width under :ieee at df57553) and so took the ticks back: a cycle
+		# that settled on the far camera. It now settles on the close camera
+		# with the counts held at the fewer.
+		for style in (:ieee, :nature, :aps)
+			sf = with_style(style) do
+				sf = subplots(1, 2; sync = false, specs = [Spec() Spec(kind = "scene")])
+				plot_heatmap!(sf, g, g, G; row = 1, col = 1, equalar = true)
+				plot_surface!(sf, g, g, G; row = 1, col = 2, xlabel = "x", ylabel = "y", zlabel = "z")
+				shared_colorbar!(sf; title = "intensity")
+				sf
+			end
+			@test settled(sf.plot)
+			@test PS._s3_drawn_score(sf.plot, :scene) == (0, 0.0)
+			# Drawn as exported: inside the cell. (Each of x and y draws the one
+			# tick "0", whose `tick_lo` and `tick_hi` are the same label, so the
+			# drawing's pairwise `hits` list it against itself; the label
+			# collisions are the score's above.)
+			d = _v6_drawing(sf)[:scene]
+			@test d.inside
+			corners = PS._with_figure_style(sf.plot) do
+				p = sf.plot
+				camera = PS._cmn_mapping_get(p.layout.fields[:scene], :camera)
+				center = PS._s3_vector3(PS._cmn_mapping_get(camera, :center))
+				offset = PS._s3_vector3(PS._cmn_mapping_get(camera, :eye), NaN) .- center
+				distance = PS._s3_norm(offset)
+				w, h = PS._s3_viewport(p, PS._s3_layout_target(p, :scene))
+				first(PS._s3_label_layout_tagged(PS._s3_drawn_box(p, :scene), Tuple(center),
+					PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera)), distance, w, h,
+					PS._s3_axis_labels(p, :scene), PS._s3_scene_spans(p, :scene)))
+			end
+			@test (maximum(first, corners) - minimum(first, corners)) / d.viewport[1] >= 0.55
+		end
+	end
+	@testset "O11: a settled large surface's data extents are scanned in one fast pass" begin
+		n = 1000
+		g = collect(range(-2, 2; length = n))
+		Z = [sin(a) * cos(b) for a in g, b in g]
+		walk(b, v, lg = false) = invoke(PS._s3_extend_bounds!, Tuple{Vector{Float64}, Any, Bool}, b, v, lg)
+		# The same extents as the element walk, also where it skips or keeps
+		# a value the fast pass cannot (NaN, Inf, a zero end, a log axis).
+		w = copy(Z); w[1] = NaN; w[2] = Inf; w[3] = -Inf; w[4] = 7.0
+		z0 = copy(Z); z0[5] = -0.0; z0[9] = 0.0; z0 .= abs.(z0)
+		for v in (Z, w, z0, fill(NaN, 3, 3), Float32.(w), Float64[], [1e-3, 10.0, -1.0], [-0.0, 0.0, 1.0]), lg in (false, true)
+			a = [Inf, -Inf]; walk(a, v, lg)
+			b = [Inf, -Inf]; PS._s3_extend_bounds!(b, v, lg)
+			@test isequal(a, b)
+			a = [-5.0, 5.0]; walk(a, v, lg)
+			b = [-5.0, 5.0]; PS._s3_extend_bounds!(b, v, lg)
+			@test isequal(a, b)
+		end
+		# The fingerprint scans every data array at each finalize so a change in
+		# place is seen; a dense array is scanned by `extrema` (df57553 walked
+		# it element by element: 5.3 ms against 0.9 ms at 2000 x 2000).
+		PS._s3_extend_bounds!([Inf, -Inf], Z, false); walk([Inf, -Inf], Z)
+		fast = minimum(_ -> @elapsed(PS._s3_extend_bounds!([Inf, -Inf], Z, false)), 1:7)
+		slow = minimum(_ -> @elapsed(walk([Inf, -Inf], Z)), 1:7)
+		@test fast < 0.6 * slow
+		fig = plot_surface(g, g, Z)
+		@test settled(fig)
+		Z[1] = 5.0   # a change in place is still seen
+		@test PS._finalize_figure!(fig)
+		@test settled(fig)
 	end
 end
