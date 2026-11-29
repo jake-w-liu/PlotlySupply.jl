@@ -2281,7 +2281,7 @@ $(PS._EXPORT_RESET_DIV_JS)
 			# wider than drawn and cut at its right edge.
 			r = drawn(f, size_js)[2]
 			model = PS._with_figure_style(() -> PS._s3_plot_area(f).r, f)
-			@test r - 2 <= model <= r + 12
+			@test r - 1 <= model <= r + 12
 			@test PS._s3_drawn_score(f, :scene) == (0, 0.0)
 			# The math title belongs to the first bar (df57553: the last).
 			@test title_x(f) == first_bar_x(f)
@@ -2420,8 +2420,8 @@ $(PS._EXPORT_RESET_DIV_JS)
 		sf = fill_grid!(subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")]))
 		sp = to_syncplot(sf.plot; width = 500, height = 300, show = false)
 		try
-			drawn = run_js(sp, size_js)
-			@test PS._s3_window_size(sp.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			wsize = run_js(sp, size_js)
+			@test PS._s3_window_size(sp.plot.layout) == (Float64(wsize[1]), Float64(wsize[2]))
 			@test settled(sp.plot)
 			@test PS._s3_drawn_score(sp.plot, :scene) == (0, 0.0) && PS._s3_drawn_score(sp.plot, :scene2) == (0, 0.0)
 			bars, left2 = run_js(sp, bars_js)
@@ -2437,16 +2437,37 @@ $(PS._EXPORT_RESET_DIV_JS)
 		try
 			@test PS._s3_window_size(sf.fig.plot.layout) === nothing
 			fill_grid!(sf)
-			drawn = run_js(sf.fig, size_js)
-			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			wsize = run_js(sf.fig, size_js)
+			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(wsize[1]), Float64(wsize[2]))
 			@test settled(sf.fig.plot)
 			copy_plot = deepcopy(sf.fig.plot)
-			@test !PS._s3_finalize_scenes!(copy_plot, (Float64(drawn[1]), Float64(drawn[2])))
+			@test !PS._s3_finalize_scenes!(copy_plot, (Float64(wsize[1]), Float64(wsize[2])))
 			title!(sf, "later")
-			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(wsize[1]), Float64(wsize[2]))
 			@test settled(sf.fig.plot)
 		finally
 			close(sf.fig)
 		end
+	end
+	@testset "vm3-08: the :aps surface is framed for the plot area plotly.js draws" begin
+		# df57553 modelled the right margin under the one plotly.js draws
+		# (97.8 px against 100: the bar's tick labels counted in the "B"
+		# format, not the "power" format :aps draws), framed the scene for a
+		# viewport wider than drawn, and "Height (m)" ran into
+		# "Position y (mm)" as drawn while the model scored (0, 0). The model
+		# may err wide (the labels of up to 10 ticks are counted), never narrow.
+		x = range(-2, 2; length = 41)
+		f = with_style(:aps) do
+			plot_surface(x, x, [exp(-(a^2 + b^2)) * cos(2a) * 1e-3 for a in x, b in x]; colorscale = "viridis",
+				xlabel = "Position x (mm)", ylabel = "Position y (mm)", zlabel = "Height (m)", colorbar_title = "\$h\$ (m)")
+		end
+		r = drawn(f, "const s = div._fullLayout._size; return JSON.stringify(s.r);")
+		model = PS._with_figure_style(() -> PS._s3_plot_area(f).r, f)
+		@test r - 1 <= model <= r + 12
+		gl = drawn(f, cube_js)["scene"]
+		cube = model_cube(f, :scene)
+		@test cube.edges == Int.(gl["edges"]) && cube.axis == Int.(gl["axis"])
+		@test PS._s3_drawn_score(f, :scene) == (0, 0.0)
+		@test settled(f)
 	end
 end
