@@ -1180,7 +1180,10 @@ import Dates
 		first_call = PS._lt_legend_assignment(plan)
 		@test first_call !== nothing && length(first_call[1]) == 9
 		@test PS._lt_legend_assignment(plan) === first_call        # the memo, not a recomputation
-		@test PS._lt_box_size(plan, "legend") === PS._lt_box_size(plan, "legend")
+		# the box size is memoized: asked again it is the same and costs nothing
+		# (a plan without the memo allocates 13.8 kB for it)
+		@test PS._lt_box_size(plan, "legend") == PS._lt_box_size(plan, "legend")
+		@test (@allocated PS._lt_box_size(plan, "legend")) < 1000
 		# the cell scan gives the assignment the per-trace lookup gave
 		order, ids, domains, keys_ = PS._legend_subplot_assignment(pl(sf))
 		@test order == ["xy:x|y", "xy:x2|y2", "xy:x3|y3", "xy:x4|y4", "xy:x5|y5", "xy:x6|y6", "xy:x7|y7", "xy:x8|y8", "xy:x9|y9"]
