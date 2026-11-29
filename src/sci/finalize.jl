@@ -1693,7 +1693,11 @@ end
 
 # Figure px size used for the fit: the export size, the layout size, or the
 # size an export without one gets (the active style's figure size, else the
-# package default 700 x 500) for a side the layout leaves open.
+# package default 700 x 500) for a side the layout leaves open; a 3-D figure
+# shown in a live window, the size the window draws it at
+# (`_s3_window_size`), which its scenes are framed for (threed-live-07: the
+# gaps of a scene grid were sized for 700 px while the window drew 500, and a
+# cell's colorbar labels ran into the next scene's titles).
 function _fin_figure_size(ctx::_FinContext, layout::Layout)
 	ctx.size === nothing || return ctx.size
 	return _fin_layout_size(layout)
@@ -1702,7 +1706,7 @@ end
 function _fin_layout_size(layout::Layout)
 	w = get(layout.fields, :width, nothing)
 	h = get(layout.fields, :height, nothing)
-	W0, H0 = _figure_default_size(layout)
+	W0, H0 = something(_s3_window_size(layout), _figure_default_size(layout))
 	return (
 		_fin_isfinite_real(w) && w > 0 ? Float64(w) : Float64(W0),
 		_fin_isfinite_real(h) && h > 0 ? Float64(h) : Float64(H0),

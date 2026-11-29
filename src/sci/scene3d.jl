@@ -1264,16 +1264,72 @@ function _s3_frame_for_window!(sp, measure)
 		all(v -> _s3_is_real(v) && isfinite(v) && v > 0, raw)) || return false
 	size = (Float64(raw[1]), Float64(raw[2]))
 	_s3_window_size(p.layout) == size && return false
-	layout = deepcopy(p.layout)
-	meta = get(layout.fields, :meta, nothing)
-	holder = meta isa PlotlyBase.PlotlyAttribute ? meta.fields : meta
+	holder = get(p.layout.fields, :meta, nothing)
+	holder isa PlotlyBase.PlotlyAttribute && (holder = holder.fields)
 	(holder === nothing || holder isa AbstractDict) || return false
-	fresh = holder === nothing ? Dict{Any, Any}() : copy(holder)
-	fresh[_S3_WINDOW_KEY] = Float64[size[1], size[2]]
-	layout.fields[:meta] = meta isa PlotlyBase.PlotlyAttribute ? PlotlyBase.PlotlyAttribute(fresh) : fresh
-	_finalize_figure!(Plot(p.data, layout); live = p.data)
-	react!(sp, p.data, layout)
+	function window_layout()
+		layout = deepcopy(p.layout)
+		meta = get(layout.fields, :meta, nothing)
+		fresh = meta === nothing ? Dict{Any, Any}() : copy(meta isa PlotlyBase.PlotlyAttribute ? meta.fields : meta)
+		fresh[_S3_WINDOW_KEY] = Float64[size[1], size[2]]
+		layout.fields[:meta] = meta isa PlotlyBase.PlotlyAttribute ? PlotlyBase.PlotlyAttribute(fresh) : fresh
+		return layout
+	end
+	layout = window_layout()
+	data = p.data
+	try
+		_finalize_figure!(Plot(data, layout); live = p.data, strict = true)
+	catch err
+		err isa _FinNeedsFullStaging || rethrow()
+		# The window's size moves a trace's colorbar (the gaps of a scene grid
+		# are sized for it, threed-live-07): the traces are staged as well,
+		# as copy-on-write clones that share the data arrays.
+		layout = window_layout()
+		memo = IdDict{Any, Any}()
+		data = map(trace -> _clone_trace_for_mutation(trace, memo), p.data)
+		_finalize_figure!(Plot(data, layout))
+	end
+	react!(sp, data, layout)
 	return true
+end
+
+# The live windows opened through PlotlySupply whose figure has no recorded
+# size yet (`_s3_watch_window!`): a framed scene that appears in such a window
+# after it opened (`subplots(...; sync = true)` opens the window, and the
+# cells' traces come after) is framed for the size the window draws it at,
+# as `to_syncplot` frames one it opens with (threed-live-07). Once a size is
+# recorded the window leaves this set, so later changes cost nothing.
+const _S3_UNSIZED_WINDOWS = WeakKeyDict{Any, Nothing}()
+const _S3_UNSIZED_WINDOWS_LOCK = ReentrantLock()
+
+# Frame the figure of the window `sp` just opened (`_s3_frame_for_window!`)
+# and, when no size was recorded, watch the window for a scene to frame.
+function _s3_watch_window!(sp, measure)
+	changed = _s3_frame_for_window!(sp, measure)
+	_s3_window_size(sp.plot.layout) === nothing &&
+		lock(() -> (_S3_UNSIZED_WINDOWS[sp] = nothing), _S3_UNSIZED_WINDOWS_LOCK)
+	return changed
+end
+
+# After a committed change to the figure of a watched window (see above):
+# frame it for the window's size once it has a framed scene. A closed window
+# is not measured.
+function _s3_frame_live_window!(sp)
+	lock(() -> haskey(_S3_UNSIZED_WINDOWS, sp), _S3_UNSIZED_WINDOWS_LOCK) || return false
+	settle() = _s3_window_size(sp.plot.layout) === nothing ||
+		lock(() -> delete!(_S3_UNSIZED_WINDOWS, sp), _S3_UNSIZED_WINDOWS_LOCK)
+	_s3_window_size(sp.plot.layout) === nothing || (settle(); return false)
+	divid = _json_js(getfield(sp, :divid))
+	js = "(() => { const d = document.getElementById($(divid)); " *
+		"return d && d._fullLayout ? [d._fullLayout.width, d._fullLayout.height] : null; })()"
+	changed = _s3_frame_for_window!(sp, function ()
+		isopen(sp) || return nothing
+		ec = _syncplot_backend(sp)
+		window = getfield(sp, :window)
+		return Base.invokelatest(() -> ec.run(window, js))
+	end)
+	settle()
+	return changed
 end
 
 # Pixel size of the scene's viewport: the plot area (`_s3_plot_area`: figure

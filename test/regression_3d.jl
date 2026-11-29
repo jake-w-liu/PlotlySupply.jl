@@ -2390,4 +2390,63 @@ $(PS._EXPORT_RESET_DIV_JS)
 		@test PS._finalize_figure!(fig)
 		@test settled(fig)
 	end
+	@testset "threed-live-07 (r2): a live scene grid: gaps for the window's size, scenes added after the window" begin
+		xs = range(-2, 2; length = 41); ys = range(-1, 1; length = 21)
+		G = [exp(-x^2 - 4y^2) for x in xs, y in ys]
+		lab = (xlabel = "frequency f (GHz)", ylabel = "wavenumber k (1/m)", zlabel = "amplitude |E| (V/m)")
+		function fill_grid!(sf)
+			plot_surface!(sf, xs, ys, G; row = 1, col = 1, lab...)
+			plot_surface!(sf, xs, ys, 2 .* G; row = 1, col = 2, lab...)
+			sf
+		end
+		run_js(sp, body) = Base.invokelatest(() -> PS._syncplot_backend(sp).run(getfield(sp, :window),
+			"(() => { const d = document.getElementById($(PS._json_js(getfield(sp, :divid)))); $(body) })()"))
+		size_js = "return [d._fullLayout.width, d._fullLayout.height];"
+		# Px (from the div's left) of each colorbar's tick labels and of the
+		# second scene's left edge.
+		bars_js = """
+			const o = d.getBoundingClientRect().left, s = d._fullLayout._size;
+			const bars = Array.from(d.querySelectorAll('.colorbar')).map(cb => {
+				const r = Array.from(cb.querySelectorAll('text')).map(t => t.getBoundingClientRect());
+				return [Math.min(...r.map(b => b.left)) - o, Math.max(...r.map(b => b.right)) - o]; });
+			return [bars, s.l + s.w * d._fullLayout.scene2.domain.x[0]];"""
+		# The room engine sizes the figure for the recorded window size.
+		layout = deepcopy(fill_grid!(subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])).plot.layout)
+		layout.fields[:meta][PS._S3_WINDOW_KEY] = [500.0, 268.0]
+		@test PS._fin_layout_size(layout) == (500.0, 268.0)
+		# to_syncplot at 500 x 300: the gap between the cells was sized for
+		# 700 px (df57553), and the left cell's bar labels ran 14 px into the
+		# second scene, onto its z title.
+		sf = fill_grid!(subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")]))
+		sp = to_syncplot(sf.plot; width = 500, height = 300, show = false)
+		try
+			drawn = run_js(sp, size_js)
+			@test PS._s3_window_size(sp.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			@test settled(sp.plot)
+			@test PS._s3_drawn_score(sp.plot, :scene) == (0, 0.0) && PS._s3_drawn_score(sp.plot, :scene2) == (0, 0.0)
+			bars, left2 = run_js(sp, bars_js)
+			@test any(b -> b[1] < left2, bars)
+			@test all(b -> b[1] >= left2 || b[2] <= left2, bars)
+		finally
+			close(sp)
+		end
+		# subplots(...; sync = true) opens its window before the scenes exist:
+		# they are framed for the window's size when they appear (df57553
+		# framed them for 700 x 500 in a 960 x 688 window).
+		sf = subplots(1, 2; sync = true, specs = [Spec(kind = "scene") Spec(kind = "scene")], show = false)
+		try
+			@test PS._s3_window_size(sf.fig.plot.layout) === nothing
+			fill_grid!(sf)
+			drawn = run_js(sf.fig, size_js)
+			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			@test settled(sf.fig.plot)
+			copy_plot = deepcopy(sf.fig.plot)
+			@test !PS._s3_finalize_scenes!(copy_plot, (Float64(drawn[1]), Float64(drawn[2])))
+			title!(sf, "later")
+			@test PS._s3_window_size(sf.fig.plot.layout) == (Float64(drawn[1]), Float64(drawn[2]))
+			@test settled(sf.fig.plot)
+		finally
+			close(sf.fig)
+		end
+	end
 end
