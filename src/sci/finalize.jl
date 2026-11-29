@@ -914,6 +914,15 @@ const _FIN_PLOTLY_MARGIN = (l = 80.0, r = 80.0, t = 100.0, b = 80.0)
 # probe p6: y labels needing 53 px at margin 0 gave l = 65 for margins 20..60;
 # probe p4: a colorbar reaching 90.4 px past the plot gave r = 102).
 const _FIN_AUTOMARGIN_EXTRA = 12.0
+# The px plotly.js 2.35.2 adds to a push: `pad = min(12, margin.l, margin.r,
+# margin.t, margin.b)` of the layout margins (plots.js `autoMargin`, for a
+# push that gives no `pad` of its own, as axes, colorbars and legends do not).
+# `base` is `_fin_margins_base(layout)` or margins like it. Under a journal
+# style's 4 px margins a push gets 4 px, not 12 (int-4): counted with 12, the
+# fit expected a margin 8 px wider than plotly draws on each pushed side, and
+# an equal-aspect field fitted to fill its cell's height was drawn limited
+# by its width, shorter than its colorbar (layout-fuzz-r2-04).
+_fin_automargin_pad(base) = max(0.0, min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b))
 # Measured px of an axis title (font size f) added to the tick-label push:
 # 15.5 + 0.7 f (probe p5: f = 10, 14, 20, 28 added 22, 25, 29, 35 px).
 const _FIN_TITLE_BASE = 15.5
@@ -1201,7 +1210,8 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 			push_into(pushes_b, domain_of(anchor)[1], push)
 		end
 	end
-	grow(m, push) = push <= 0 ? m : (m > 0 ? max(m, push + _FIN_AUTOMARGIN_EXTRA) : max(m, push))
+	pad = _fin_automargin_pad(base)
+	grow(m, push) = push <= 0 ? m : max(m, push + pad)
 	# `f` (paper fraction of the axis line from the edge), `L` the figure
 	# extent, `other` the opposite margin.
 	function reach(m, pushes, L, other)
@@ -1210,7 +1220,7 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 			if f <= 0.005
 				out = max(out, grow(m, push))
 			else
-				need = push + (m > 0 ? _FIN_AUTOMARGIN_EXTRA : 0.0)
+				need = push + pad
 				f * (L - other - m) + m >= need || (out = max(out, (need - f * (L - other)) / (1 - f)))
 			end
 		end
@@ -1311,11 +1321,27 @@ function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = not
 				math = _cmn_mapping_get(above, :text)
 				math isa AbstractString || continue
 				size = _fin_mapping_font_size(above, :font, font)
-				width = max(width, xpad + _fin_text_chars(math) * 0.6 * size + 2)
+				# Measured as MathJax draws it (D19): 0.6 em per glyph made a
+				# 68 px title 108 px, and the margin written for it (vm3-01)
+				# 40 px wider than the title needs.
+				width = max(width, xpad + _text_extent(math, size)[1] + 2)
 			end
 		end
 	end
 	return width
+end
+
+# Whether the bar of `item` has a math title drawn above or below it as a
+# paper annotation (`_cbar_title_annotation`): plotly pushes the margin for
+# the bar and its tick labels, never for an annotation, so the room its
+# width takes beyond them (`_fin_bar_width`) is the room engine's to write
+# (`_room_margin_updates!`). Left to plotly's push, a title wider than the
+# bar ran past the right page edge (vm3-01: "Fluence $\Phi$ (J/m$^2$)"
+# above a log heatmap's bar, 27 px past a 700 px page).
+function _fin_bar_end_math_title(layout::Layout, item::_FinBar)
+	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	key === nothing && return false
+	return any(side -> _fin_title_annotation(layout, key, side) !== nothing, (:top, :bottom))
 end
 
 # Characters "×10^k" adds to a tick label: "×10" and a superscript exponent
@@ -2160,7 +2186,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			placements = Dict{Symbol, Any}[]
 			x = xd[2] + _FIN_CBAR_PAD
 			for (item, width) in zip(hug, widths)
-				floor = _room_min_bar_len(_fin_font_size(layout), item.bar, Hp)
+				floor = _room_min_bar_len(_fin_font_size(layout), item.bar, Hp; cap = yd[2] - yd[1])
 				# Never longer than the fitted box, also when the box is as
 				# tall as its cell (cbar-05: a user `len` of 0.5 on a cell of
 				# 0.27 ran off the page and over the next row).
@@ -2787,6 +2813,11 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			_fin_wrap_cell_bounds(layout, key, vertical)
 		lo_px = lo === nothing ? 0.0 : offset + lo * span
 		hi_px = hi === nothing ? extent : offset + hi * span
+		# A y title stays below the top margin: what sits there (the figure
+		# title, a legend or panel labels above the plots) is drawn across
+		# it (layout-fuzz-r2-14: an :elsevier y title 230 px long ran into
+		# the figure title, its page-edge room counting the title's band).
+		vertical && (hi_px = min(hi_px, extent - m.t))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
 		max_chars = max(1, floor(Int, room / (_FIN_WRAP_CHAR_EM * size)))
 		# A title that fits is left on one line: the char count above errs on
@@ -3291,7 +3322,7 @@ function _fin_fit_converged(plan, fit_with)
 	_fin_fits_to_areas!(plan, fits)
 	for _ in 1:_FIN_PUSH_PASSES
 		next = _room_edge_needs(plan)
-		all(side -> abs(next[side] - push[side]) <= _FIN_FIT_SETTLE_PX, _ROOM_SIDES) && break
+		(keys(next) == keys(push) && all(k -> abs(next[k] - push[k]) <= _FIN_FIT_SETTLE_PX, keys(next))) && break
 		push = next
 		fits = fit_with(push)
 		_fin_fits_to_areas!(plan, fits)
@@ -4037,6 +4068,11 @@ end
 
 _room_box_vector(box::_RoomBox) = Float64[box[1][1], box[1][2], box[2][1], box[2][2]]
 
+# Whether the room record can be kept in `layout.meta` (no `meta`, or one
+# that is a mapping: `_room_record_write!`).
+_room_record_kept(layout::Layout) = (meta = get(layout.fields, :meta, nothing);
+	meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute)
+
 function _room_recorded(plan::_RoomPlan, a::_RoomArea)
 	# One parse of the record per plan (the solve asks for every area).
 	record = get!(() -> _room_record(plan.layout), plan.memo, :room_record)
@@ -4259,11 +4295,20 @@ function _room_solve!(plan::_RoomPlan)
 		end
 		a.managed || continue
 		edges = Dict{Symbol, Float64}()
+		recorded = _room_recorded(plan, a)
+		# Every domain the solve writes is recorded (`_room_record_write!`):
+		# with a record kept, a shrunk side of a domain that is not the
+		# recorded one was set by someone else, and a decoration of ours
+		# against it is no evidence that the shrink is ours (sm2-10: a
+		# `relayout!(sf; yaxis2_domain = [0.2, 0.8])` went back to [0, 1]
+		# on the next `title!` of that cell). Without a record to read (a
+		# `meta` of the user's that is not a mapping), the evidence decides.
+		theirs = !recorded && _room_record_kept(plan.layout)
 		for side in _ROOM_SIDES
 			ref_edge = _room_edge(a.ref, side)
 			cur_edge = _room_edge(a.current, side)
-			a.writable[side] = abs(cur_edge - ref_edge) <= 1e-9 || _room_evidence(plan, a, side) ||
-				_room_label_evidence(plan, a, side) || _room_recorded(plan, a)
+			a.writable[side] = abs(cur_edge - ref_edge) <= 1e-9 || recorded ||
+				(!theirs && (_room_evidence(plan, a, side) || _room_label_evidence(plan, a, side)))
 			edges[side] = a.writable[side] ? solved[side] : cur_edge
 		end
 		# A domain the user set never inverts.
@@ -4614,14 +4659,47 @@ function _room_edge_needs(plan::_RoomPlan)
 		list === nothing && continue
 		out[side] += sum(r.px + _ROOM_GAP for r in list)
 	end
+	# A side with decorations placed at the paper edge gets the margin their
+	# writers give it: `_room_margin_updates!` (the slot's reach and
+	# `_ROOM_GAP`, for a decoration plotly does not push the margin for) and
+	# `_lt_hold_pushed_margins!` (the reach and `_FIN_AUTOMARGIN_EXTRA`, for
+	# one it pushes). Counted as a push (the need and plotly's extra), the
+	# margin of a cell title above the top row was 33.8 px in the plan and
+	# 26 px as written and drawn, and the equal-aspect field fitted to the
+	# taller plan was drawn limited by its width, shorter than its bar
+	# (layout-fuzz-r2-04: :ieee, +9 px at either end). Other sides keep the
+	# automargin rule (`_room_grow_margins`).
+	written = Dict{Symbol, Float64}()
+	for request in plan.requests
+		for slot in _room_slots(plan, request.owner, request.key)
+			(slot.area === request.area && slot.side === request.side) || continue
+			if slot.area !== :figure
+				_room_neighbour(plan, plan.areas[slot.area], slot.side) === nothing || continue
+			end
+			paper = slot.side in (:right, :top) ? 1.0 : 0.0
+			inside = abs(slot.edge - paper) * _room_px(plan, slot.side)
+			px = request.margin_pushed ? slot.offset + slot.px - inside + _FIN_AUTOMARGIN_EXTRA :
+				ceil(slot.offset + slot.px + _ROOM_GAP - inside)
+			written[slot.side] = max(get(written, slot.side, 0.0), px)
+		end
+	end
+	for (side, px) in written
+		out[Symbol(side, :_written)] = px
+	end
 	return out
 end
 
-# Margins grown by the px `push` the paper edges need (`_fin_margins` rule).
+# Margins grown by the px `push` the paper edges need (`_fin_margins` rule):
+# a side's need and plotly's extra, or at least the margin its writers give
+# it (`push[:<side>_written]`, `_room_edge_needs`) when it has one.
 function _room_grow_margins(margins, push)
-	grow(m, p) = p <= 0 ? m : (m > 0 ? max(m, p + _FIN_AUTOMARGIN_EXTRA) : max(m, p))
-	return (l = grow(margins.l, get(push, :left, 0.0)), r = grow(margins.r, get(push, :right, 0.0)),
-		t = grow(margins.t, get(push, :top, 0.0)), b = grow(margins.b, get(push, :bottom, 0.0)))
+	grow(m, side) = begin
+		w = get(push, Symbol(side, :_written), nothing)
+		w === nothing || return max(m, w)
+		p = get(push, side, 0.0)
+		p <= 0 ? m : (m > 0 ? max(m, p + _FIN_AUTOMARGIN_EXTRA) : max(m, p))
+	end
+	return (l = grow(margins.l, :left), r = grow(margins.r, :right), t = grow(margins.t, :top), b = grow(margins.b, :bottom))
 end
 
 function _room_new_plan(ctx::_FinContext, accs, bars, W::Float64, H::Float64, margins, aspect, skip)
@@ -4929,7 +5007,21 @@ function _fin_hbar_above(plan, item::_FinBar)
 	end
 	found = _fin_bar_title_annotation(plan.p, item)
 	(found === nothing || found.side !== :top) && return 0.0
-	return _FIN_MATH_TITLE_H * plan.font + 4
+	return _fin_hbar_math_title_px(plan, item, :top)
+end
+
+# Px a horizontal bar's math title annotation on `side` (:top or :bottom)
+# takes across its rows: measured as for a vertical bar's title
+# (`_fin_math_title_depth`), at least the 1.8 em of one row, and the 4 px
+# between it and the bar. A fixed 1.8 em cut a two-line or a fraction title
+# at the page bottom and ran a two-line top title into the x title (seams-26:
+# :default, the title reached 527 px on a 500 px page).
+function _fin_hbar_math_title_px(plan, item::_FinBar, side::Symbol)
+	height = _FIN_MATH_TITLE_H * plan.font
+	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	annotation = key === nothing ? nothing : _fin_title_annotation(plan.layout, key, side)
+	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
+	return height + 4
 end
 
 # Px a vertical bar's math title (`title_side = :top`/`:bottom`: an annotation
@@ -4967,7 +5059,7 @@ function _fin_hbar_depth(plan, item::_FinBar)
 		depth += _fin_hbar_above(plan, item)
 	else
 		found = _fin_bar_title_annotation(plan.p, item)
-		found !== nothing && found.side in (:top, :bottom) && (depth += _FIN_MATH_TITLE_H * font + 4)
+		found !== nothing && found.side in (:top, :bottom) && (depth += _fin_hbar_math_title_px(plan, item, found.side))
 	end
 	return depth
 end
@@ -5025,8 +5117,12 @@ const _ROOM_MIN_BAR_LINES = 3
 # title above or below it takes its height from the bar's length, and plotly
 # fails on a bar left without length ("Something went wrong with axis
 # scaling", G63). Room for the title and `_ROOM_MIN_BAR_LINES` tick label
-# lines is kept.
-function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64)
+# lines is kept, at most `cap` (paper, of the same `extent_px`): the height
+# of the plot areas the bar sits beside (docs/src/subplots.md, "at most the
+# plot height"). Capped at the whole extent only, the floor of a bar beside
+# a 25 px tall bottom-row cell was 49 px, and the bar ran 21 px below the
+# plot and into the tick labels of the bar above it (layout-fuzz-r2-05).
+function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64; cap::Float64 = 1.0)
 	need = _ROOM_MIN_BAR_LINES * _CBAR_LINE_EM * _fin_mapping_font_size(bar, :tickfont, font) + 2
 	text = _cbar_title_text(bar)
 	if text !== nothing && !isempty(text)
@@ -5034,7 +5130,7 @@ function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64)
 		side = something(_fin_string(_cmn_mapping_get(title, :side)), "top")
 		side in ("top", "bottom") && (need += _CBAR_LINE_EM * _fin_mapping_font_size(title, :font, font) + 4)
 	end
-	return min(need / max(extent_px, 1.0), 1.0)
+	return min(need / max(extent_px, 1.0), cap, 1.0)
 end
 
 # Shortest length (paper, of `extent_px` px) a horizontal bar is drawn with:
@@ -5160,9 +5256,9 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 					_fin_hbar_depth(plan, item)
 				reserve && (px += _FIN_AUTOMARGIN_EXTRA)
 				_request_room!(plan, area_key, side, px; owner = :colorbar, key = key, order = 10,
-					anchored = anchored, margin_pushed = !reserve)
+					anchored = anchored, margin_pushed = !reserve && !_fin_bar_end_math_title(layout, item))
 				if side === :right
-					len = max(_room_bar_len(item.bar, span, span), _room_min_bar_len(plan.font, item.bar, span * plan.Hp))
+					len = max(_room_bar_len(item.bar, span, span), _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = span))
 					_room_request_vbar_title!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 					_room_request_vbar_title_below!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 				end
@@ -5186,13 +5282,14 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 		for k in entry.edge_areas
 			reserve = occursin(_FIN_MARGIN_FIRST_SUBPLOT, String(k))
 			_request_room!(plan, k, entry.side, entry.px + (reserve ? _FIN_AUTOMARGIN_EXTRA : 0.0); owner = :colorbar,
-				key = key, order = 10, anchored = entry.anchored, margin_pushed = !reserve)
+				key = key, order = 10, anchored = entry.anchored,
+				margin_pushed = !reserve && !_fin_bar_end_math_title(plan.layout, item))
 		end
 		if entry.side === :right
 			top = maximum(plan.areas[k].current[2][2] for k in entry.areas)
 			bottom = minimum(plan.areas[k].current[2][1] for k in entry.areas)
 			extent = top - bottom
-			len = max(entry.ratio * extent, _room_min_bar_len(plan.font, item.bar, extent * plan.Hp))
+			len = max(entry.ratio * extent, _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = extent))
 			_room_request_vbar_title!(plan, item,
 				[k for k in entry.areas if abs(plan.areas[k].current[2][2] - top) <= 1e-9], key,
 				(extent - len) / 2 * plan.Hp)
@@ -5369,7 +5466,8 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 			x = maximum(slot.edge + (slot.offset - _ROOM_GAP) / plan.Wp for slot in slots) + entry.pad
 			return Dict{Symbol, Any}(:x => x, :xanchor => "left", :xref => release ? nothing : "paper",
 				:y => (y0 + y1) / 2, :yanchor => "middle",
-				:len => max(entry.ratio * (y1 - y0), _room_min_bar_len(plan.font, item.bar, plan.Hp)), :lenmode => "fraction",
+				:len => max(entry.ratio * (y1 - y0), _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = y1 - y0)),
+				:lenmode => "fraction",
 				:ypad => 0)
 		end
 		low = argmin(slot -> slot.edge - slot.offset / plan.Hp, slots)
@@ -5387,13 +5485,13 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 			placement[:y] = default[:y]
 			placement[:yanchor] = default[:yanchor]
 			placement[:len] = _room_bar_len(item.bar, default[:len], default[:len];
-				floor = _room_min_bar_len(plan.font, item.bar, plan.Hp))
+				floor = _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = Float64(default[:len])))
 		else
 			yd = slot.domain_y
 			placement[:y] = (yd[1] + yd[2]) / 2
 			placement[:yanchor] = "middle"
 			area = plan.areas[slot.area]
-			floor = _room_min_bar_len(plan.font, item.bar, plan.Hp)
+			floor = _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = _room_span(yd))
 			wrote = _room_cbar_wrote(plan, key)
 			_room_bar_len_ours(item.bar, _room_span(area.current[2]); floor = floor, wrote = wrote) ||
 				push!(_room_user_len_bars(plan), key)

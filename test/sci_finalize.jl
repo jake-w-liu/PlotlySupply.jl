@@ -2301,10 +2301,12 @@ end
 			info === nothing && return
 			box2 = _sfn_box(info, :xaxis2, :yaxis2)
 			@test length(info["colorbars"]) == 3
-			# The last bar's tick labels end before cell 2's y tick labels.
-			plan = _SFN._room_plan(sf)
-			@test maximum(b["labels_right"] for b in info["colorbars"]) <=
-				box2[1] - _SFN._room_label_px(plan.areas[:xaxis2].own[:left]) + 1
+			# The last bar's tick labels end before cell 2's y tick labels,
+			# as drawn (D25: the estimate of those labels was compared before;
+			# with the plan's plot width now the drawn one, int-4, it sits
+			# within float residue of the drawn bar labels).
+			@test maximum(b["labels_right"] for b in info["colorbars"]) <= info["axes"]["yaxis2"]["labels_left"]
+			@test info["axes"]["yaxis2"]["labels_left"] <= box2[1]
 		end
 	end
 end
@@ -3625,16 +3627,234 @@ end
 		end
 	end
 	# The hold is no more than that: a larger export joins the titles.
-	LX = join(words[1:11], " ")
-	f = with_style(() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3]; xlabel = LX, ylabel = LX), :ieee)
-	@test occursin("<br>", _SFN._fin_title_text(f.layout.fields[:xaxis]))
+	LX = join(words[1:11], " "); LY = join(words[1:7], " ")
+	f = with_style(() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3]; xlabel = LX, ylabel = LY), :aip)
+	holds = _SFN._fin_meta_get(f.layout, _SFN._FIN_WRAP_HOLD_KEY)
+	@test holds isa AbstractDict && !isempty(holds)
+	held = Symbol(first(keys(holds)))
+	plain = held === :xaxis ? LX : LY
+	@test occursin("<br>", _SFN._fin_title_text(f.layout.fields[held]))
 	q = Plot(deepcopy(f.data), deepcopy(f.layout))
 	_SFN._finalize_figure!(q; size = (1600, 1200))
-	@test _SFN._fin_title_text(q.layout.fields[:xaxis]) == LX
+	@test _SFN._fin_title_text(q.layout.fields[held]) == plain
 	@test _SFN._fin_meta_get(q.layout, _SFN._FIN_WRAP_HOLD_KEY) === nothing
 	# A user's new title is theirs: no hold carries over to it.
-	xlabel!(f, "x (m)")
-	@test _SFN._fin_title_text(f.layout.fields[:xaxis]) == "x (m)"
-	@test !haskey(something(_SFN._fin_meta_get(f.layout, _SFN._FIN_WRAP_HOLD_KEY), Dict()), :xaxis)
+	held === :xaxis ? xlabel!(f, "x (m)") : ylabel!(f, "y (m)")
+	@test !occursin("<br>", _SFN._fin_title_text(f.layout.fields[held]))
+	@test !haskey(something(_SFN._fin_meta_get(f.layout, _SFN._FIN_WRAP_HOLD_KEY), Dict()), held)
 	@test _sfn_settled(f)
+end
+
+@testset "D10: the bar of an equal-aspect cell with a cell title is as tall as its field (layout-fuzz-r2-04)" begin
+	# The plan counted the margin the room engine writes for a cell title
+	# as an automargin push (the need plus 12 px; written: the need plus
+	# 4) and the x labels' push with 12 px of pad (plotly adds min(12, the
+	# margins), 4 under a journal style): the field, fitted to the plan's
+	# shorter plot region, was drawn limited by its width, and its bar ran
+	# 3.5-9 px past it at either end.
+	xx = collect(range(0, 2; length = 8)); yy = collect(range(0, 1; length = 5))
+	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+	for st in (:ieee, :aps, :nature), ylab in (true, false)
+		sf = with_style(st) do
+			sf = subplots(1, 1; sync = false)
+			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 1, equalar = true)
+			ylab && ylabel!(sf, "normalised transmitted power density (a.u.)"; row = 1, col = 1)
+			title!(sf, "(a) mesh"; row = 1, col = 1)
+			sf
+		end
+		@test _sfn_settled(sf)
+		W, H = round.(Int, _SFN._fin_layout_size(_sfn_plot(sf).layout))
+		info = _sfn_render(sf; width = W, height = H, bars = 1)
+		box = _sfn_box(info, :xaxis, :yaxis)
+		bar = only(info["colorbars"])
+		@test abs(bar["y0"] - box[3]) <= 1.5
+		@test abs(bar["y1"] - box[4]) <= 1.5
+		# The field fills its width: the bar sits beside it, in the page.
+		@test bar["x0"] >= box[2] && bar["x1"] <= W + 0.5
+	end
+end
+
+@testset "D10: a bar's least length is at most its plot height (layout-fuzz-r2-05)" begin
+	# The floor (three tick-label lines and a title) was capped at the whole
+	# plot region, not at the cell: beside a 25 px bottom row it was 49 px
+	# and the bar ran 21 px below the plot.
+	xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 10))
+	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+	for (st, rows) in ((:ieee, 3), (:nature, 3), (:aip, 2), (:default, 4)), title in ("normalised power density", "")
+		sf = with_style(st) do
+			sf = subplots(rows, 1; sync = false)
+			for r in 1:(rows - 1)
+				plot_scatter!(sf, 1:12, sin.(1:12); row = r, col = 1, xlabel = "first line<br>second line")
+			end
+			plot_heatmap!(sf, xx, yy, Z; row = rows, col = 1, colorbar_title = title)
+			xlabel!(sf, "first line<br>second line"; row = rows, col = 1)
+			sf
+		end
+		@test _sfn_settled(sf)
+		p = _sfn_plot(sf)
+		bar = _sfn_bar(p.data[end])
+		ykey = Symbol("yaxis", rows)
+		dom = _SFN._fin_range_pair(_sfn_axis(sf, ykey)[:domain])
+		@test Float64(bar[:len]) <= dom[2] - dom[1] + 1e-9
+		W, H = round.(Int, _SFN._fin_layout_size(_sfn_plot(sf).layout))
+		info = _sfn_render(sf; width = W, height = H, bars = 1)
+		box = _sfn_box(info, Symbol("xaxis", rows), ykey)
+		drawn = only(info["colorbars"])
+		@test drawn["y0"] >= box[3] - 1.5 && drawn["y1"] <= box[4] + 1.5
+	end
+end
+
+# The figure drawn as savefig draws it (the prepared export copy in the
+# export window, MathJax typeset there): the page size, the box of every
+# annotation (its text and MathJax groups; `nothing` when nothing of it is
+# drawn), the lowest edge of the x axis' tick labels and title, the box of
+# each axis title and the figure title by name (`"y2title"`, `"gtitle"`) and
+# the drawn offset and length of each axis. The live
+# window `_sfn_render` measures does not typeset math.
+const _SFN_EXPORT_BOXES_JS = raw"""
+    const root = div.getBoundingClientRect();
+    const extent = (els) => {
+      let b = null;
+      for (const e of els) {
+        const r = e.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const v = [r.left - root.left, r.top - root.top, r.right - root.left, r.bottom - root.top];
+        b = b === null ? v : [Math.min(b[0], v[0]), Math.min(b[1], v[1]), Math.max(b[2], v[2]), Math.max(b[3], v[3])];
+      }
+      return b;
+    };
+    const annotations = [...div.querySelectorAll('g.annotation')].map(g =>
+      extent(g.querySelectorAll('g.annotation-text-g text, g.annotation-text-g [class*="math-group"]')));
+    const xlabels = extent([...div.querySelectorAll('g.xtick text'),
+      ...div.querySelectorAll('g.g-xtitle text, g.g-xtitle [class*="math-group"]')]);
+    const titles = {};
+    div.querySelectorAll('g.infolayer > g').forEach(g => {
+      const k = (g.getAttribute('class') || '').split(' ')[0];
+      if (/^g-([xy]\d*title|gtitle)$/.test(k)) titles[k.slice(2)] = extent(g.querySelectorAll('text, [class*="math-group"]'));
+    });
+    const axes = {};
+    for (const k of Object.keys(div._fullLayout).filter(k => /^[xy]axis\d*$/.test(k)))
+      axes[k] = [div._fullLayout[k]._offset, div._fullLayout[k]._length];
+    return {annotations: annotations, xlabels: xlabels, titles: titles, axes: axes};
+"""
+
+function _sfn_export_boxes(fig)
+	prepared = _SFN._prepare_export(_sfn_plot(fig), ("svg",), NamedTuple()).renderer
+	w = prepared.options.width
+	h = prepared.options.height
+	body = """
+$(_SFN._EXPORT_RESET_DIV_JS)
+    const layout = Object.assign({}, $(prepared.layout_js), {width: $(_SFN._json_js(w)), height: $(_SFN._json_js(h))});
+    await Plotly.newPlot(div, $(prepared.data_js), layout, Object.assign({}, $(prepared.config_js)));
+    const result = await (async function() { $(_SFN_EXPORT_BOXES_JS) })();
+    return JSON.stringify(result);
+"""
+	raw = _SFN._with_export_window(_SFN._EXPORT_STATE) do ec, app, win, divid
+		Base.invokelatest(() -> ec.run(win, _SFN._guarded_export_script(divid, 60.0, body)))
+	end
+	raw isa AbstractString || error("sci_finalize: the export window did not draw the figure: $(repr(raw))")
+	# The page is the export size; the div is the export window's own.
+	return merge(JSON.parse(raw), Dict("W" => Float64(w), "H" => Float64(h)))
+end
+
+@testset "D14: a math bar title above a lone bar stays on the page (vm3-01)" begin
+	# plotly pushes the right margin for the bar and its labels, never for
+	# the title annotation; the room engine left that to plotly's push, and
+	# a title wider than the bar ran 2-27 px past the page edge. Its width
+	# was counted at 0.6 em per glyph (108 px for a 68 px title).
+	x = collect(range(-2, 2; length = 31)); y = collect(range(-1.5, 1.5; length = 25))
+	Z = [exp(-(a^2 + b^2)) for a in x, b in y]
+	for st in (:default, :ieee, :aps)
+		for build in (() -> plot_contour(x, y, Z; coloring = "fill", colorbar_title = "Potential \$\\phi\$ (V)"),
+				() -> plot_heatmap(x, y, 10 .^ (3 .* Z); colornorm = :log, colorbar_title = "Fluence \$\\Phi\$ (J/m\$^2\$)"))
+			f = with_style(build, st)
+			@test _sfn_settled(f)
+			drawn = _sfn_export_boxes(f)
+			W = drawn["W"]
+			titles = [a for a in drawn["annotations"] if a !== nothing]
+			@test length(titles) == 1
+			box = only(titles)
+			@test box[3] <= W - 1
+			# No more margin than the title needs: it ends within 8 px of the edge.
+			@test box[3] >= W - 8
+		end
+	end
+end
+
+@testset "D17: a domain set with relayout! survives later cell decorations (sm2-10)" begin
+	# A decoration of ours against a side was taken as evidence that the
+	# side's shrink was ours, also when the domain was not the recorded one.
+	Z = [sin(i / 3) * cos(j / 4) for i in 1:12, j in 1:10]
+	dom(sf, k) = _SFN._fin_range_pair(_sfn_axis(sf, k)[:domain])
+	for st in (:default, :ieee), content in (:heatmap, :scatter),
+			(key, d) in ((:yaxis2, (0.2, 0.8)), (:yaxis, (0.2, 0.8)), (:xaxis2, (0.6, 0.9)))
+		sf = with_style(st) do
+			sf = subplots(1, 2; sync = false)
+			for c in 1:2
+				content === :heatmap ? plot_heatmap!(sf, Z; row = 1, col = c, colorbar_title = "\$u\$") :
+					plot_scatter!(sf, 1:5, 1:5; row = 1, col = c, legend = "s$c")
+			end
+			relayout!(sf; Dict(Symbol(key, :_domain) => collect(d))...)
+			xlabel!(sf, "x"; row = 1, col = 1)
+			title!(sf, "T"; row = 1, col = 2)
+			panel_labels!(sf)
+			sf
+		end
+		@test all(isapprox.(dom(sf, key), d; atol = 1e-9))
+		@test _sfn_settled(sf)
+	end
+	# Domains of ours are still given back when their decoration goes.
+	sf = subplots(1, 2; sync = false)
+	for c in 1:2
+		plot_scatter!(sf, 1:5, 1:5; row = 1, col = c)
+	end
+	before = dom(sf, :yaxis2)
+	title!(sf, "T"; row = 1, col = 2)
+	title!(sf, ""; row = 1, col = 2)
+	@test all(isapprox.(dom(sf, :yaxis2), before; atol = 1e-6))
+end
+
+@testset "D14: a horizontal bar's math title gets the room it draws (seams-26)" begin
+	# A fixed 1.8 em was kept for it: a two-line or fraction title below the
+	# bar was cut by the page bottom, one above it ran into the x title.
+	xs = collect(range(-1, 1; length = 21))
+	Z = [exp(-(x^2 + y^2) * 3) for x in xs, y in xs]
+	for st in (:default, :ieee), title in ("\$E_z\$<br>(V/m)", "\$\\frac{|E|^2}{|E_0|^2}\$"), ts in (:top, :bottom)
+		f = with_style(st) do
+			f = plot_heatmap(xs, xs, Z; xlabel = "x (µm)", ylabel = "y (µm)")
+			colorbar!(f; side = :bottom, title = title, title_side = ts)
+			f
+		end
+		@test _sfn_settled(f)
+		drawn = _sfn_export_boxes(f)
+		ann = only(a for a in drawn["annotations"] if a !== nothing)
+		@test ann[4] <= drawn["H"] + 0.5
+		# Below the x tick labels and title of the plot.
+		@test ann[2] >= drawn["xlabels"][4] - 0.5
+	end
+end
+
+@testset "D24: a long y title wraps below the top margin (layout-fuzz-r2-14)" begin
+	# Its room ran to the page top, across the figure title's band: an
+	# :elsevier title 230 px long was left on one line over a 126 px plot and
+	# ran into the figure title.
+	g = collect(range(-2, 2; length = 15)); G = [exp(-a^2 - b^2) for a in g, b in g]
+	for st in (:elsevier, :aps), gt in ("\$\\Delta t = 0.1\$ study", "Figure title")
+		sf = with_style(st) do
+			sf = subplots(1, 2; sync = false)
+			plot_contour!(sf, g, g, G; row = 1, col = 1)
+			xlabel!(sf, "position \$x/\\lambda\$ (normalised)"; row = 1, col = 1)
+			plot_scatter!(sf, 1:12, sin.(1:12); row = 1, col = 2)
+			ylabel!(sf, "normalised transmitted power density (a.u.)"; row = 1, col = 2)
+			title!(sf, gt)
+			panel_labels!(sf)
+			sf
+		end
+		@test _sfn_settled(sf)
+		drawn = _sfn_export_boxes(sf)
+		title = drawn["titles"]["y2title"]
+		offset, len = drawn["axes"]["yaxis2"]
+		@test title[2] >= offset - 0.5 && title[4] <= offset + len + 0.5
+		@test title[2] >= drawn["titles"]["gtitle"][4]
+	end
 end
