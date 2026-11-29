@@ -1,4 +1,5 @@
 using Test, PlotlySupply
+import Dates
 
 # Tests for src/sci/text.jl: title! (F14/A11/B4), panel_labels! (F14),
 # legend_entry! (F15) and the set_legend!/subplot_legends! options it
@@ -1138,5 +1139,143 @@ using Test, PlotlySupply
 		PS._finalize_figure!(f)
 		title!(f, "\$\\alpha_1\$")
 		@test PS._finalize_figure!(f) === false
+	end
+
+	@testset "r2 apib-02: title! and panel_labels! keyword errors are ArgumentErrors before anything changes" begin
+		snap(f) = PB.JSON.json(pl(f))
+		message(f) = try
+			f()
+			""
+		catch err
+			err isa ArgumentError ? err.msg : "not an ArgumentError: $(typeof(err))"
+		end
+		fig = plot_scatter(1:3, [1, 3, 2])
+		sf = subplots(1, 2; sync = false)
+		plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+		plot_scatter!(sf, 1:3, 3:-1:1; row = 1, col = 2)
+		before_fig, before_sf = snap(fig), snap(sf)
+		for (call, prefix) in (
+			(() -> title!(fig, "t"; bold = "yes"), "title!: `bold` must be true or false; got \"yes\""),
+			(() -> title!(sf, "t"; bold = "yes"), "title!: `bold` must be true or false"),
+			(() -> title!(sf, "t"; row = 1, col = 1, bold = 1), "title!: `bold` must be true or false; got 1"),
+			(() -> title!(fig, "t"; fontsize = "12"), "title!: `fontsize`"),
+			(() -> title!(fig, "t"; offset = 3), "title!: `offset`"),
+			(() -> title!(fig, "t"; align = 1), "title!: `align`"),
+			(() -> title!(fig, 1), "title!: the title text must be a string"),
+			(() -> title!(sf, :t; row = 1, col = 1), "title!: the title text must be a string"),
+			(() -> title!(sf, "t"; row = 1.5, col = 1), "title!: `row` must be an integer"),
+			(() -> panel_labels!(sf; bold = "yes"), "panel_labels!: `bold` must be true or false"),
+			(() -> panel_labels!(fig; bold = "yes"), "panel_labels!: `bold` must be true or false"),
+			(() -> panel_labels!(sf; fontsize = "9"), "panel_labels!: `fontsize`"),
+			(() -> panel_labels!(sf; outside = "no"), "panel_labels!: `outside` must be true or false"),
+			(() -> panel_labels!(sf; format = 1), "panel_labels!: `format` must be a string"),
+		)
+			@test startswith(message(call), prefix)
+		end
+		@test snap(fig) == before_fig && snap(sf) == before_sf
+		# the valid forms still apply and leave settled figures
+		title!(sf, "Figure"; bold = true)
+		title!(sf, "Panel"; row = 1, col = 2, bold = false, fontsize = 11, offset = [1, 2])
+		panel_labels!(sf; bold = false, outside = true)
+		@test occursin("<b>Figure</b>", string(sd(pl(sf).layout.fields[:title])[:text]))
+		@test length(named(sf, "plotlysupply:title:1:2")) == 1
+		@test PS._finalize_figure!(sf) === false
+	end
+
+	@testset "r2 sm2-05: title!(fig, \"\") gives back the top margin and the title records" begin
+		mt(f) = Float64(sd(pl(f).layout.fields[:margin])[:t])
+		own(f) = sd(get(sd(get(pl(f).layout.fields, :meta, nothing)), :plotlysupply, nothing))
+		for style in (:default, :ieee, :nature), text in ("A two-line\ntitle", "Title \$\\alpha\$", "Single line")
+			with_style(style) do
+				fresh = plot_scatter(1:5, [1, 3, 2, 5, 4])
+				f = plot_scatter(1:5, [1, 3, 2, 5, 4])
+				title!(f, text)
+				occursin('\n', text) && @test mt(f) > mt(fresh)      # the band was taken
+				title!(f, "")
+				@test mt(f) == mt(fresh)
+				@test !haskey(own(f), :titleshift)
+				@test PS._finalize_figure!(f) === false
+				g = plot_scatter(1:5, [1, 3, 2, 5, 4]; title = text)
+				title!(g, "")
+				@test mt(g) == mt(fresh) && !haskey(own(g), :titleshift)
+				@test PS._finalize_figure!(g) === false
+			end
+		end
+		for style in (:default, :ieee)
+			with_style(style) do
+				mk() = (s = subplots(1, 2; sync = false); plot_scatter!(s, 1:3, 1:3; row = 1, col = 1);
+					plot_scatter!(s, 1:3, 3:-1:1; row = 1, col = 2); s)
+				fresh, s = mk(), mk()
+				title!(s, "Figure title over\ntwo lines")
+				@test mt(s) > mt(fresh)
+				title!(s, "")
+				@test mt(s) == mt(fresh)
+				figsize!(s, 500, 300)
+				figsize!(fresh, 500, 300)
+				@test mt(s) == mt(fresh)
+				@test PS._finalize_figure!(s) === false
+			end
+		end
+	end
+
+	@testset "r2 layout-fuzz-r2-13: title! on a column_titles cell replaces the column title" begin
+		for style in (:default, :springer)
+			with_style(style) do
+				sf = subplots(2, 2; sync = false, column_titles = ["col 1", "col 2"], row_titles = ["row 1", "row 2"])
+				for r in 1:2, c in 1:2
+					plot_scatter!(sf, 1:3, (1:3) .* (r + c); row = r, col = c)
+				end
+				title!(sf, "Error"; row = 1, col = 1)
+				title!(sf, "\$\\alpha = 0.5\$"; row = 1, col = 2)
+				names = [get(a, :name, nothing) for a in annotations(sf)]
+				@test !any(n -> n isa String && occursin(r":column$", n), names)
+				@test length(named(sf, "plotlysupply:title:1:1")) == 1 && length(named(sf, "plotlysupply:title:1:2")) == 1
+				# the row titles stay
+				@test count(n -> n isa String && endswith(n, ":row"), names) == 2
+				@test PS._finalize_figure!(sf) === false
+			end
+		end
+		# a row-1 title! does not touch the column titles of other cells
+		sf = subplots(1, 2; sync = false, column_titles = ["col 1", "col 2"])
+		plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+		plot_scatter!(sf, 1:3, 1:3; row = 1, col = 2)
+		title!(sf, "Only left"; row = 1, col = 1)
+		@test length(named(sf, "plotlysupply:title!:1:2:column")) == 1
+		@test isempty(named(sf, "plotlysupply:title!:1:1:column"))
+	end
+
+	@testset "r2 errors-inputs-r2-07: annotate! takes coordinates only" begin
+		fig = plot_scatter(1:5, [1, 3, 2, 5, 4])
+		before = PB.JSON.json(pl(fig))
+		for bad in (Dict(:a => 1), Dict("a" => 1), sin, Base, 1 + 2im, (1, 2), [1, 2], missing, nothing, true)
+			err = try
+				annotate!(fig, bad, 1, "label")
+				nothing
+			catch caught
+				caught
+			end
+			@test err isa ArgumentError && startswith(err.msg, "annotate!: `x` must be")
+			err = try
+				annotate!(fig, 1, bad, "label")
+				nothing
+			catch caught
+				caught
+			end
+			@test err isa ArgumentError && startswith(err.msg, "annotate!: `y` must be")
+		end
+		@test PB.JSON.json(pl(fig)) == before
+		# numbers, category strings, symbols and dates are coordinates
+		annotate!(fig, 2.5, 1, "number")
+		c = plot_bar(["a", "b"], [1, 2])
+		annotate!(c, "b", 2, "category")
+		annotate!(c, :a, 1, "symbol")
+		@test sd(last(pl(c).layout.fields[:annotations]))[:x] == "a"
+		d = plot_scatter([Dates.Date(2024, 1, 1), Dates.Date(2024, 2, 1)], [1, 2])
+		annotate!(d, Dates.Date(2024, 1, 15), 1.5, "date")
+		annotate!(d, Dates.DateTime(2024, 1, 20, 12), 1.5, "datetime")
+		@test length(pl(d).layout.fields[:annotations]) == 2
+		for f in (fig, c, d)
+			@test PS._finalize_figure!(f) === false
+		end
 	end
 end

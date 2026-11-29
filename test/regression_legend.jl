@@ -2071,4 +2071,178 @@ import Dates
 		@test PS._text_drawn_family("Unknown Face, sans-serif") === PS._TEXT_FAMILY_HELVETICA
 		@test PS._text_drawn_extent("Radiation", 12.0; family = "Times")[1] == PS._text_extent("Radiation", 12.0; family = "Times")[1]
 	end
+
+	# ── round 2 (text-legend) ──────────────────────────────────────────────
+	on_page(a, b) = a[1] >= -0.5 && a[3] <= b["W"] + 0.5 && a[2] >= -0.5 && a[4] <= b["H"] + 0.5
+
+	@testset "r2 layout-fuzz-r2-03: row titles go beside the last column's colorbars (rendered)" begin
+		xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 10))
+		Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+		for (style, cols) in ((:default, 1), (:ieee, 2), (:aps, 1), (:publication, 2))
+			sf = with_style(style) do
+				sf = subplots(2, cols; sync = false, row_titles = ["row 1", "row 2"])
+				for r in 1:2, c in 1:cols
+					plot_heatmap!(sf, xx, yy, Z; row = r, col = c)
+				end
+				sf
+			end
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			b = with_style(() -> export_boxes(sf), style)
+			@test length(b["ann"]) == 2 && length(b["colorbars"]) == 2 * cols
+			# each title on the page, clear of every colorbar (bar, tick labels)
+			@test all(a -> on_page(a, b), b["ann"])
+			@test !any(overlaps(a, c) for a in b["ann"], c in b["colorbars"])
+			# and beside its row: right of the right-most colorbar
+			right = maximum(c[3] for c in b["colorbars"])
+			@test all(a -> a[1] >= right - 0.5, b["ann"])
+		end
+	end
+
+	@testset "r2 layout-fuzz-r2-15: a figure title wider than the page is broken into lines (rendered)" begin
+		long = "A rather long figure title for the whole multi-panel figure"
+		gtext(f) = string(sd(pl(f).layout.fields[:title])[:text])
+		f1 = plot_scatter(1:5, [1, 3, 2, 5, 4]; title = long)
+		figsize!(f1, 3.5, 2.6; units = :in)
+		f2 = subplots(1, 2; sync = false)
+		plot_scatter!(f2, 1:5, [1, 3, 2, 5, 4]; row = 1, col = 1)
+		plot_scatter!(f2, 1:5, [4, 2, 3, 1, 5]; row = 1, col = 2)
+		title!(f2, long)
+		figsize!(f2, 3.5, 2.6; units = :in)
+		for f in (f1, f2)
+			@test PS._finalize_figure!(f) === false
+			@test occursin("<br>", gtext(f)) && replace(gtext(f), "<br>" => " ") == long
+			@test PS._lt_wrap_record(pl(f).layout)[PS._LT_FIGURE_TITLE_WRAP_NAME] == (long, gtext(f))
+			b = export_boxes(f)
+			@test b["gtitle"] !== nothing && on_page(b["gtitle"], b)
+			# the title band holds every line: no plot area under it
+			@test all(q -> q[2] >= b["gtitle"][4] - 0.5, b["plots"])
+			# a wider export joins it again; the figure keeps its wrap
+			before = PB.JSON.json(pl(f))
+			e = PS._finalize_export_copy(pl(f), (width = 1400, height = 1000))
+			@test string(sd(e.layout.fields[:title])[:text]) == long
+			@test !haskey(PS._lt_wrap_record(e.layout), PS._LT_FIGURE_TITLE_WRAP_NAME)
+			@test PB.JSON.json(pl(f)) == before
+		end
+		# a title that fits is written as given; a new title is the user's
+		title!(f1, "Short")
+		@test gtext(f1) == "Short" && !haskey(PS._lt_wrap_record(pl(f1).layout), PS._LT_FIGURE_TITLE_WRAP_NAME)
+		@test PS._finalize_figure!(f1) === false
+		for style in (:ieee, :aps)
+			g = with_style(() -> plot_scatter(1:5, [1, 3, 2, 5, 4]; title = long), style)
+			@test gtext(g) == long
+			b = with_style(() -> export_boxes(g), style)
+			@test on_page(b["gtitle"], b)
+		end
+		# math titles stay whole
+		m = plot_scatter(1:5, 1:5; title = "\$\\alpha\$ " * long)
+		figsize!(m, 3.5, 2.6; units = :in)
+		@test !occursin("<br>", gtext(m)) && PS._finalize_figure!(m) === false
+	end
+
+	@testset "r2 sm2-03: subplot_legends! with outside positions is idempotent for empty cells" begin
+		Z = [sin(i / 3) * cos(j / 4) for i in 1:12, j in 1:10]
+		function mks(specs)
+			sf = subplots(2, 2; sync = false, specs = specs)
+			plot_scatter!(sf, 1:5, (1:5) .^ 2; row = 1, col = 1, legend = "a")
+			plot_heatmap!(sf, Z; row = 1, col = 2, colorbar_title = "\$u\$")
+			specs[2, 1].kind == "scene" ? plot_surface!(sf, [0.0 1 2; 1 2 3; 2 3 4]; row = 2, col = 1) :
+				plot_scatter!(sf, 1:4, 1:4; row = 2, col = 1, legend = "c")
+			plot_scatter!(sf, 1:5, 1:5; row = 2, col = 2, legend = "b")
+			sf
+		end
+		places(sf) = Dict(k => (sd(v)[:x], sd(v)[:y]) for (k, v) in pl(sf).layout.fields if occursin(r"^legend\d*$", String(k)))
+		for style in (:default, :ieee), specs in ([Spec() Spec(); Spec(kind = "scene") Spec()], [Spec() Spec(); Spec() Spec()])
+			for pos in (:outside_right, :outside_bottom)
+				sf = with_style(() -> mks(specs), style)
+				with_style(() -> subplot_legends!(sf; position = pos), style)
+				first_call = places(sf)
+				@test with_style(() -> PS._finalize_figure!(sf), style) === false
+				with_style(() -> subplot_legends!(sf; position = pos), style)
+				@test places(sf) == first_call
+				with_style(() -> subplot_legends!(sf; position = pos), style)
+				@test places(sf) == first_call
+			end
+		end
+	end
+
+	@testset "r2 dependents-r2-01: a rule legend the user moves inside its cell is the user's, drawn as a column" begin
+		t = collect(range(-0.15, 0.15; length = 60))
+		p = subplots(2, 1; sync = false, per_subplot_legends = true, legend_position = :topright, legend_inset = (0.02, 0.45))
+		plot_scatter!(p, t, 0.42 .* sin.(2pi .* t ./ 0.3 .+ 0.3); row = 1, col = 1, mode = "lines+markers", legend = "cross, signed")
+		plot_scatter!(p, t, 0.17 .+ 0.25 .* t; row = 1, col = 1, legend = "cross, |a_m|")
+		plot_scatter!(p, t, 0.38 .- 12 .* t .^ 2; row = 1, col = 1, legend = "co, -g/10")
+		plot_scatter!(p, t, -0.18 .+ 0 .* t; row = 1, col = 1, legend = "floor")
+		plot_scatter!(p, t, 0.25 .* exp.(-(t ./ 0.03) .^ 2) .* cos.(60 .* t); row = 2, col = 1, legend = "signed weights (PO)")
+		plot_scatter!(p, t, 0.2 .* exp.(-(t ./ 0.03) .^ 2); row = 2, col = 1, legend = "unsigned weights")
+		@test get(lg(p), :orientation, "v") == "h"                 # the rule put it below its cell
+		relayout!(p; legend = attr(x = 0.97, y = 0.70, xanchor = "right", yanchor = "top"))
+		# the export draws the user's legend as a column at the user's place
+		e = PS._finalize_export_copy(pl(p), (width = 900, height = 560))
+		d = sd(e.layout.fields[:legend])
+		@test d[:x] == 0.97 && d[:y] == 0.70 && get(d, :orientation, "v") == "v"
+		b = export_boxes(p; width = 900, height = 560)
+		@test b["legends"][1][4] - b["legends"][1][2] > 3 * 15      # four entries stacked
+		# the next call of ours writes the same: the legend is the user's
+		xrange!(p, [-0.2, 0.2]; row = 1, col = 1)
+		d = lg(p)
+		@test d[:x] == 0.97 && d[:y] == 0.70 && get(d, :orientation, "v") == "v"
+		auto = PS._legend_cell_auto_ids(pl(p))
+		@test auto === nothing || !("legend" in auto)
+		@test PS._finalize_figure!(p) === false
+	end
+
+	@testset "r2 perf-errlegend/perf-blocklegend: legend scoring allocates O(1) per point" begin
+		alloc(f) = (f(); minimum(_ -> @allocated(f()), 1:3))
+		n = 1_000_000
+		x = collect(1.0:n); y = sin.(x ./ 1000); e = fill(0.1, n)
+		# 208 MB at df57553; 2.2 MB measured (0.7 MB without error bars)
+		@test alloc(() -> plot_scatter(x, y; error_y = e, legend = "a")) < 8_000_000
+		fig = plot_scatter(x, y; error_y = e, legend = "data")
+		xs = collect(1.0:10.0)
+		# a 10-point append: 208 MB at df57553; 1.7 MB measured
+		@test alloc(() -> (plot_scatter!(fig, xs .* (n / 10), xs ./ 10; legend = "fit"); pop!(fig.data))) < 8_000_000
+		v = randn(n); a = abs.(v)
+		# 695 / 146 / 162 MB at df57553; 32.3 / 0.7 / 18.8 MB measured
+		@test alloc(() -> plot_bar(x, a; legend = "a")) < 64_000_000
+		@test alloc(() -> plot_box(v; legend = "a")) < 8_000_000
+		@test alloc(() -> plot_violin(v; legend = "a")) < 48_000_000
+		small = plot_scatter(1:50, sin.(1:50); error_y = fill(0.2, 50), legend = "a")
+		@test PS._finalize_figure!(small) === false
+	end
+
+	@testset "r2 int-3: panel titles and labels at the page band's edge stay on the page (rendered)" begin
+		for style in (:ieee, :aps, :nature)
+			sf = with_style(style) do
+				sf = subplots(1, 2; sync = false)
+				plot_scatter!(sf, 1:5, [1, 3, 2, 5, 4]; row = 1, col = 1, ylabel = "a long y title here")
+				plot_scatter!(sf, 1:5, [1, 3, 2, 5, 4]; row = 1, col = 2)
+				title!(sf, "A rather long left aligned panel title over the cell"; row = 1, col = 1, align = :left)
+				panel_labels!(sf)
+				sf
+			end
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			b = with_style(() -> export_boxes(sf), style)
+			@test length(b["ann"]) == 3
+			@test all(a -> on_page(a, b), b["ann"])
+			@test !any(overlaps(b["ann"][i], b["ann"][j]) for i in 1:3, j in 1:3 if i < j)
+		end
+	end
+
+	@testset "r2 O6: an :ieee surface with a top colorbar title keeps its scene (rendered)" begin
+		g = range(0, 1; length = 15)
+		f = with_style(:ieee) do
+			f = plot_surface(g, g, [a * b for a in g, b in g]; xlabel = "Wavelength of the probe (nm)",
+				ylabel = "Incidence angle (deg)", zlabel = "Power")
+			colorbar!(f; title = "Normalised power density", title_side = :top)
+			f
+		end
+		@test with_style(() -> PS._finalize_figure!(f), :ieee) === false
+		eye = sd(sd(sd(pl(f).layout.fields[:scene])[:camera])[:eye])
+		# 2.03/1.93/1.68 (norm 3.25); the regression drew it from 3.55/3.75/2.95 (norm 5.9)
+		@test sqrt(eye[:x]^2 + eye[:y]^2 + eye[:z]^2) < 4.0
+		# the scene's axis titles (annotations) on the page, none over another
+		b = with_style(() -> export_boxes(f), :ieee)
+		@test length(b["ann"]) == 3 && all(a -> on_page(a, b), b["ann"])
+		@test !any(overlaps(b["ann"][i], b["ann"][j]) for i in 1:3, j in 1:3 if i < j)
+	end
 end

@@ -42,6 +42,23 @@ function _text_real(value, who::AbstractString, name::AbstractString; nonnegativ
 	return Float64(value)
 end
 
+# A `Bool` keyword (`bold`, `outside`): anything else is an ArgumentError
+# naming the function (invariant 4), not the TypeError of a typed keyword.
+function _text_bool(value, who::AbstractString, name::AbstractString)
+	value isa Bool || throw(ArgumentError(
+		"$(who): `$(name)` must be true or false; got $(repr(value)).",
+	))
+	return value
+end
+
+# The text argument of `title!` (a string; `""` removes the title).
+function _text_string(text, who::AbstractString)
+	text isa AbstractString || throw(ArgumentError(
+		"$(who): the title text must be a string (\"\" removes the title); got a value of type $(typeof(text)).",
+	))
+	return text
+end
+
 # A pair given as a 2-tuple or a 2-element vector of finite reals.
 function _text_pair(value, who::AbstractString, name::AbstractString; nonnegative::Bool = false)
 	ok = (value isa Tuple || value isa AbstractVector) && length(value) == 2
@@ -3162,9 +3179,9 @@ function _text_figure_title!(fig, text, align::Symbol, fontsize::Float64, bold::
 		fontsize > 0 && (updates[:title_font_size] = _text_number(fontsize))
 	end
 	# The pad the room providers wrote for the last title (`_lt_title_pin`)
-	# is not this one's: its record goes.
-	meta = _text_meta_without_title_shift(_cmn_plot(fig).layout)
-	meta === nothing || (updates[:meta] = meta)
+	# is not this one's: its record goes (written in place: `relayout!`
+	# merges a mapping into `meta` and would keep it, sm2-05).
+	_text_drop_title_shift!(_cmn_plot(fig))
 	relayout!(fig; updates...)
 	# A legend already drawn above the axes stays clear of the new title, and
 	# a figure legend there is re-stacked for the new title band.
@@ -3172,8 +3189,9 @@ function _text_figure_title!(fig, text, align::Symbol, fontsize::Float64, bold::
 	return nothing
 end
 
-# PlotlyBase `subplot_titles` / `column_titles` annotation of a cell: unnamed,
-# paper-referenced, centred on the cell top. A `title!` panel title replaces it.
+# An unnamed PlotlyBase `subplot_titles` / `column_titles` annotation of a
+# cell (a `make_subplots` figure): paper-referenced, centred on the cell top.
+# A `title!` panel title replaces it.
 function _text_is_centred_cell_title(item, xdom, ydom)
 	_cmn_mapping_get(item, :name) === nothing || return false
 	_cmn_mapping_get(item, :xref) == "paper" || return false
@@ -3187,10 +3205,25 @@ function _text_is_centred_cell_title(item, xdom, ydom)
 		isapprox(y, ydom[2]; atol = 1e-9)
 end
 
-function _text_drop_centred_cell_title!(fig, xdom, ydom)
+# The `column_titles` annotation(s) of cell (row, col) (`subplots`: named
+# "plotlysupply:title!:<row>:<col>:column", with ":<k>" for column k of a
+# cell spanning several columns): a panel title of the cell replaces them
+# (layout-fuzz-r2-13: both were drawn on the same line). Row titles sit
+# beside the row and stay.
+function _text_is_column_title(item, row::Integer, col::Integer)
+	name = _cmn_item_name(item)
+	name isa AbstractString || return false
+	prefix = "plotlysupply:title!:$(row):$(col):column"
+	startswith(name, prefix) || return false
+	rest = SubString(name, ncodeunits(prefix) + 1)
+	return isempty(rest) || occursin(r"^:[0-9]+$", rest)
+end
+
+function _text_drop_centred_cell_title!(fig, xdom, ydom, row::Integer, col::Integer)
 	existing = get(_cmn_layout(fig).fields, :annotations, nothing)
 	existing isa AbstractVector || return nothing
-	kept = Any[item for item in existing if !_text_is_centred_cell_title(item, xdom, ydom)]
+	kept = Any[item for item in existing
+		if !(_text_is_centred_cell_title(item, xdom, ydom) || _text_is_column_title(item, row, col))]
 	length(kept) == length(existing) && return nothing
 	relayout!(_cmn_relayout_target(fig); annotations = kept)
 	return nothing
@@ -3222,7 +3255,7 @@ function _text_panel_title!(fig, target, text, align::Symbol, fontsize::Float64,
 		:showarrow => false,
 	)
 	fontsize > 0 && (annotation[:font] = attr(size = _text_number(fontsize)))
-	_text_drop_centred_cell_title!(fig, xdom, ydom)
+	_text_drop_centred_cell_title!(fig, xdom, ydom, target.row, target.col)
 	_upsert_named!(fig, :annotations, name, [attr(annotation)]; who = "title!")
 	_text_refit_panel_label!(fig, target)
 	# D12: the room providers (room_providers.jl) stack it above a top axis
@@ -3369,6 +3402,17 @@ function _text_meta_without_title_shift(layout)
 	return fields
 end
 
+# Removes the `plotlysupply.titleshift` record of `p`'s layout (a new `meta`
+# mapping without it, or no `meta` when nothing else is left; the mapping
+# itself may be shared with a staged copy and is not changed). Returns
+# whether there was one.
+function _text_drop_title_shift!(p::Plot)
+	meta = _text_meta_without_title_shift(p.layout)
+	meta === nothing && return false
+	isempty(meta) ? delete!(p.layout.fields, :meta) : (p.layout.fields[:meta] = meta)
+	return true
+end
+
 function _text_title_dict(p::Plot)
 	title = get(p.layout.fields, :title, nothing)
 	d = title isa AbstractString ? Dict{Symbol, Any}(:text => String(title)) : _symbol_dict(title)
@@ -3409,11 +3453,12 @@ function _text_restack!(fig; clearance::Bool = false)
 end
 
 
-function _text_title_args(align, fontsize, offset)
+function _text_title_args(align, fontsize, offset, bold)
 	return (
 		_text_align(align, "title!"),
 		_text_real(fontsize, "title!", "fontsize"),
 		_text_pair(offset, "title!", "offset"),
+		_text_bool(bold, "title!", "bold"),
 	)
 end
 
@@ -3491,20 +3536,23 @@ title!(sf, "(b) Error"; row = 1, col = 2, align = :left)
 """
 function title!(
 	fig,
-	text::AbstractString;
-	row::Union{Nothing, Integer} = nothing,
-	col::Union{Nothing, Integer} = nothing,
-	align::Union{Symbol, AbstractString} = :center,
-	fontsize::Real = 0,
-	bold::Bool = false,
-	offset::Union{Tuple, AbstractVector} = (0, 0),
+	text;
+	row = nothing,
+	col = nothing,
+	align = :center,
+	fontsize = 0,
+	bold = false,
+	offset = (0, 0),
 	show = nothing,
+	kwargs...,
 )
+	_reject_keywords("title!", kwargs; accepted = (:row, :col, :align, :fontsize, :bold, :offset))
 	_text_reject_show(show, "title!")
-	a, fs, off = _text_title_args(align, fontsize, offset)
+	_text_string(text, "title!")
+	a, fs, off, b = _text_title_args(align, fontsize, offset, bold)
 	(row === nothing && col === nothing) || _cell_target(fig; row = row, col = col, who = "title!")
 	_text_check_figure_offset(text, a, off)
-	_text_figure_title!(fig, text, a, fs, bold, off)
+	_text_figure_title!(fig, text, a, fs, b, off)
 	_refresh!(fig)
 	return nothing
 end
@@ -3520,16 +3568,16 @@ function _text_title_sf_impl!(
 	offset,
 )
 	if row === nothing && col === nothing
-		a, fs, off = _text_title_args(align, fontsize, offset)
+		a, fs, off, b = _text_title_args(align, fontsize, offset, bold)
 		_text_check_figure_offset(text, a, off)
-		_text_figure_title!(_cmn_relayout_target(sf), text, a, fs, bold, off)
+		_text_figure_title!(_cmn_relayout_target(sf), text, a, fs, b, off)
 	else
 		(row === nothing) == (col === nothing) || throw(ArgumentError(
 			"title!: `row` and `col` must be given together.",
 		))
-		a, fs, off = _text_title_args(align, fontsize, offset)
+		a, fs, off, b = _text_title_args(align, fontsize, offset, bold)
 		target = _cell_target(sf; row = row, col = col, who = "title!")
-		_text_panel_title!(sf, target, text, a, fs, bold, off)
+		_text_panel_title!(sf, target, text, a, fs, b, off)
 	end
 	_refresh!(getfield(sf, :fig))
 	return sf
@@ -3537,20 +3585,22 @@ end
 
 function title!(
 	sf::SubplotFigure,
-	text::AbstractString;
-	row::Union{Nothing, Integer} = nothing,
-	col::Union{Nothing, Integer} = nothing,
-	align::Union{Symbol, AbstractString} = :center,
-	fontsize::Real = 0,
-	bold::Bool = false,
-	offset::Union{Tuple, AbstractVector} = (0, 0),
+	text;
+	row = nothing,
+	col = nothing,
+	align = :center,
+	fontsize = 0,
+	bold = false,
+	offset = (0, 0),
 	show = nothing,
 	kwargs...,
 )
-	_reject_keywords("title!", kwargs; accepted = (:row, :col, :align, :fontsize, :bold, :offset, :show))
+	_reject_keywords("title!", kwargs; accepted = (:row, :col, :align, :fontsize, :bold, :offset))
 	_text_reject_show(show, "title!")
 	# Validate before the transaction so a bad keyword never stages anything.
-	_text_title_args(align, fontsize, offset)
+	_text_string(text, "title!")
+	_text_title_args(align, fontsize, offset, bold)
+	_cmn_check_row_col_types(row, col, "title!")
 	return _transactional_subplot_mutation!(
 		_text_title_sf_impl!,
 		sf,
@@ -3682,7 +3732,12 @@ function _text_panel_label_annotation(target, text, position::Symbol, outside::B
 	return attr(annotation)
 end
 
-function _text_panel_label_args(labels, format, position, fontsize, who)
+function _text_panel_label_args(labels, format, position, fontsize, who, outside, bold)
+	format isa AbstractString || throw(ArgumentError(
+		"$(who): `format` must be a string containing \"{}\"; got $(repr(format)).",
+	))
+	_text_bool(outside, who, "outside")
+	_text_bool(bold, who, "bold")
 	occursin("{}", format) || throw(ArgumentError(
 		"$(who): `format` must contain \"{}\" where the label goes; got $(repr(format)).",
 	))
@@ -3785,12 +3840,12 @@ panel_labels!(sf; labels = :roman, outside = false)     # replaces them
 """
 function panel_labels!(
 	fig;
-	labels::Union{Symbol, AbstractVector} = :abc,
-	format::AbstractString = "({})",
-	position::Symbol = :topleft,
-	outside::Bool = true,
-	bold::Bool = false,
-	fontsize::Real = 0,
+	labels = :abc,
+	format = "({})",
+	position = :topleft,
+	outside = true,
+	bold = false,
+	fontsize = 0,
 	cells = :all,
 	row = nothing,
 	col = nothing,
@@ -3801,7 +3856,7 @@ function panel_labels!(
 	who = "panel_labels!"
 	_text_reject_show(show, who)
 	_text_reject_panel_cell(row, col)
-	fs = _text_panel_label_args(labels, format, position, fontsize, who)
+	fs = _text_panel_label_args(labels, format, position, fontsize, who, outside, bold)
 	cells === :all || throw(ArgumentError(
 		"$(who): `cells` selects SubplotFigure cells; a single figure has one panel, so omit it.",
 	))
@@ -3823,7 +3878,7 @@ end
 
 function _text_panel_labels_sf_impl!(sf::SubplotFigure; labels, format, position, outside, bold, fontsize, cells)
 	who = "panel_labels!"
-	fs = _text_panel_label_args(labels, format, position, fontsize, who)
+	fs = _text_panel_label_args(labels, format, position, fontsize, who, outside, bold)
 	chosen = _text_panel_cells(sf, cells, who)
 	isempty(chosen) && throw(ArgumentError("$(who): the figure has no occupied cells."))
 	texts = _text_panel_label_texts(labels, length(chosen), who)
@@ -3835,12 +3890,12 @@ end
 
 function panel_labels!(
 	sf::SubplotFigure;
-	labels::Union{Symbol, AbstractVector} = :abc,
-	format::AbstractString = "({})",
-	position::Symbol = :topleft,
-	outside::Bool = true,
-	bold::Bool = false,
-	fontsize::Real = 0,
+	labels = :abc,
+	format = "({})",
+	position = :topleft,
+	outside = true,
+	bold = false,
+	fontsize = 0,
 	cells = :all,
 	row = nothing,
 	col = nothing,
@@ -3850,7 +3905,7 @@ function panel_labels!(
 	_reject_keywords("panel_labels!", kwargs; accepted = nothing)
 	_text_reject_show(show, "panel_labels!")
 	_text_reject_panel_cell(row, col)
-	_text_panel_label_args(labels, format, position, fontsize, "panel_labels!")
+	_text_panel_label_args(labels, format, position, fontsize, "panel_labels!", outside, bold)
 	return _transactional_subplot_mutation!(
 		_text_panel_labels_sf_impl!,
 		sf,

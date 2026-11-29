@@ -242,14 +242,25 @@ end
 
 # The `:inside_legend` decoration (no room) of grid cell legend `id`, which
 # lists no entry, when its box is visible and sits at an inside position of
-# its cell (`_lt_legend_role`); else nothing (a box the user put outside
-# stays where it is and takes no room while it is empty).
+# its cell (`_lt_legend_role`); an `:empty_outside_legend` one (no room
+# either) when it sits where `_legend_placement` puts an `:outside_*` legend
+# of the cell (`subplot_legends!(sf; position = :outside_bottom)` writes one
+# for every cell): it follows the cell's final box as an inside one does, so
+# the call repeated on the finalized figure writes the same place (sm2-03:
+# left where the call put it, the next call moved it to the cell's domain
+# after the room the other legends took). Else nothing (a box the user put
+# elsewhere stays where it is and takes no room while it is empty).
 function _lt_empty_cell_legend!(out, plan, id::String, area::Symbol, boxes)
 	d = _symbol_dict(get(plan.layout.fields, Symbol(id), nothing))
 	(isempty(d) || get(d, :visible, true) === false) && return out
 	role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), false)
-	(role === nothing || role.side !== :none) && return out
-	push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
+	role === nothing && return out
+	if role.side === :none
+		push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
+	elseif !role.legacy && role.canonical
+		push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :empty_outside_legend, id,
+			Symbol(:outside_, role.side)))
+	end
 	return out
 end
 
@@ -478,11 +489,73 @@ function _lt_decorations(plan)
 			:line, String(key), entries))
 	end
 
+	# Row titles (`subplots(...; row_titles)`) beside their rows, outermost.
+	_lt_row_title_decorations!(out, plan, cells, items)
 	# The captions at the bottom of the figure, under everything else.
 	_lt_caption_decorations!(out, plan)
 	# The figure title above everything placed at the top of the figure.
 	_lt_title_decoration!(out, plan)
 	return out
+end
+
+# ── Row titles (layout-fuzz-r2-03) ──────────────────────────────────────────
+#
+# `subplots(...; row_titles)` writes each row title as an annotation named
+# "plotlysupply:title!:<row>:<col>:row" (":row:<k>" for row k of a cell
+# spanning rows) at the right edge of the right-most cell of the row, rotated
+# 90 degrees, `xshift` = `_TEXT_PANEL_GAP` px. Placed there it was drawn over
+# whatever the engine puts right of that cell (its colorbar, the colorbar's
+# tick labels and title, an outside legend, a right y axis). It takes the
+# outermost room on the right of its cell (`_LT_ORDER_TITLE`; at the figure
+# edge the right margin grows) and is placed at its slot; a title of a whole
+# cell stays centred on the cell's final height.
+const _LT_ROW_TITLE_NAME = r"^plotlysupply:title!:(\d+):(\d+):row(:\d+)?$"
+const _LT_ORDER_ROW_TITLE = _LT_ORDER_TITLE
+
+function _lt_row_title_decorations!(out, plan, cells, items)
+	items isa AbstractVector || return out
+	found = Dict{Symbol, Vector{String}}()
+	widest = Dict{Symbol, Float64}()
+	for item in items
+		name = _cmn_item_name(item)
+		name isa AbstractString || continue
+		m = match(_LT_ROW_TITLE_NAME, name)
+		m === nothing && continue
+		_cmn_mapping_get(item, :visible) === false && continue
+		text = _cmn_mapping_get(item, :text)
+		(text isa AbstractString && !isempty(strip(text))) || continue
+		# Placed by us: paper x, anchored on its left, rotated a quarter turn.
+		_fin_string(_cmn_mapping_get(item, :xref, "paper")) == "paper" || continue
+		_fin_string(_cmn_mapping_get(item, :xanchor, "auto")) == "left" || continue
+		angle = _lt_real(_cmn_mapping_get(item, :textangle, 0))
+		(angle !== nothing && abs(abs(angle) - 90) <= 1e-9) || continue
+		key = get(cells, (parse(Int, m.captures[1]), parse(Int, m.captures[2])), nothing)
+		key === nothing && continue
+		# Rotated: its width on the page is the height of its lines, plus
+		# plotly's frame, plus an `xshift` beyond the gap.
+		shift = something(_lt_real(_cmn_mapping_get(item, :xshift, 0)), 0.0)
+		px = _text_extent(text, _lt_font(plan, item))[2] + _TEXT_ANNOTATION_FRAME + max(shift - _TEXT_PANEL_GAP, 0.0)
+		push!(get!(Vector{String}, found, key), String(name))
+		widest[key] = max(get(widest, key, 0.0), px)
+	end
+	for (key, names) in found
+		push!(out, _LtDecor("row_title:" * String(key), key, :right, widest[key], _LT_ORDER_ROW_TITLE, false, false,
+			:row_title, String(key), sort!(names)))
+	end
+	return out
+end
+
+# Places the row titles of decoration `d` at its slot: `x` past what is
+# nearer the axes (their own `xshift` keeps the gap). `y` stays where
+# `subplots` put it (the middle of the row's grid band, or of the cell).
+function _lt_place_row_titles!(plan, d::_LtDecor)
+	slot = _room_slot(plan, _LT_OWNER, d.key)
+	slot === nothing && return nothing
+	x = _lt_outside(plan, slot.edge, slot.offset - _ROOM_GAP, :right)
+	for name in d.data
+		_lt_update_annotation!(plan, name, Dict{Symbol, Any}(:x => x))
+	end
+	return nothing
 end
 
 # (bottom, top) px from the bottom of the figure of an annotation placed in
@@ -622,7 +695,12 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 			continue
 		end
 		role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), single)
-		role === nothing && continue
+		if role === nothing
+			# At none of the positions the package gives a cell legend: the
+			# user's (`_lt_release_user_placed!`).
+			single || push!(get!(Set{String}, _lt_plan_memo(plan), :user_placed), id)
+			continue
+		end
 		if role.side === :none
 			push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
 			continue
@@ -703,7 +781,7 @@ end
 # of the figure, and for a pinned title of several lines or with math.
 function _lt_title_decoration!(out, plan)
 	p = plan.p
-	d = _text_title_dict(p)
+	d = _lt_title_dict(plan)
 	d === nothing && return out
 	get(d, :yref, "container") == "container" || return out
 	tops = [a.current[2][2] for a in values(plan.areas)]
@@ -1167,10 +1245,106 @@ function _lt_title_wrap_band(plan, key::Symbol, cells, boxes, labels)
 	return (left, right)
 end
 
+# ── The figure title wider than the page (layout-fuzz-r2-15) ─────────────────
+#
+# A figure title (`title!(fig, text)`, a constructor `title`) at our place
+# (plotly's automatic height, or pinned to the top, `_lt_title_pin`) wider
+# than the page around its anchor was cut at both page edges. It is broken
+# between words like a panel title (`_lt_wrap_title_text`, measured in the
+# family it is drawn in) to the room the page leaves around its anchor, less
+# `_TEXT_PANEL_GAP` at each page edge, and the break is recorded under
+# `_LT_FIGURE_TITLE_WRAP_NAME` in the wrap record (`_LT_WRAP_RECORD_KEY`), so
+# a title that fits again (a wider export) is joined again and a title the
+# user changed is theirs. Math titles and titles with markup other than
+# `<b>`, `<i>` and line breaks are left as written.
+const _LT_FIGURE_TITLE_WRAP_NAME = "plotlysupply:figure_title"
+
+# The figure title of the plan (`_text_title_dict`) with its text as the
+# figure draws it: broken to the page when it is wider; `nothing` without a
+# title. Memoized per plan; records `(as written, as wrapped)` in the memo.
+function _lt_title_dict(plan)
+	memo = _lt_plan_memo(plan)
+	haskey(memo, :figure_title) && return memo[:figure_title]
+	d = _text_title_dict(plan.p)
+	memo[:figure_title] = d
+	d === nothing && return d
+	text = String(d[:text])
+	rec = get(_lt_wrap_record(plan.layout), _LT_FIGURE_TITLE_WRAP_NAME, nothing)
+	plain = rec !== nothing && text == rec[2] ? rec[1] : text
+	wrapped = plain
+	room = _lt_figure_title_room(plan, d)
+	if room !== nothing && !occursin('$', plain) && !occursin(_LT_WRAP_MARKUP, plain)
+		font = _legend_title_font_size(plan.p, d)
+		family = _lt_item_family(plan, d)
+		bold = occursin(r"<b>"i, plain)
+		_text_drawn_extent(plain, font; family = family, bold = bold)[1] > room + 1e-9 &&
+			(wrapped = _lt_wrap_title_text(plain, font, room, bold; family = family))
+	end
+	memo[:figure_title_wrap] = (plain, wrapped)
+	wrapped == text && return d
+	out = copy(d)
+	out[:text] = wrapped
+	memo[:figure_title] = out
+	return out
+end
+
+# Px of page width figure title `d` may take around its anchor; `nothing`
+# for a title the user placed (`_lt_title_pin`: another height, anchor or
+# reference) or at an anchor this does not read.
+function _lt_figure_title_room(plan, d)
+	y = get(d, :y, "auto")
+	if !(y === nothing || y == "auto")
+		(_legend_real(y) == 1 && get(d, :yanchor, nothing) == "top" &&
+			get(d, :yref, "container") == "container") || return nothing
+	end
+	x = _lt_real(get(d, :x, 0.5))
+	x === nothing && return nothing
+	xref = something(_fin_string(get(d, :xref, nothing)), "container")
+	xref in ("paper", "container") || return nothing
+	W = plan.W
+	ml = _fin_isfinite_real(plan.margins.l) ? Float64(plan.margins.l) : 0.0
+	anchor = xref == "paper" ? ml + x * plan.Wp : x * W
+	xanchor = something(_fin_string(get(d, :xanchor, nothing)), "auto")
+	xanchor == "auto" && (xanchor = x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : "center")
+	pad = _symbol_dict(get(d, :pad, nothing))
+	gap = Float64(_TEXT_PANEL_GAP)
+	room = if xanchor == "left"
+		W - (anchor + something(_legend_real(get(pad, :l, nothing)), 0.0)) - gap
+	elseif xanchor == "right"
+		anchor - something(_legend_real(get(pad, :r, nothing)), 0.0) - gap
+	elseif xanchor == "center"
+		2 * (min(anchor, W - anchor) - gap)
+	else
+		return nothing
+	end
+	return room > 0 ? room : nothing
+end
+
+# Writes the figure title's text as `_lt_title_dict` breaks (or joins) it.
+function _lt_place_figure_title_text!(plan)
+	d = _lt_title_dict(plan)
+	d === nothing && return nothing
+	title = get(plan.layout.fields, :title, nothing)
+	current = title isa AbstractString ? String(title) : _cmn_mapping_get(title, :text)
+	current == d[:text] && return nothing
+	if title isa AbstractString
+		_room_relayout!(plan, :title, d[:text])
+	else
+		_room_relayout!(plan, :title_text, d[:text])
+	end
+	return nothing
+end
+
 # Writes the wrap record of `_lt_wrap_panel_titles!` to `layout.meta` when it
 # changed (place phase). Returns whether it wrote.
 function _lt_write_wrap_record!(plan)
-	record, now = _lt_wrap_panel_titles!(plan)
+	record, panels = _lt_wrap_panel_titles!(plan)
+	now = panels
+	figure = get(_lt_plan_memo(plan), :figure_title_wrap, nothing)
+	if figure !== nothing && figure[1] != figure[2]
+		now = copy(panels)
+		now[_LT_FIGURE_TITLE_WRAP_NAME] = figure
+	end
 	now == record && return false
 	value = isempty(now) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v[1], v[2]] for (k, v) in now)
 	return _fin_meta_set!(plan.layout, _LT_WRAP_RECORD_KEY, value)
@@ -1257,7 +1431,13 @@ function _room_place!(plan, ::Val{:legend_titles})
 	single = plan.layout.subplots.rows * plan.layout.subplots.cols == 1
 	decorations = _lt_decorations(plan)
 	items = _lt_items(plan)
+	_lt_place_figure_title_text!(plan)
 	_lt_write_wrap_record!(plan) && (plan.wrote = true)
+	_lt_release_user_placed!(plan) && (plan.wrote = true)
+	# A title the user removed (`""`, also with `relayout!`) leaves no pin
+	# record behind; the top margin raised for its band is given back by
+	# `_room_settle_margins!` (sm2-05).
+	_text_title_dict(plan.p) === nothing && _text_drop_title_shift!(plan.p) && (plan.wrote = true)
 	cells = _lt_cell_areas(plan)
 	# A grid holds them always: its cells' legends come and go with their
 	# entries, and a hold that followed them gave a grid of fields without
@@ -1314,8 +1494,17 @@ function _room_place!(plan, ::Val{:legend_titles})
 			want = _legend_placement(d.data, box[1], box[2], _lt_legend_inset(plan); figure = false)
 			_room_relayout!(plan, Symbol(d.id, :_x), round(want[:x]; digits = 6))
 			_room_relayout!(plan, Symbol(d.id, :_y), round(want[:y]; digits = 6))
+		elseif d.role === :empty_outside_legend
+			box = _lt_final_box(plan.areas[d.area])
+			# Unrounded: the value `subplot_legends!` computes for the
+			# finalized domain, so repeating the call writes the same.
+			want = _legend_placement(d.data, box[1], box[2], _lt_legend_inset(plan); figure = false)
+			_room_relayout!(plan, Symbol(d.id, :_x), Float64(want[:x]))
+			_room_relayout!(plan, Symbol(d.id, :_y), Float64(want[:y]))
+		elseif d.role === :row_title
+			_lt_place_row_titles!(plan, d)
 		elseif d.role === :figure_title
-			_lt_pin_title!(plan)
+			_lt_pin_title!(plan) && (plan.wrote = true)
 		elseif d.role === :bottom_figure_legend
 			# Container-referenced: its bottom on the caption band, whatever
 			# the margins (plotly.js 2.35.2 reserves the legend's height plus
@@ -1337,6 +1526,31 @@ function _room_place!(plan, ::Val{:legend_titles})
 	end
 	_lt_place_figure_annotations!(plan)
 	return nothing
+end
+
+# dependents-r2-01: a cell legend of a grid that the best-position rule
+# placed (`_legend_cell_auto_ids`) and that the user has moved since with
+# `relayout!` (its box is at none of the positions the package gives a cell
+# legend, `_lt_legend_role`; noted by `_lt_legend_decorations!`) is the
+# user's from then on, as `_apply_subplot_legends!` finds on the next append:
+# the rule's record of it goes, and so does the `orientation = "h"` the rule
+# writes for its row below the cell (the record says the rule wrote it; the
+# user's box is drawn as plotly's default column, as in 1.x). Returns
+# whether it changed the figure; a later pass finds nothing to release.
+function _lt_release_user_placed!(plan)
+	moved = get(_lt_plan_memo(plan), :user_placed, nothing)
+	moved === nothing && return false
+	auto = _legend_cell_auto_ids(plan.p)
+	auto === nothing && return false
+	released = false
+	for id in sort!(collect(moved))
+		id in auto || continue
+		_legend_cell_auto!(plan.p, id, false)
+		released = true
+		_room_current(plan.layout, Symbol(id, :_orientation)) == "h" &&
+			_room_relayout!(plan, Symbol(id, :_orientation), nothing)
+	end
+	return released
 end
 
 # Every annotation placed in figure fractions (`coords = :figure`, named
@@ -1413,19 +1627,27 @@ end
 # (`y = 1`, `yanchor = "top"`, `pad.t = _TEXT_TITLE_TOP_PAD` unless it has a
 # `pad.t`), so the band `_lt_title_decoration!` requests is where it is drawn.
 # The `pad.t` of a pinned title includes `_lt_title_shift`.
+#
+# The `[pad.t, shift]` record goes into `layout.meta` in place (a new
+# mapping), like the room engine's own records: queued as a `meta` update it
+# replaced the whole mapping after `_room_settle_margins!` had recorded the
+# top margin raised for the title band, so the margin was never given back
+# when the title went (sm2-05). Returns whether it wrote the record.
 function _lt_pin_title!(plan)
-	d = _text_title_dict(plan.p)
-	d === nothing && return nothing
+	d = _lt_title_dict(plan)
+	d === nothing && return false
 	pin = _lt_title_pin(plan, d)
-	pin === nothing && return nothing
+	pin === nothing && return false
 	_room_relayout!(plan, :title_y, 1)
 	_room_relayout!(plan, :title_yanchor, "top")
 	_room_relayout!(plan, :title_pad_t, pin.pad)
-	if pin.shift > 0 || pin.recorded
-		meta = _lt_meta_with_title_shift(plan.layout, [pin.pad, pin.shift])
-		meta === nothing || _room_relayout!(plan, :meta, meta)
-	end
-	return nothing
+	(pin.shift > 0 || pin.recorded) || return false
+	own = _style_meta_get(get(plan.layout.fields, :meta, nothing), _STYLE_META_KEY)
+	isequal(_style_meta_get(own, _LT_TITLE_SHIFT_META_KEY), [pin.pad, pin.shift]) && return false
+	meta = _lt_meta_with_title_shift(plan.layout, [pin.pad, pin.shift])
+	meta === nothing && return false
+	plan.layout.fields[:meta] = meta
+	return true
 end
 
 # A copy of `layout.meta` with `plotlysupply.titleshift = value`; `nothing`
