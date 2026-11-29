@@ -2428,8 +2428,8 @@ What each file contains:
   the figure carries (journal styles set one), else 700 x 500 px. A figure that
   carries no style (built under `:default` and never changed inside
   `with_style`) is exported at 700 x 500 px, also inside `with_style(:ieee)`:
-  the export follows the figure, not the active style. The size must be at
-  least 10 px (plotly.js's layout minimum).
+  the export follows the figure, not the active style's default size. The
+  size must be at least 10 px (plotly.js's layout minimum).
 - `units::Symbol = :px`: unit of `width`/`height`: `:px` (CSS pixel, 1/96 in),
   `:in`, `:cm`, `:mm` or `:pt` (1/72 in). The pdf/eps page is exact in points
   for any size; a raster gets the nearest whole number of pixels.

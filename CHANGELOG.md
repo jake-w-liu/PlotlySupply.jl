@@ -396,7 +396,7 @@ Styles and export
 - `figsize!`, `tight_layout!`.
 - `savefig` options:
   - EPS output (through Ghostscript; text outlined unless `fonts = :embed`,
-    the bounding box is the page, translucent colours are blended);
+    translucent colours blended over their background);
   - TIFF output (`.tif`/`.tiff`, LZW, resolution tags);
   - the `fonts` keyword (`:auto`, `:embed`, `:outline`) for PDF and EPS;
   - exact PDF/EPS page sizes in points;
