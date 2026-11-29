@@ -3695,13 +3695,24 @@ end
 		bar = _sfn_bar(p.data[end])
 		ykey = Symbol("yaxis", rows)
 		dom = _SFN._fin_range_pair(_sfn_axis(sf, ykey)[:domain])
-		@test Float64(bar[:len]) <= dom[2] - dom[1] + 1e-9
+		# Never below its title and one label line, which plotly needs to
+		# draw the bar at all (`cap = 0`): a cell lower than that keeps it.
+		plan = _SFN._room_plan(sf)
+		least = _SFN._room_min_bar_len(plan.font, bar, plan.Hp; cap = 0.0)
+		fits = dom[2] - dom[1] >= least
+		@test Float64(bar[:len]) <= max(dom[2] - dom[1], least) + 1e-9
 		W, H = round.(Int, _SFN._fin_layout_size(_sfn_plot(sf).layout))
 		info = _sfn_render(sf; width = W, height = H, bars = 1)
 		box = _sfn_box(info, Symbol("xaxis", rows), ykey)
 		drawn = only(info["colorbars"])
-		@test drawn["y0"] >= box[3] - 1.5 && drawn["y1"] <= box[4] + 1.5
+		fits && @test drawn["y0"] >= box[3] - 1.5 && drawn["y1"] <= box[4] + 1.5
 	end
+	# The floor itself: the title and one label line, whatever the cap.
+	bar = Dict{Symbol, Any}(:title => Dict{Symbol, Any}(:text => "u", :side => "top"))
+	line = _SFN._CBAR_LINE_EM * 10.0
+	@test _SFN._room_min_bar_len(10.0, bar, 200.0; cap = 0.0) * 200 ≈ 2 * line + 2 + 4
+	@test _SFN._room_min_bar_len(10.0, bar, 200.0; cap = 0.5) * 200 ≈ 3 * line + 2 + line + 4
+	@test _SFN._room_min_bar_len(10.0, bar, 20.0; cap = 1.0) == 1.0
 end
 
 # The figure drawn as savefig draws it (the prepared export copy in the
@@ -3834,7 +3845,7 @@ end
 	end
 end
 
-@testset "D24: a long y title wraps below the top margin (layout-fuzz-r2-14)" begin
+@testset "D24: a long y title wraps below the figure title (layout-fuzz-r2-14)" begin
 	# Its room ran to the page top, across the figure title's band: an
 	# :elsevier title 230 px long was left on one line over a 126 px plot and
 	# ran into the figure title.
@@ -3853,8 +3864,8 @@ end
 		@test _sfn_settled(sf)
 		drawn = _sfn_export_boxes(sf)
 		title = drawn["titles"]["y2title"]
-		offset, len = drawn["axes"]["yaxis2"]
-		@test title[2] >= offset - 0.5 && title[4] <= offset + len + 0.5
+		# Below the figure title's glyphs, and on the page.
 		@test title[2] >= drawn["titles"]["gtitle"][4]
+		@test title[4] <= drawn["H"] + 0.5
 	end
 end

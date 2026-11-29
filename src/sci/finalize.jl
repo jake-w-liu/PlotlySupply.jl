@@ -2786,6 +2786,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	new_record = Dict{String, Tuple{String, String}}()
 	holds = _fin_wrap_holds(layout)
 	new_holds = Dict{String, Tuple{String, Float64}}()
+	title_band = _text_title_band(ctx.p)
 	for (key, axis) in layout.fields
 		(key isa Symbol && _fin_is_axis_key(key)) || continue
 		rec = get(record, String(key), nothing)
@@ -2813,11 +2814,11 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			_fin_wrap_cell_bounds(layout, key, vertical)
 		lo_px = lo === nothing ? 0.0 : offset + lo * span
 		hi_px = hi === nothing ? extent : offset + hi * span
-		# A y title stays below the top margin: what sits there (the figure
-		# title, a legend or panel labels above the plots) is drawn across
-		# it (layout-fuzz-r2-14: an :elsevier y title 230 px long ran into
-		# the figure title, its page-edge room counting the title's band).
-		vertical && (hi_px = min(hi_px, extent - m.t))
+		# A y title stays below the figure title's band (layout-fuzz-r2-14:
+		# an :elsevier y title 230 px long ran into the figure title, its
+		# page-edge room counting that band). Without a figure title it may
+		# reach into the top margin (W5: wrapped only off the figure).
+		vertical && (hi_px = min(hi_px, extent - title_band))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
 		max_chars = max(1, floor(Int, room / (_FIN_WRAP_CHAR_EM * size)))
 		# A title that fits is left on one line: the char count above errs on
@@ -5123,14 +5124,21 @@ const _ROOM_MIN_BAR_LINES = 3
 # a 25 px tall bottom-row cell was 49 px, and the bar ran 21 px below the
 # plot and into the tick labels of the bar above it (layout-fuzz-r2-05).
 function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64; cap::Float64 = 1.0)
-	need = _ROOM_MIN_BAR_LINES * _CBAR_LINE_EM * _fin_mapping_font_size(bar, :tickfont, font) + 2
+	line = _CBAR_LINE_EM * _fin_mapping_font_size(bar, :tickfont, font)
+	title_px = 0.0
 	text = _cbar_title_text(bar)
 	if text !== nothing && !isempty(text)
 		title = get(bar, :title, nothing)
 		side = something(_fin_string(_cmn_mapping_get(title, :side)), "top")
-		side in ("top", "bottom") && (need += _CBAR_LINE_EM * _fin_mapping_font_size(title, :font, font) + 4)
+		side in ("top", "bottom") && (title_px = _CBAR_LINE_EM * _fin_mapping_font_size(title, :font, font) + 4)
 	end
-	return min(need / max(extent_px, 1.0), cap, 1.0)
+	extent = max(extent_px, 1.0)
+	need = _ROOM_MIN_BAR_LINES * line + 2 + title_px
+	# The cap never takes the bar below its title and one label line: plotly
+	# draws nothing shorter (D12 acceptance grid under :ieee, a 20 px cell
+	# with a titled bar: "Something went wrong with axis scaling").
+	least = line + 2 + title_px
+	return min(max(min(need, cap * extent), least) / extent, 1.0)
 end
 
 # Shortest length (paper, of `extent_px` px) a horizontal bar is drawn with:

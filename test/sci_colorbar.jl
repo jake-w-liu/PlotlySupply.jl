@@ -870,9 +870,12 @@ end
 		plan = _SCB._room_plan(copy; size=size)
 		font = plan.font
 		need = _SCB._ROOM_MIN_BAR_LINES * _SCB._CBAR_LINE_EM * font + 2 + _SCB._CBAR_LINE_EM * font + 4
-		@test bar[:len] * plan.Hp >= min(need, plan.Hp) - 1e-6
-		@test bar[:len] <= 1
+		# The plot height here is the fitted field's, not the plot area's
+		# (layout-fuzz-r2-05: a least length past the field overhung it).
 		yd = _scb_fields(copy.layout.fields[:yaxis])[:domain]
+		@test bar[:len] * plan.Hp >= min(need, (yd[2] - yd[1]) * plan.Hp) - 1e-6
+		@test bar[:len] <= yd[2] - yd[1] + 1e-9
+		@test bar[:len] <= 1
 		@test bar[:len] > 0.4 * (yd[2] - yd[1])           # the 0.4 ratio was too short here
 		path = tempname() * ".png"
 		try
