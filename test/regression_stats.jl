@@ -1528,8 +1528,9 @@ end
 		@test explicit / length(v) < 24
 		@test logaxis / length(vp) < 80
 		counts = zeros(10); positions = collect(range(0.05, 0.95; length = 1000))
-		PST._stats_count_bins!(counts, positions, 0.0, 0.1, 10, true)
-		@test @allocated(PST._stats_count_bins!(counts, positions, 0.0, 0.1, 10, true)) == 0
+		kernel(c, p) = @allocated PST._stats_count_bins!(c, p, 0.0, 0.1, 10, true)
+		kernel(counts, positions)
+		@test kernel(counts, positions) == 0
 	end
 
 	@testset "Time and Period coordinates are refused (errors-inputs-r2-02)" begin
