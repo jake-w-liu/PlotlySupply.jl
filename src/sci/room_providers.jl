@@ -551,7 +551,9 @@ end
 function _lt_place_row_titles!(plan, d::_LtDecor)
 	slot = _room_slot(plan, _LT_OWNER, d.key)
 	slot === nothing && return nothing
-	x = _lt_outside(plan, slot.edge, slot.offset - _ROOM_GAP, :right)
+	# Unrounded (`_lt_outside` rounds to 6 decimals): with nothing nearer the
+	# axes the title stays exactly at the cell's edge where `subplots` put it.
+	x = slot.edge + (slot.offset - _ROOM_GAP) / plan.Wp
 	for name in d.data
 		_lt_update_annotation!(plan, name, Dict{Symbol, Any}(:x => x))
 	end
