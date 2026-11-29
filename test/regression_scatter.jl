@@ -1165,9 +1165,11 @@ end
 			err = _rsc_error(() -> mut(fig, args...; extra..., bogus_kw = 1))
 			@test err isa ArgumentError && occursin("unsupported keyword argument(s) `bogus_kw`", err.msg)
 			@test _rsc_unchanged(fig, snapshot)
-			# plot_scatter rejects an unknown keyword itself (invariant 4); the other
-			# constructors still leave it to Julia (cross-requested, errors-inputs-05).
-			@test_throws (ctor === plot_scatter ? ArgumentError : MethodError) ctor(args...; extra..., bogus_kw = 1)
+			# Every constructor rejects an unknown keyword itself (invariant 4,
+			# errors-inputs-05): an ArgumentError naming it and the keyword.
+			err = _rsc_error(() -> ctor(args...; extra..., bogus_kw = 1))
+			@test err isa ArgumentError &&
+				startswith(err.msg, "$(nameof(ctor)): unsupported keyword argument(s) `bogus_kw`")
 			@test mut(fig, args...; extra..., row = nothing, col = nothing) === nothing
 			# (g) a log x axis with a data-unit range: on a Plot, on cell (2, 2)
 			# of a SubplotFigure and on an inset.
@@ -1991,4 +1993,58 @@ end
 		@test err isa ArgumentError && startswith(err.msg, "plot_scatter: `error_y` entries must be non-negative numbers")
 	end
 	@test plot_scatter(1:3, [1.0, 2, 3]; error_y = [0.1, missing, 0.2]) isa PlotlySupply.Plot
+end
+
+@testset "v8 r2 axes-style: every constructor rejects an unknown keyword itself (errors-inputs-05)" begin
+	x = [1.0, 2.0, 3.0]; y = [1.0, 3.0, 2.0]
+	Z = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+	o = [1.0, 2.0, 3.0]; h = o .+ 1; l = o .- 0.5; c = o .+ 0.5
+	calls = (
+		(plot_stem, (x, y)), (plot_stem, (y,)), (plot_area, (x, y)), (plot_bar, (x, y)), (plot_bar, (y,)),
+		(plot_histogram, (y,)), (plot_box, (x, y)), (plot_box, (y,)), (plot_violin, (x, y)), (plot_violin, (y,)),
+		(plot_histogram2d, (x, y)), (plot_scatterpolar, (x, y)), (plot_heatmap, (x, x, Z)), (plot_heatmap, (Z,)),
+		(plot_contour, (x, x, Z)), (plot_contour, (Z,)), (plot_quiver, (x, y, y, x)), (plot_image, (Z,)),
+		(plot_candlestick, (x, o, h, l, c)), (plot_ohlc, (x, o, h, l, c)), (plot_waterfall, (["a", "b"], [1.0, 2.0])),
+		(plot_funnel, ([3.0, 2.0], ["a", "b"])), (plot_funnelarea, ([3.0, 2.0],)), (plot_pie, ([1.0, 2.0],)),
+		(plot_sunburst, (["a", "b"], ["", "a"])), (plot_treemap, (["a", "b"], ["", "a"])), (plot_indicator, (3.0,)),
+		(plot_sankey, ([0], [1], [1.0])), (plot_parcoords, ([x, y],)), (plot_ternary, (x, y, x)),
+		(plot_band, (x, y .- 0.5, y .+ 0.5)), (plot_segments, (x, y, x .+ 0.5, y .+ 0.5)), (plot_vlines, (x, 1.0, 2.0)),
+		(plot_hlines, (y, 1.0, 2.0)), (plot_ecdf, (y,)), (plot_kde, (y,)), (plot_complex, (cis.(x),)),
+		(plot_matrix, (Z,)), (plot_streamlines, ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], Z, Z')),
+	)
+	for (ctor, args) in calls
+		# The call itself is valid.
+		@test ctor(args...) isa Plot
+		err = try
+			ctor(args...; bogus_kw = 1)
+			nothing
+		catch caught
+			caught
+		end
+		ok = err isa ArgumentError && startswith(err.msg, "$(nameof(ctor)): unsupported keyword argument(s) `bogus_kw`")
+		ok || @info "errors-inputs-05" ctor err
+		@test (nameof(ctor), ok) == (nameof(ctor), true)
+	end
+end
+
+@testset "v8 r2 axes-style: stems are stored typed (mres-01, perf-stem)" begin
+	n = 100_000
+	x = collect(1.0:n); y = sin.(x)
+	f = plot_stem(x, y)
+	stems = only(t for t in f.data if length(get(t.fields, :x, ())) == 3n)
+	# Concrete element types: a NaN-free gap marker and the coordinates.
+	@test eltype(stems.fields[:x]) == Union{Nothing, Float64}
+	@test eltype(stems.fields[:y]) == Union{Nothing, Float64}
+	@test isconcretetype(Base.nonnothingtype(eltype(stems.fields[:x])))
+	@test !PlotlySupply._finalize_figure!(f)
+	PlotlySupply._finalize_figure!(f)
+	# df57553: 14 MB (9 boxed values per stem) for a settled finalize at 1e5.
+	@test @allocated(PlotlySupply._finalize_figure!(f)) < 1_000_000
+	xlabel!(f, "t")
+	@test @allocated(xlabel!(f, "time")) < 2_000_000
+	# Integer data keep an integer coordinate type, a Union-typed baseline too.
+	g = plot_stem(1:3, [1, 2, 3])
+	gs = only(t for t in g.data if length(get(t.fields, :x, ())) == 9)
+	@test isconcretetype(Base.nonnothingtype(eltype(gs.fields[:x])))
+	@test isconcretetype(Base.nonnothingtype(eltype(gs.fields[:y])))
 end

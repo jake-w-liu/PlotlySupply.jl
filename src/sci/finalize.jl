@@ -189,6 +189,12 @@ function _fin_field_kind(trace)
 	if meta isa AbstractString
 		meta == _FIELD_META_LOOSE && return :loose
 		meta == _FIELD_META && return :tight
+	elseif meta isa AbstractDict
+		# numerics-03: a log-labelled contour (`_contour_mark_log_labels!`)
+		# keeps its loose flag in its `meta` Dict (Symbol keys as built,
+		# String keys after a JSON round trip).
+		flag = get(meta, :plotlysupply_field, get(meta, "plotlysupply_field", nothing))
+		flag == "loose" && return :loose
 	end
 	return _fin_trace_type(trace) in _FIN_NATIVE_FIELD_TYPES ? :tight : nothing
 end
@@ -5778,6 +5784,14 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# (W7/Z70/W5, src/sci/axes.jl).
 	_axes_finalize_updates!(updates, p, _fin_figure_size(ctx, p.layout), accs)
 	wrote = _fin_relayout!(ctx, updates)
+	# sm2-07: the axis fits above were planned on the layout before this
+	# pass's writes; the sticky clip of a field axis (M2) changes the range a
+	# log axis spans (a streamline field on 1..4 under scatter data up to
+	# 1e4), so the fits are planned again on the written layout.
+	if wrote
+		again = _axes_finalize_updates!(Dict{Symbol, Any}(), p, _fin_figure_size(ctx, p.layout), accs)
+		_fin_relayout!(ctx, again)
+	end
 	# The fit and the room solve read what they write (a bar's length changes
 	# its tick-label estimate, fitted domains the margins): a pass that wrote
 	# runs again, so that the next `_finalize_figure!` writes nothing.

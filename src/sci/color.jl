@@ -736,8 +736,11 @@ colorscale value accepted by the `colorscale` keywords.
 
 # Keywords
 - `n::Integer = 0`: `0` keeps the map's native stops; `n ≥ 2` resamples `n` evenly
-  spaced stops (`n = 1` or negative throws an `ArgumentError`).
+  spaced stops, at most 2^24 (the distinct 24-bit colours). `n = 1`, a negative
+  `n` or a non-integer throws an `ArgumentError`.
 - `reverse::Bool = false`: reverse the map (`t → 1 - t`).
+
+Any other keyword (a misspelling such as `reversed`) throws an `ArgumentError`.
 
 # Returns
 A `Vector{Tuple{Float64,String}}` whose first position is `0.0` and last `1.0`;
@@ -750,9 +753,21 @@ stops = colormap("RdBu"; n = 5)   # [(0.0, "#67001F"), (0.25, …), …, (1.0, "
 plot_heatmap(rand(10, 10); colorscale = colormap("magma"; reverse = true))
 ```
 """
-function colormap(name_or_scale; n::Integer = 0, reverse::Bool = false)
+function colormap(name_or_scale; n = 0, reverse = false, kwargs...)
+	# api-index-a-03: a misspelt keyword (`reversed = true`) or a value of the
+	# wrong type is an ArgumentError naming the function, as for its siblings.
+	_reject_keywords("colormap", kwargs; accepted = (:n, :reverse))
+	(n isa Integer && !(n isa Bool)) ||
+		throw(ArgumentError("colormap: `n` must be an integer (0 = native stops, or at least 2); got $(repr(n))."))
+	reverse isa Bool ||
+		throw(ArgumentError("colormap: `reverse` must be true or false; got $(repr(reverse))."))
 	(n == 0 || n >= 2) ||
 		throw(ArgumentError("colormap: `n` must be 0 (native stops) or at least 2; got $(n)."))
+	# More stops than 24-bit sRGB has distinct colours cannot be told apart
+	# (and a count beyond Int, typemax(Int128), is not an InexactError).
+	n <= _COLORMAP_MAX_SAMPLES || throw(ArgumentError(
+		"colormap: `n` must be at most $(_COLORMAP_MAX_SAMPLES) (the distinct 24-bit colours); got $(n).",
+	))
 	stops = _colorscale_stops(name_or_scale; who = "colormap")
 	if n >= 2
 		parsed = _parsed_colorscale(stops)
@@ -1076,6 +1091,21 @@ function _colour_log_pairs(values, data)
 	return checked > 0
 end
 
+# o3_log2 (r1 regression of numerics-11): a colorbar carrier of Julia-sampled
+# colours (a mesh, a contour's line colours) holds only its limits, no
+# customdata, so `_colour_log_carrier` cannot see a `colornorm = :log`
+# build; its bar labels of a one-decade range ("1", "10") are plain numbers
+# too, and `shared_colorbar!` took it for a linear scale. The carrier
+# records the norm in its meta (`_colorbar_carrier_trace(; log = true)`).
+const _COLOUR_LOG_META = Symbol("plotlysupply:clog")
+
+# Whether trace `trace` (colour slot `slot`) was drawn with `colornorm =
+# :log`: a carrier marked so, or colour values that are the log10 of its
+# customdata (`_colour_log_carrier`).
+_colour_log_trace(trace::GenericTrace, slot) =
+	_colour_meta_get(trace, _COLOUR_LOG_META) === true ||
+	_colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing))
+
 # The colorbar options of `colorbar!` for a carrier of a logarithmic colour
 # scale (`log`): its `ticks` are data values, as the constructors'
 # `colorbar_ticks`, placed at their log10 and labelled like the constructor's
@@ -1340,8 +1370,10 @@ function _apply_color_norm(
 		k = length(boundaries) - 1
 		parsed = _parsed_colorscale(_concrete_norm_stops(stops, fallback_stops, who))
 		band_colours = [_rgba_string(_sample_parsed(parsed, (i - 0.5) / k)) for i in 1:k]
-		span = positions_in[end] - positions_in[1]
-		steps = [i == 1 ? 0.0 : i == k + 1 ? 1.0 : (positions_in[i] - positions_in[1]) / span for i in 1:(k + 1)]
+		lo = Float64(positions_in[1])
+		span = Float64(positions_in[end]) - lo
+		steps = [i == 1 ? 0.0 : i == k + 1 ? 1.0 : _boundary_stop_position(Float64(positions_in[i]), lo, span)
+			for i in 1:(k + 1)]
 		out_stops = Vector{Vector{Any}}()
 		for i in 1:k
 			push!(out_stops, Any[steps[i], band_colours[i]])
@@ -1371,6 +1403,37 @@ function _apply_color_norm(
 		customdata = customdata,
 		cmid = cmid_out,
 	)
+end
+
+# numerics-01: the colorscale position of an inner level boundary `b` of a
+# stepped (BoundaryNorm) scale over `[lo, lo + span]`. plotly.js rebuilds the
+# data value of every stop as `cmin + s * (cmax - cmin)` (colorscale
+# extractScale) and its clamped d3 scale gives a value exactly on a rebuilt
+# boundary the band above it (bisectRight). The plain `(b - lo) / span`
+# rebuilds to 1 ulp above some boundaries (-0.2 -> -0.19999999999999996 for
+# levels -1:0.2:1), so data equal to such a level took the band below. The
+# position returned is the largest `s` in [0, 1] whose rebuilt value is not
+# above `b`: data on a level get the band above it (b_j <= v < b_{j+1}), as
+# the Julia binning paths (pcolormesh with edges, meshes) colour them. The
+# rebuilt value is monotone in `s`, so the largest such `s` is found by
+# bisection over the bit patterns of [0, 1] (at most 63 steps, whatever the
+# ratio of `lo` to `span`).
+function _boundary_stop_position(b::Float64, lo::Float64, span::Float64)
+	rebuilt(s) = lo + s * span
+	low = reinterpret(UInt64, 0.0)
+	high = reinterpret(UInt64, 1.0)
+	rebuilt(0.0) <= b || return 0.0
+	rebuilt(1.0) <= b && return 1.0
+	# Invariant: rebuilt(low) <= b < rebuilt(high).
+	while high - low > 1
+		mid = low + (high - low) ÷ 2
+		if rebuilt(reinterpret(Float64, mid)) <= b
+			low = mid
+		else
+			high = mid
+		end
+	end
+	return reinterpret(Float64, low)
 end
 
 #endregion
@@ -1479,6 +1542,8 @@ Without `coloraxis` the marker carries `colorscale` (`stops`, required: anything
 optional `colorbar` attribute. With `coloraxis` (`:shared` or "coloraxisN") it
 carries only `marker.coloraxis`; the scale and colorbar then live on
 `layout.<coloraxis>`, so passing `colorbar` throws. `cmin < cmax`, both finite.
+`log = true` marks a carrier of a `colornorm = :log` build (its limits are
+log10 of the data; `_colour_log_trace`).
 """
 function _colorbar_carrier_trace(;
 	stops = nothing,
@@ -1489,6 +1554,7 @@ function _colorbar_carrier_trace(;
 	coloraxis = nothing,
 	xref::AbstractString = "x",
 	yref::AbstractString = "y",
+	log::Bool = false,
 	who::AbstractString = "_colorbar_carrier_trace",
 )
 	(!(cmin isa Bool) && !(cmax isa Bool) && isfinite(cmin) && isfinite(cmax) && cmin < cmax) ||
@@ -1517,7 +1583,7 @@ function _colorbar_carrier_trace(;
 		marker[:showscale] = showscale
 		colorbar === nothing || (marker[:colorbar] = colorbar)
 	end
-	return scatter(;
+	carrier = scatter(;
 		x = Any[_GAP],
 		y = Any[_GAP],
 		mode = "markers",
@@ -1528,6 +1594,8 @@ function _colorbar_carrier_trace(;
 		xaxis = String(xref),
 		yaxis = String(yref),
 	)
+	log && _colour_meta_put!(carrier, _COLOUR_LOG_META, true)
+	return carrier
 end
 
 #endregion
@@ -1656,7 +1724,8 @@ function _colour_recolour_plan(p::Plot, k::Int, limits::NTuple{2, Float64}, stop
 	nbins = length(record) - 1
 	first = k - Int(record[1]) - nbins
 	first >= 1 || return "its colour bin traces are no longer next to it"
-	plan = Tuple{Int, String, String}[]
+	olds = Vector{String}(undef, nbins)
+	ts = Vector{Float64}(undef, nbins)
 	for j in 1:nbins
 		bin = record[j + 1]
 		(bin isa AbstractVector && length(bin) == 5) ||
@@ -1665,10 +1734,14 @@ function _colour_recolour_plan(p::Plot, k::Int, limits::NTuple{2, Float64}, stop
 			return "its colour bin traces are no longer next to it"
 		((bin[4] === true && limits[1] < old[1] - tol) || (bin[5] === true && limits[2] > old[2] + tol)) &&
 			return "it was drawn with a `crange` that clamps some of its values"
-		t = ((Float64(bin[1]) + Float64(bin[2])) / 2 - limits[1]) / span
-		push!(plan, (first + j - 1, String(bin[3]), _sample_colorscale(stops, clamp(t, 0.0, 1.0))))
+		olds[j] = String(bin[3])
+		ts[j] = clamp(((Float64(bin[1]) + Float64(bin[2])) / 2 - limits[1]) / span, 0.0, 1.0)
 	end
-	return plan
+	# perf-recolour: one sampling call parses the colour scale once for all
+	# bins (the scalar `_sample_colorscale` resolves and parses it per call:
+	# 256 parses of a 256-stop scale per build).
+	news = _sample_colorscale(stops, ts)
+	return Tuple{Int, String, String}[(first + j - 1, olds[j], news[j]) for j in 1:nbins]
 end
 
 # O3 (fields-08, `shared_colorbar!`): the recolouring of every carrier build

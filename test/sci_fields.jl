@@ -221,7 +221,8 @@ end
 		@test _sf_thrown(() -> plot_heatmap(x, y, U; xrange = [1])) isa ArgumentError
 		@test _sf_thrown(() -> plot_heatmap(x, y, U; width = -1)) isa ArgumentError
 		@test _sf_thrown(() -> plot_heatmap(x, y, U; xscale = "logarithmic")) isa ArgumentError
-		@test _sf_thrown(() -> plot_heatmap(x, y, U; bogus = 1)) isa MethodError
+		err = _sf_thrown(() -> plot_heatmap(x, y, U; bogus = 1))
+		@test err isa ArgumentError && startswith(err.msg, "plot_heatmap: unsupported keyword argument(s) `bogus`")
 	end
 
 	@testset "heatmap!: mutator behaviour" begin

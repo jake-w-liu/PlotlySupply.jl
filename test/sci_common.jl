@@ -895,3 +895,16 @@ end
 	@test log_ticks(1, 3.0^40; base = 3) == [Float64(big(3)^k) for k in 0:40]
 	@test log_ticks(2.0^-1070, 2.0^-1060; base = 2) == [2.0^k for k in -1070:-1060]
 end
+
+@testset "v8 r2 axes-style: marker symbols of the bundled plotly.js 2.35.2 (platform-deps-r2-01)" begin
+	# PlotlyBase's schema is plotly.js 2.3.0's; 2.35.2 draws these as well.
+	for symbol in ("arrow", "arrow-open", "arrow-wide", "arrow-wide-open", "53", "153", "54", "154")
+		f = plot_scatter([1.0, 2.0], [1.0, 2.0]; mode = "markers", marker_symbol = symbol)
+		@test _CMN._cmn_mapping_get(f.data[1].fields[:marker], :symbol) == symbol
+	end
+	@test _cmn_throws(() -> plot_scatter([1.0], [1.0]; marker_symbol = "arrow-sideways"), "unknown marker symbol")
+	# Rendered: the arrow is a filled path, not plotly's fallback circle.
+	svg = String(savefig(plot_scatter([1.0, 2.0], [1.0, 2.0]; mode = "markers", marker_symbol = "arrow"); format = "svg"))
+	d = match(r"class=\"point\" d=\"([^\"]+)\"", svg)
+	@test d !== nothing && !occursin("A", d.captures[1])      # a circle is drawn with arcs
+end

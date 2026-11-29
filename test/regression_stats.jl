@@ -679,7 +679,13 @@ end
 		@test occursin("do not take `show`", sprint(showerror, err))
 	end
 	@test_throws ArgumentError plot_bar!(fig, [1, 2]; colour = "red")
-	@test_throws MethodError plot_bar([1, 2]; colour = "red")
+	err = try
+		plot_bar([1, 2]; colour = "red")
+		nothing
+	catch caught
+		caught
+	end
+	@test err isa ArgumentError && startswith(err.msg, "plot_bar: unsupported keyword argument(s) `colour`")
 	@test length(fig.data) == 1
 
 	sf = subplots(1, 1; sync = false)
@@ -1488,4 +1494,84 @@ end
 	before = length(fig.data)
 	@test_throws ArgumentError plot_kde!(fig, [1e308, -1e308, 0])
 	@test length(fig.data) == before
+end
+
+@testset "v8 r2 axes-style: statistics (numerics-02, mres-04, perf-histlog, errors-inputs-r2-02, mres-03)" begin
+	PST = PlotlySupply
+	thrown(f) = try
+		f()
+		nothing
+	catch err
+		err
+	end
+	@testset "explicit bins skip samples far outside them (numerics-02)" begin
+		for (v, bins, scale) in (([0.5, 1.5, 1e300], (0, 3, 1), ""), ([0.5, 1.5, -1e300], (0, 3, 1), ""),
+				([0.5, 1.5, 1e17], (0, 3, 1e-3), ""), ([0.5, 1.5, 1e300], (0.1, 3, 1), "log"))
+			f = plot_histogram(v; bins = bins, xscale = scale)
+			# Only the two samples inside the bins are counted (numpy, plotly).
+			@test sum(_st_trace(f)[:y]) == 2
+			@test !PST._finalize_figure!(f)
+		end
+		g = plot_scatter(1:3, 1:3)
+		@test plot_histogram!(g, [0.5, floatmax(Float64)]; bins = (0, 3, 1)) === nothing
+		@test sum(_st_trace(g, 2)[:y]) == 1
+	end
+
+	@testset "explicit and log-axis bins count without per-sample allocation (mres-04, perf-histlog)" begin
+		v = collect(range(-4.99, 4.99; length = 100_000))
+		vp = exp10.(range(-2, 3; length = 100_000))
+		plot_histogram(v; bins = (-5, 5, 0.1)); plot_histogram(vp; xscale = "log")
+		explicit = minimum(_ -> @allocated(plot_histogram(v; bins = (-5, 5, 0.1))), 1:3)
+		logaxis = minimum(_ -> @allocated(plot_histogram(vp; xscale = "log")), 1:3)
+		# df57553: 76 and 117 B per sample (four boxed allocations each); the
+		# typed counting loop leaves the copies of the samples (8-56 B).
+		@test explicit / length(v) < 24
+		@test logaxis / length(vp) < 80
+		counts = zeros(10); positions = collect(range(0.05, 0.95; length = 1000))
+		PST._stats_count_bins!(counts, positions, 0.0, 0.1, 10, true)
+		@test @allocated(PST._stats_count_bins!(counts, positions, 0.0, 0.1, 10, true)) == 0
+	end
+
+	@testset "Time and Period coordinates are refused (errors-inputs-r2-02)" begin
+		D = PST.Dates
+		o = [1.0, 2.0]; h = [2.0, 3.0]; l = [0.5, 1.0]; c = [1.5, 2.5]
+		for (who, call) in (
+			("plot_bar", () -> plot_bar(["a", "b", "c"], [D.Day(1), D.Day(2), D.Day(7)])),
+			("plot_bar", () -> plot_bar([D.Time(1), D.Time(2), D.Time(3)], [1, 2, 3])),
+			("plot_histogram", () -> plot_histogram([D.Day(1), D.Day(2), D.Day(2), D.Day(5)])),
+			("plot_box", () -> plot_box([D.Minute(1), D.Minute(3), D.Minute(9)])),
+			("plot_violin", () -> plot_violin([D.Time(1), D.Time(2), D.Time(3)])),
+			("plot_histogram2d", () -> plot_histogram2d([D.Day(1), D.Day(2), D.Day(3)], [1, 2, 3])),
+			("plot_candlestick", () -> plot_candlestick([D.Time(1), D.Time(2)], o, h, l, c)),
+			("plot_ohlc", () -> plot_ohlc(Any[D.Hour(1), D.Hour(2)], o, h, l, c)),
+		)
+			err = thrown(call)
+			@test err isa ArgumentError && startswith(err.msg, "$(who): `") && occursin("DateTime", err.msg)
+		end
+		fig = plot_histogram([1.0, 2.0])
+		before = PST.json(fig)
+		err = thrown(() -> plot_histogram!(fig, [D.Day(1), D.Day(2)]))
+		@test err isa ArgumentError && startswith(err.msg, "plot_histogram!: `x`")
+		@test PST.json(fig) == before
+		# Dates stay accepted.
+		@test plot_bar([D.Date(2024, 1, 1), D.Date(2024, 1, 2)], [1, 2]) isa Plot
+	end
+
+	@testset "legend placement scores bars, boxes and error bars type-stably (mres-03)" begin
+		n = 100_000
+		x = collect(1.0:n); y = sin.(x)
+		samples = collect(range(-3, 3; length = n))
+		plot_bar(x, y; legend = "b"); plot_box(samples; legend = "b"); plot_scatter(x, y; error_y = abs.(y), legend = "e")
+		cases = (
+			("bar", () -> plot_bar(x, y; legend = "b"), () -> plot_bar(x, y)),
+			("box", () -> plot_box(samples; legend = "b"), () -> plot_box(samples)),
+			("error_y", () -> plot_scatter(x, y; error_y = abs.(y), legend = "e"), () -> plot_scatter(x, y; error_y = abs.(y))),
+		)
+		for (name, with_legend, without) in cases
+			count = minimum(_ -> Base.gc_alloc_count(@timed(with_legend()).gcstats), 1:2)
+			base = minimum(_ -> Base.gc_alloc_count(@timed(without()).gcstats), 1:2)
+			# df57553: 4-24 allocations per element in the legend scoring.
+			@test (name, (count - base) / n < 0.1) == (name, true)
+		end
+	end
 end

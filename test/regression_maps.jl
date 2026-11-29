@@ -782,3 +782,17 @@ end
 	PlotlySupply._geo_legend_clear_of_colorbar!(heat)
 	@test at(heat) == before
 end
+
+@testset "v8 r2 axes-style: the equal earth projection of plotly.js 2.35.2 (platform-deps-r2-01)" begin
+	f = plot_scattergeo([10.0, 20.0], [0.0, 30.0]; projection = "equal earth")
+	@test _reg_fields(_reg_fields(_reg_layout(f)[:geo])[:projection])[:type] == "equal earth"
+	err = try
+		plot_scattergeo([10.0], [0.0]; projection = "equal mars")
+		nothing
+	catch caught
+		caught
+	end
+	@test err isa ArgumentError && startswith(err.msg, "plot_scattergeo: `projection` must be one of") &&
+		occursin("\"equal earth\"", err.msg)
+	@test length(String(savefig(f; format = "png"))) > 1000
+end

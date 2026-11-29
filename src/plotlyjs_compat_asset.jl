@@ -102,10 +102,21 @@ const _PLOTLYJS_LOCALE_MINUS_REPLACEMENT =
 # Such a line is padded like data, as matplotlib's axhline/axvline, which
 # join the data limits before the margins are added; a range the user fixes
 # is never changed.
+# D26: a line at a sticky edge of the data (an edge plotly.js does not pad: a
+# bar or histogram baseline, the base of a `fill = "tozeroy"` area, a field's
+# brick edge) is not padded beyond it either, so `hline!(f, 0)` on positive
+# bars keeps the axis starting at 0 with the bars on the spine
+# (`_psStick`: an extreme of the line that equals an unpadded extreme of a
+# visible trace on the same axis loses its padding). A line beyond the data
+# keeps the padding.
 const _PLOTLYJS_SHAPE_PAD_SEAM =
 	raw"""function s(t){return c(t.line.width,t.xsizemode,t.x0,t.x1,t.path,!1)}function l(t){return c(t.line.width,t.ysizemode,t.y0,t.y1,t.path,!0)}"""
 const _PLOTLYJS_SHAPE_PAD_REPLACEMENT =
-	raw"""function s(t){var _s=c(t.line.width,t.xsizemode,t.x0,t.x1,t.path,!1);return"line"===t.type&&"scaled"===t.xsizemode&&t.x0===t.x1&&/(domain|paper)$/.test(String(t.yref))&&(_s.padded=!0),_s}function l(t){var _s=c(t.line.width,t.ysizemode,t.y0,t.y1,t.path,!0);return"line"===t.type&&"scaled"===t.ysizemode&&t.y0===t.y1&&/(domain|paper)$/.test(String(t.xref))&&(_s.padded=!0),_s}"""
+	raw"""function s(t){var _s=c(t.line.width,t.xsizemode,t.x0,t.x1,t.path,!1);return"line"===t.type&&"scaled"===t.xsizemode&&t.x0===t.x1&&/(domain|paper)$/.test(String(t.yref))&&(_s.padded=!0),_s}function l(t){var _s=c(t.line.width,t.ysizemode,t.y0,t.y1,t.path,!0);return"line"===t.type&&"scaled"===t.ysizemode&&t.y0===t.y1&&/(domain|paper)$/.test(String(t.xref))&&(_s.padded=!0),_s}function _psStick(t,e,r){if(!r||!r.opts||!r.opts.padded)return r;var n=t._fullData||[],i=e._traceIndices||[],a=e._id,o=function(t){for(var e=0;e<i.length;e++){var r=n[i[e]];if(r&&!0===r.visible){var o=(r._extremes||{})[a];if(o)for(var s=[o.min||[],o.max||[]],l=0;l<2;l++)for(var c=0;c<s[l].length;c++){var u=s[l][c];if(u.val===t&&!u.pad&&!u.extrapad)return!0}}}return!1};return[r.min,r.max].forEach((function(t){t.forEach((function(t){o(t.val)&&(t.pad=0,t.extrapad=!1)}))})),r}"""
+const _PLOTLYJS_SHAPE_STICK_SEAM =
+	raw""""paper"!==f.xref&&"domain"!==p&&(h=u(c=i.getFromId(t,f.xref),f,a.paramIsX))&&(f._extremes[c._id]=i.findExtremes(c,h,s(f))),"paper"!==f.yref&&"domain"!==d&&(h=u(c=i.getFromId(t,f.yref),f,a.paramIsY))&&(f._extremes[c._id]=i.findExtremes(c,h,l(f)))"""
+const _PLOTLYJS_SHAPE_STICK_REPLACEMENT =
+	raw""""paper"!==f.xref&&"domain"!==p&&(h=u(c=i.getFromId(t,f.xref),f,a.paramIsX))&&(f._extremes[c._id]=_psStick(t,c,i.findExtremes(c,h,s(f)))),"paper"!==f.yref&&"domain"!==d&&(h=u(c=i.getFromId(t,f.yref),f,a.paramIsY))&&(f._extremes[c._id]=_psStick(t,c,i.findExtremes(c,h,l(f))))"""
 # D24 (axis-title gap, src/sci/axes.jl `_axes_title_gap_updates!`): an axis
 # whose `title.standoff` is the one recorded in
 # `layout.meta["plotlysupply:titlegap"]` (axis name => [standoff, gap px])
@@ -128,19 +139,49 @@ const _PLOTLYJS_TITLE_SCOOT_SEAM =
 	raw"""T=b.maxShift||u*(w[b.side]-f[b.side]),k=0;if(T<0)k=T;else{var A=b.offsetLeft||0,M=b.offsetTop||0;f.left-=A,f.right-=A,f.top-=M,f.bottom-=M,b.selection.each((function(){var t=c.bBox(this);s.bBoxIntersect(f,t,h)&&(k=Math.max(k,u*(t[b.side]-f[o])+h))})),k=Math.min(T,k),y._titleScoot=Math.abs(k)}if(k>0||T<0){"""
 const _PLOTLYJS_TITLE_SCOOT_REPLACEMENT =
 	raw"""T,k=0;if(i(b.gap)){var _r=a.node().getBoundingClientRect(),_p=g._paper.node().getBoundingClientRect(),_q=_p.width>0?g.width/_p.width:1,_f={left:(_r.left-_p.left)*_q,right:(_r.right-_p.left)*_q,top:(_r.top-_p.top)*_q,bottom:(_r.bottom-_p.top)*_q},_k=-1/0;T=b.maxShift||u*(w[b.side]-_f[b.side]),b.selection.each((function(){var t=this.getBoundingClientRect();t.width>0&&t.height>0&&(_k=Math.max(_k,u*(t[b.side]-_r[o])))})),k=isFinite(_k)?Math.min(T,_k*_q+b.gap):0,y._titleScoot=Math.max(k,0)}else if((T=b.maxShift||u*(w[b.side]-f[b.side]))<0)k=T;else{var A=b.offsetLeft||0,M=b.offsetTop||0;f.left-=A,f.right-=A,f.top-=M,f.bottom-=M,b.selection.each((function(){var t=c.bBox(this);s.bBoxIntersect(f,t,h)&&(k=Math.max(k,u*(t[b.side]-f[o])+h))})),k=Math.min(T,k),y._titleScoot=Math.abs(k)}if(0!==k){"""
+# numerics-03: a contour drawn with `colornorm = :log` is computed on log10
+# of the data, so plotly.js labelled its lines with log10 values ("0", "−1",
+# "−1.30103" for the levels 1, 0.1, 0.05). A contour trace whose `meta`
+# carries `plotlysupply_loglabels` (src/api.jl `_contour_add!`) is labelled
+# with the data value 10^v instead: decades as the log colorbar writes them
+# ("1", "10", "10<sup>−2</sup>"), other values with 4 significant digits
+# ("0.05", "250", "2×10<sup>−7</sup>"; `_format_colorbar_number`); a
+# `labelformat` formats the data value.
+const _PLOTLYJS_CONTOUR_LOG_LABEL_SEAM =
+	raw"""return function(t){return l.tickText(s,t).text}},e.calcTextOpts="""
+const _PLOTLYJS_CONTOUR_LOG_LABEL_REPLACEMENT =
+	raw"""var _L=n.meta&&n.meta.plotlysupply_loglabels,_P=function(t,e){if(0===e||1===e){var r=parseFloat(t)*(1===e?10:1);return Number.isInteger(r)?String(r):String(+r.toPrecision(6))}var n="10<sup>"+(e<0?"−":"")+Math.abs(e)+"</sup>";return"1"===t?n:t+"×"+n};return function(t){if(!_L)return l.tickText(s,t).text;var e=Math.pow(10,t);if(a.labelformat)return l.tickText(s,e).text;var r=Math.round(t);if(Math.abs(t-r)<=1e-9)return _P("1",r);if(!isFinite(e))return e>0?"∞":"0";var n=+e.toPrecision(4);if(n>=1e-4&&n<1e6)return String(n);var i=Math.floor(Math.log(n)/Math.LN10+1e-12),o=+(n/Math.pow(10,i)).toPrecision(4);return o>=10&&(o/=10,i+=1),o<1&&(o*=10,i-=1),_P(String(+o.toPrecision(4)),i)}},e.calcTextOpts="""
 # D23 (contour labels next to a gap): a contour trace with NaN/missing cells
 # and `connectgaps = false` is clipped to the region with data (contour/plot.js
 # clipGaps). plotly.js set that clip on the whole trace group, labels
 # included, so a label placed on a line that ends at a gap came out cut
 # ("0.(" for "0.6"). The clip now goes on every child of the group except
-# `g.contourlabels`: lines, fills and background stay inside the data. A
-# label whose anchor (the point on its line it is centred at) lies in the
-# clipped region labels a line that is not drawn there and is removed; every
-# other label is drawn whole.
+# `g.contourlabels`, and inside `g.contourlines` on each level group, because
+# `g.contourlines` itself carries the clip that cuts the line under every
+# label (clipLinesForLabels; vm3-10: the gap clip replaced it, and every
+# labelled line ran through its labels). Lines, fills and background stay
+# inside the data; labels are drawn whole.
 const _PLOTLYJS_CONTOUR_GAP_CLIP_SEAM =
 	raw"""else c=null;a.setClipUrl(t,c,r)}(s,r,t,y,I)}"""
 const _PLOTLYJS_CONTOUR_GAP_CLIP_REPLACEMENT =
-	raw"""else c=null;if(a.setClipUrl(t,null,r),a.setClipUrl(t.selectAll((function(){return Array.prototype.filter.call(this.childNodes,(function(e){return!(e.classList&&e.classList.contains("contourlabels"))}))})),c,r),c){var _cp=u.select("path").node();_cp&&"function"==typeof _cp.isPointInFill&&_cp.ownerSVGElement&&t.selectAll("g.contourlabels text").each((function(){var e=_cp.ownerSVGElement.createSVGPoint();e.x=+this.getAttribute("x"),e.y=+this.getAttribute("y"),isFinite(e.x)&&isFinite(e.y)&&!_cp.isPointInFill(e)&&this.parentNode.removeChild(this)}))}}(s,r,t,y,I)}"""
+	raw"""else c=null;a.setClipUrl(t,null,r),a.setClipUrl(t.selectAll((function(){return Array.prototype.filter.call(this.childNodes,(function(e){return!(e.classList&&(e.classList.contains("contourlabels")||e.classList.contains("contourlines")))}))})),c,r),a.setClipUrl(t.selectAll("g.contourlines").selectAll((function(){return Array.prototype.slice.call(this.childNodes)})),c,r)}(s,r,t,y,I)}"""
+# D23, O7: a label must sit on a drawn part of its line, never over a gap or
+# across its edge. Before the lines are labelled, the gap region (the same
+# level-0.9 contour of the data mask that clipGaps draws) is built as a path
+# in plotly's hidden tester svg, and every location plotly's label search
+# picks is tested at 1 px steps over the label's rotated box (inset 0.5 px):
+# a location whose box reaches into the gap is kept as a placeholder, so the
+# search moves on along the line (its cost rises near every label already
+# placed), but it is neither drawn nor cut out of the line. A trace without
+# gaps (or without labels) is labelled exactly as before.
+const _PLOTLYJS_CONTOUR_GAP_TEST_SEAM =
+	raw"""}(s,P,I,T),function(t,r,o,s,l){var c=o._context.staticPlot,u=i.ensureSingle(t,"g","contourlines")"""
+const _PLOTLYJS_CONTOUR_GAP_TEST_REPLACEMENT =
+	raw"""}(s,P,I,T),y._psGap=function(){if(!1!==x.connectgaps||!T.showlabels||!x._emptypoints||!x._emptypoints.length)return null;var p={level:.9,crossings:{},starts:[],edgepaths:[],paths:[],xaxis:l,yaxis:c,x:y.x,y:y.y,z:_(y),smoothing:0};h([p]),f([p]),m([p],{type:"levels"});var d=(p.prefixBoundary?"M"+I.join("L")+"Z":"")+v(p,I);if(!d)return null;var e=a.tester.append("path").attr("d",d).node();if("function"!=typeof e.isPointInFill||!e.ownerSVGElement)return e.parentNode.removeChild(e),null;var q=e.ownerSVGElement.createSVGPoint(),g=function(t,r,n,i,o){var a=Math.cos(n),s=Math.sin(n),l=Math.max(0,i/2-.5),c=Math.max(0,o/2-.5),u=Math.ceil(2*l)+1,h=Math.ceil(2*c)+1;for(var f=0;f<u;f++)for(var p=0;p<h;p++){var d=u>1?2*l*f/(u-1)-l:0,m=h>1?2*c*p/(h-1)-c:0;if(q.x=t+d*a-m*s,q.y=r+d*s+m*a,!e.isPointInFill(q))return!0}return!1};return g.el=e,g}(),function(t,r,o,s,l){var c=o._context.staticPlot,u=i.ensureSingle(t,"g","contourlines")"""
+const _PLOTLYJS_CONTOUR_GAP_LABEL_SEAM =
+	raw"""for(var n=Math.min(Math.ceil(t.len/B),g.LABELMAX),a=0;a<n;a++){var o=e.findBestTextLocation(this,t,r,x,R);if(!o)break;e.addLabelData(o,r,x,v)}}))})),b.remove(),e.drawLabels(y,x,o,m,p?v:null)}"""
+const _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT =
+	raw"""for(var n=Math.min(Math.ceil(t.len/B),g.LABELMAX),a=0,_rt=0;a<n;a++){var o=e.findBestTextLocation(this,t,r,x,R);if(!o)break;if(s._psGap&&s._psGap(o.x,o.y,o.theta,r.width,r.height)){e.addLabelData(o,r,x,[]),x[x.length-1]._psGap=1,_rt++<2*n&&a--;continue}e.addLabelData(o,r,x,v)}}))})),b.remove(),s._psGap&&(s._psGap.el.parentNode&&s._psGap.el.parentNode.removeChild(s._psGap.el),s._psGap=null,x=x.filter((function(t){return!t._psGap}))),e.drawLabels(y,x,o,m,p?v:null)}"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_MATH_FONT_SEAM => _PLOTLYJS_MATH_FONT_REPLACEMENT,
 	_PLOTLYJS_MATH_SIZE_SEAM => _PLOTLYJS_MATH_SIZE_REPLACEMENT,
@@ -152,9 +193,13 @@ const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_POWER_MANTISSA_SEAM => _PLOTLYJS_POWER_MANTISSA_REPLACEMENT,
 	_PLOTLYJS_LOCALE_MINUS_SEAM => _PLOTLYJS_LOCALE_MINUS_REPLACEMENT,
 	_PLOTLYJS_SHAPE_PAD_SEAM => _PLOTLYJS_SHAPE_PAD_REPLACEMENT,
+	_PLOTLYJS_SHAPE_STICK_SEAM => _PLOTLYJS_SHAPE_STICK_REPLACEMENT,
 	_PLOTLYJS_TITLE_GAP_SEAM => _PLOTLYJS_TITLE_GAP_REPLACEMENT,
 	_PLOTLYJS_TITLE_SCOOT_SEAM => _PLOTLYJS_TITLE_SCOOT_REPLACEMENT,
+	_PLOTLYJS_CONTOUR_LOG_LABEL_SEAM => _PLOTLYJS_CONTOUR_LOG_LABEL_REPLACEMENT,
 	_PLOTLYJS_CONTOUR_GAP_CLIP_SEAM => _PLOTLYJS_CONTOUR_GAP_CLIP_REPLACEMENT,
+	_PLOTLYJS_CONTOUR_GAP_TEST_SEAM => _PLOTLYJS_CONTOUR_GAP_TEST_REPLACEMENT,
+	_PLOTLYJS_CONTOUR_GAP_LABEL_SEAM => _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT,
 	_PLOTLYJS_SVG_QUOTE_TRANSFORMS...,
 )
 

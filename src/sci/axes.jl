@@ -59,6 +59,23 @@ function _axes_reject_unknown(kwargs, names, who::AbstractString)
 	))
 end
 
+# apib-02: the arguments of the axis-title mutators (xlabel!/ylabel!/zlabel!)
+# are checked here, so a wrong type (`wrap = 1`, `secondary_y = "yes"`, a
+# numeric label) is an ArgumentError naming the function, raised before the
+# figure changes, not a TypeError or MethodError.
+function _axes_check_label_args(who::AbstractString, label; flags...)
+	label isa AbstractString || throw(ArgumentError(
+		"$(who): the title must be a string (mixed text and `\$...\$` math; " *
+		"\"\" clears it); got $(repr(label)) of type $(typeof(label)).",
+	))
+	for (name, value) in pairs(flags)
+		value isa Bool || throw(ArgumentError(
+			"$(who): `$(name)` must be true or false; got $(repr(value)).",
+		))
+	end
+	return nothing
+end
+
 const _AXES_TICKS_KEYWORDS = (
 	:format, :exponentformat, :subs, :minor, :angle, :direction, :tickwidth,
 	:ticklen, :offset, :row, :col, :inset,
@@ -557,7 +574,7 @@ zlabel!(fig, "height (m)")
 """
 function zlabel!(
 	fig,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -565,13 +582,14 @@ function zlabel!(
 )
 	_axes_reject_show(show, "zlabel!")
 	_axes_reject_unknown(kwargs, (:row, :col), "zlabel!")
+	_axes_check_label_args("zlabel!", label)
 	_axes_label!(fig, 'z', label; row = row, col = col, who = "zlabel!")
 	return nothing
 end
 
 function zlabel!(
 	sf::SubplotFigure,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -579,6 +597,7 @@ function zlabel!(
 )
 	_axes_reject_show(show, "zlabel!")
 	_axes_reject_unknown(kwargs, (:row, :col), "zlabel!")
+	_axes_check_label_args("zlabel!", label)
 	_transactional_subplot_mutation!(
 		_axes_label!,
 		sf,
@@ -1535,6 +1554,7 @@ axis nor such labels return at once, without reading the trace data. `accs` is t
 collected a second time.
 """
 function _axes_finalize_updates!(updates::Dict{Symbol, Any}, p::Plot, size, accs = nothing)
+	_axes_matched_aspect_updates!(updates, p.layout)
 	_axes_log_leftover_updates!(updates, p.layout)
 	_axes_title_gap_updates!(updates, p.layout)
 	has_log = _axes_has_log_axis(p.layout)
@@ -2101,6 +2121,46 @@ end
 # every unit of the linear axis (1001 labels for 0..1000) and labels at
 # 0.8 x. They are removed, so the axis shows plotly's automatic ticks at the
 # style's size.
+# vm3-07 (axes-ticks-04 for every path): plotly.js 2.35.2 coerces an axis's
+# `scaleanchor` only when the axis has no `matches` (cartesian
+# constraints.handleDefaults), so the equal aspect that `equalar = true`, a
+# mesh plot or a raw relayout wrote on a shared y axis (`subplots(...;
+# shared_yaxes = true)`: cells 2.. match the first) was dropped and those
+# cells were drawn 12-20 % too wide. The constraint moves to the other axis
+# of the pair, as `axis_equal!` writes it: axis B gets `scaleanchor = A`,
+# `scaleratio = 1/ratio` and `constrain = "domain"` (the same aspect), A loses
+# its ignored entries. Only when B is free (no `matches`, no `scaleanchor` of
+# its own); an entry that B already mirrors is dropped. The finalizer runs it
+# on every mutation, so the figure stays settled.
+function _axes_matched_aspect_updates!(updates::Dict{Symbol, Any}, layout::Layout)
+	fields = layout.fields
+	for (key, axis) in fields
+		_fin_is_axis_key(key) || continue
+		_cmn_mapping_get(axis, :matches) === nothing && continue
+		anchor = _cmn_mapping_get(axis, :scaleanchor)
+		other = _fin_axis_key(anchor)
+		other === nothing && continue
+		String(other)[1] == String(key)[1] && continue
+		self_ref = String(key)[1:1] * String(key)[6:end]
+		partner = get(fields, other, nothing)
+		partner_anchor = _cmn_mapping_get(partner, :scaleanchor)
+		if partner_anchor == self_ref
+			updates[Symbol(key, :_scaleanchor)] = nothing
+			updates[Symbol(key, :_scaleratio)] = nothing
+			continue
+		end
+		(_cmn_mapping_get(partner, :matches) === nothing && partner_anchor === nothing) || continue
+		ratio = _cmn_mapping_get(axis, :scaleratio)
+		ratio = ratio isa Real && !(ratio isa Bool) && isfinite(ratio) && ratio > 0 ? Float64(ratio) : 1.0
+		updates[Symbol(key, :_scaleanchor)] = nothing
+		updates[Symbol(key, :_scaleratio)] = nothing
+		updates[Symbol(other, :_scaleanchor)] = self_ref
+		updates[Symbol(other, :_scaleratio)] = 1 / ratio
+		updates[Symbol(other, :_constrain)] = "domain"
+	end
+	return updates
+end
+
 function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 	fields = layout.fields
 	style = nothing

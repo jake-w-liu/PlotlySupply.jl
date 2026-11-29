@@ -1324,3 +1324,33 @@ end
 	per_node = @allocated plot_tripcolor(px, py, T, v)
 	@test per_cell / per_node < 1.04
 end
+
+@testset "v8 r2 axes-style: constant and huge mesh colour values (errors-inputs-r2-01)" begin
+	xs = [[0.0, 1.0, 0.5], [1.0, 2.0, 1.5]]; ys = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
+	tx = [0.0, 1.0, 0.0, 1.0]; ty = [0.0, 0.0, 1.0, 1.0]; tri = [1 2 3; 2 4 3]
+	carrier(f) = only(t for t in _M2._cmn_plot(f).data if _M2._cbar_is_carrier(t))
+	limits(f) = Tuple(_M2._cmn_mapping_get(carrier(f).fields[:marker], :color))
+	fills(f) = Set(t.fields[:fillcolor] for t in _M2._cmn_plot(f).data if haskey(t.fields, :fillcolor))
+	for v in (1.0, 1e15, 1e16, 1e17, -3e18, 1e300)
+		builds = (
+			plot_polygons(xs, ys, [v, v]; colorscale = "viridis"),
+			plot_tripcolor(tx, ty, tri, fill(v, 4); colorscale = "viridis"),
+			plot_tripcolor(tx, ty, tri, fill(v, 2); shading = :flat, colorscale = "viridis"),
+		)
+		for f in builds
+			lo, hi = limits(f)
+			# A bar with limits around the value; the field in one colour.
+			@test isfinite(lo) && isfinite(hi) && lo < v < hi
+			@test length(fills(f)) == 1
+			@test !_M2._finalize_figure!(f)
+		end
+		sf = subplots(1, 1; sync = false)
+		@test plot_polygons!(sf, xs, ys, [v, v]; row = 1, col = 1) === sf
+	end
+	# Opposite signs near floatmax: the bins come out of halved limits.
+	f = plot_polygons(xs, ys, [-1e308, 1e308]; colorscale = "viridis")
+	lo, hi = limits(f)
+	@test (lo, hi) == (-1e308, 1e308)
+	@test length(fills(f)) == 2
+	@test !_M2._finalize_figure!(f)
+end

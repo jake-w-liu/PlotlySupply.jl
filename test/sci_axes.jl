@@ -2337,7 +2337,6 @@ function _v8ax_geometry(fig; kwargs...)
 	return PlotlySupply.PlotlyBase.JSON.parse(String(raw)), svg
 end
 
-_v8ax_export_failed(err) = (m = sprint(showerror, err); occursin("Electron", m) || occursin("Plotly.js", m))
 
 # The clear gap (px) between an axis's title box and its tick-label box.
 function _v8ax_gap(entry, id::AbstractString)
@@ -2386,11 +2385,10 @@ end
 	for (tag, f, settled) in cases
 		settled && @test !PSX._finalize_figure!(f)
 	end
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		[(tag, f, _v8ax_geometry(f)[1]) for (tag, f, _) in cases]
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		measured = 0
@@ -2459,11 +2457,10 @@ end
 	for (tag, f) in figs
 		@test !PSX._finalize_figure!(f)
 	end
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		[(tag, _v8ax_geometry(f)[1]) for (tag, f) in figs]
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		for (tag, geo) in result
@@ -2498,11 +2495,10 @@ end
 	for (_, f) in figs
 		@test !PSX._finalize_figure!(f)
 	end
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		[(st, f, _v8ax_geometry(f)[1]) for (st, f) in figs]
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		for (st, f, geo) in result
@@ -2526,11 +2522,10 @@ end
 		(abs(x[i]) < 0.6 && y[j] > -0.2) && (Z[i, j] = NaN)
 	end
 	figs = [with_style(() -> plot_contour(x, y, Z; coloring = "lines", showlabels = true, ncontours = 8), st) for st in (:default, :ieee)]
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		[_v8ax_geometry(f)[1] for f in figs]
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		for geo in result
@@ -2547,16 +2542,15 @@ end
 	PSX = PlotlySupply
 	ticks(svg, cls) = [replace(m.captures[1], r"<[^>]+>" => "") for m in
 		eachmatch(Regex("<g class=\"$(cls)\"[^>]*>\\s*<text[^>]*>(.*?)</text>"), svg)]
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		(
 			[String(savefig(with_style(() -> plot_scatter(collect(1:10), 950.0 .* (1:10); ylabel = "load (N)"), st); format = "svg"))
 				for st in (:default, :ieee)],
 			String(savefig(with_style(() -> plot_matrix([1.0 0.8 -0.2; 0.8 1.0 0.1; -0.2 0.1 1.0];
 				xlabels = ["a", "b", "c"], ylabels = ["a", "b", "c"], crange = (-1, 1)), :ieee); format = "svg")),
 		)
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		lines, matrix = result
@@ -2629,11 +2623,10 @@ end
 	copy_ = deepcopy(sf)
 	@test !with_style(() -> PSX._finalize_figure!(copy_), :ieee)
 	@test PSX.PlotlyBase.JSON.json(PSX._cmn_plot(copy_).layout) == before
-	result = try
+	# A renderer that cannot draw the figure is a test error, never a
+	# skipped check (tests-ci-05, D25).
+	result = begin
 		(String(savefig(sf; format = "svg")), with_style(() -> String(savefig(sf; format = "svg")), :ieee))
-	catch err
-		@test _v8ax_export_failed(err)
-		nothing
 	end
 	if result !== nothing
 		size_of(s) = match(r"<svg[^>]*width=\"([0-9.]+)[^\"]*\"[^>]*height=\"([0-9.]+)", s).captures
@@ -2736,4 +2729,277 @@ end
 		end
 		@test (st, title[1] - left_ink >= 4) == (st, true)
 	end
+end
+
+# A live render of a copy of `fig` (hidden window, the figure's own size)
+# evaluating the JS function body `js` of `gd`; returns its JSON value.
+function _r2ax_eval(fig, js::AbstractString)
+	p = _AX._cmn_plot(fig)
+	q = Plot(deepcopy(p.data), deepcopy(p.layout))
+	sp = to_syncplot(q; show = false)
+	try
+		backend = _AX._syncplot_backend(sp)
+		script = "(() => { const gd = document.getElementById($(_AX._json_js(sp.divid))); " *
+			"if (!gd || !gd._fullLayout || !gd._fullLayout._size || !gd.calcdata) return null; " *
+			"return JSON.stringify((function(gd){ $js })(gd)); })()"
+		for _ in 1:600
+			raw = Base.invokelatest(() -> backend.run(sp.window, script))
+			(raw === nothing || raw == "null") || return _AX_PB.JSON.parse(String(raw))
+			sleep(0.05)
+		end
+		error("sci_axes: the figure did not render within 30 s")
+	finally
+		close(sp)
+	end
+end
+
+# Drawn px per data unit of x over y on every cell (1 = equal aspect).
+const _R2AX_ASPECT_JS = """
+	const fl = gd._fullLayout, out = {};
+	for (const k of Object.keys(fl)) {
+		const m = /^xaxis(\\d*)\$/.exec(k); if (!m) continue;
+		const xa = fl[k], ya = fl['yaxis' + m[1]]; if (!ya) continue;
+		out[m[1]] = (xa._length / Math.abs(xa.range[1] - xa.range[0])) / (ya._length / Math.abs(ya.range[1] - ya.range[0]));
+	}
+	return out;
+"""
+
+@testset "v8 r2 axes-style: equal aspect on shared y axes (vm3-07, rendered)" begin
+	# plotly.js ignores `scaleanchor` on an axis that has `matches`: with
+	# shared_yaxes every cell but the first drew its field 4-44 % too wide.
+	# The finalizer moves the constraint to the cell's x axis.
+	xs = range(0, 4; length = 41); ys = range(0, 2; length = 21)
+	F = [sin(2x) * cos(3y) for x in xs, y in ys]
+	xe = collect(range(0, 4; length = 9)); ye = collect(range(0, 2; length = 5))
+	C = [i + j for i in 1:8, j in 1:4]
+	builders = [
+		"heatmap" => (sf, c) -> plot_heatmap!(sf, xs, ys, c .* F; row = 1, col = c, equalar = true),
+		"pcolormesh" => (sf, c) -> plot_pcolormesh!(sf, xe, ye, c .* C; row = 1, col = c, equalar = true),
+		"contour" => (sf, c) -> plot_contour!(sf, xs, ys, c .* F; row = 1, col = c, equalar = true),
+		"tripcolor" => (sf, c) -> plot_tripcolor!(sf, [0.0, 4, 4, 0], [0.0, 0, 2, 2], [1 2 3; 1 3 4], c .* [1.0, 2, 3, 4]; row = 1, col = c),
+	]
+	for st in (:default, :aps), (name, build) in builders
+		sf = with_style(st) do
+			g = subplots(1, 3; sync = false, shared_yaxes = true)
+			foreach(c -> build(g, c), 1:3)
+			g
+		end
+		@test (st, name, _AX._finalize_figure!(sf)) == (st, name, false)
+		L = _AX._cmn_plot(sf).layout.fields
+		for k in ("2", "3")
+			# The shared y axis carries no constraint plotly.js would drop.
+			@test _ax_get(L[Symbol("yaxis$k")], :scaleanchor) === nothing
+			@test _ax_get(L[Symbol("xaxis$k")], :scaleanchor) == "y$k"
+		end
+		ratios = _r2ax_eval(sf, _R2AX_ASPECT_JS)
+		ok = all(k -> isapprox(ratios[k], 1.0; atol = 0.005), ("", "2", "3"))
+		ok || @info "vm3-07" st name ratios
+		@test (st, name, ok) == (st, name, true)
+	end
+	# A raw relayout of a scaleanchor onto a matched axis is moved as well.
+	sf = subplots(1, 2; sync = false, shared_yaxes = true)
+	plot_scatter!(sf, [0.0, 4], [0.0, 2]; row = 1, col = 1)
+	plot_scatter!(sf, [0.0, 4], [0.0, 2]; row = 1, col = 2)
+	relayout!(sf; yaxis2_scaleanchor = "x2", yaxis2_scaleratio = 2)
+	_AX._finalize_figure!(sf)
+	L = _AX._cmn_plot(sf).layout.fields
+	@test _ax_get(L[:xaxis2], :scaleanchor) == "y2" && _ax_get(L[:xaxis2], :scaleratio) ≈ 0.5
+	@test _ax_get(L[:yaxis2], :scaleanchor) === nothing
+	@test !_AX._finalize_figure!(sf)
+end
+
+@testset "v8 r2 axes-style: a log axis after a vector field is settled by the call (sm2-07)" begin
+	xg = collect(1.0:5); yg = collect(1.0:4)
+	U = [-(j - 2.5) for i in 1:5, j in 1:4]; V = [(i - 3.0) for i in 1:5, j in 1:4]
+	xs = collect(range(0.5, 10; length = 8)); ys = 10 .^ range(0, 4; length = 8)
+	ytick(f) = (a = _ax_axis(f, :yaxis); (_ax_get(_ax_get(a, :tickfont), :size), _ax_get(a, :dtick)))
+	for st in (:aps, :ieee, :publication)
+		tick = _AX._style_lookup(st, "test").tick_fontsize
+		f = with_style(() -> plot_streamlines(xg, yg, U, V), st)
+		plot_scatter!(f, xs, ys; yscale = "log", legend = "log")
+		# The decade preset of a log axis (tick font at 1/1.25 of the style's).
+		@test ytick(f) == (tick / _AX._AXES_LOG_DECADE_FONT, 1)
+		@test !_AX._finalize_figure!(f)
+		sf = with_style(() -> subplots(1, 1; sync = false), st)
+		plot_quiver!(sf, [1.0, 2, 3], [1.0, 2, 3], [1.0, 0, -1], [0.5, 1, 0.2])
+		plot_scatter!(sf, xs, ys; yscale = "log", legend = "log")
+		@test ytick(sf) == (tick / _AX._AXES_LOG_DECADE_FONT, 1)
+		@test !_AX._finalize_figure!(sf)
+	end
+	# r1 regression: a seeded log-log streamline cell beside a scatter cell.
+	d = [1 + tanh(2s) / tanh(2) for s in range(-1, 1; length = 25)]
+	x = exp10.(d); y = exp10.(d)
+	U2 = [-(log10(b) - 1) for a in x, b in y]; V2 = [(log10(a) - 1) for a in x, b in y]
+	seeds = [(exp10(1.3), 10.0), (exp10(1.6), 10.0), (exp10(1.9), 10.0)]
+	for st in (:default, :ieee)
+		sf = with_style(st) do
+			g = subplots(1, 2)
+			plot_scatter!(g, 1:3, 1:3; row = 1, col = 1)
+			plot_streamlines!(g, x, y, U2, V2; row = 1, col = 2, xscale = "log", yscale = "log", seeds = seeds)
+			g
+		end
+		before = _AX.json(sf)
+		@test (st, _AX._finalize_figure!(sf)) == (st, false)
+		@test _AX.json(sf) == before
+	end
+end
+
+@testset "v8 r2 axes-style: axis label flags of the wrong type are ArgumentErrors (apib-02)" begin
+	f = plot_scatter(1:3, 1:3)
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+	s3 = plot_scatter3d([1.0, 2], [1.0, 2], [1.0, 2])
+	for (call, prefix) in (
+		(() -> xlabel!(f, "x"; wrap = 1), "xlabel!: `wrap` must be true or false"),
+		(() -> ylabel!(f, "y"; wrap = "yes"), "ylabel!: `wrap` must be true or false"),
+		(() -> ylabel!(f, "y"; secondary_y = 1), "ylabel!: `secondary_y` must be true or false"),
+		(() -> xlabel!(f, 3), "xlabel!: the title must be a string"),
+		(() -> xlabel!(sf, "x"; row = 1, col = 1, wrap = 1), "xlabel!: `wrap` must be true or false"),
+		(() -> ylabel!(sf, :y; row = 1, col = 1), "ylabel!: the title must be a string"),
+		(() -> zlabel!(s3, 1.5), "zlabel!: the title must be a string"),
+	)
+		before = (_AX.json(f), _AX.json(sf), _AX.json(s3))
+		err = try
+			call()
+			nothing
+		catch caught
+			caught
+		end
+		@test err isa ArgumentError && startswith(err.msg, prefix)
+		@test (_AX.json(f), _AX.json(sf), _AX.json(s3)) == before
+	end
+	@test xlabel!(f, "time (s)"; wrap = false) === nothing
+	@test _ax_get(_ax_get(_ax_axis(f, :xaxis), :title), :text) == "time (s)"
+end
+
+@testset "v8 r2 axes-style: a reference line on the bars' baseline adds no padding (D26, rendered)" begin
+	js = "return [gd._fullLayout.yaxis.range, gd._fullLayout.xaxis.range];"
+	bars(vals) = plot_bar(["a", "b", "c"], vals)
+	for st in (:default, :ieee)
+		plain = _r2ax_eval(with_style(() -> bars([1.0, 3.0, 2.0]), st), js)[1]
+		on_zero = with_style(st) do
+			f = bars([1.0, 3.0, 2.0]); hline!(f, 0.0); f
+		end
+		@test !_AX._finalize_figure!(on_zero)
+		r = _r2ax_eval(on_zero, js)[1]
+		# The axis starts at the baseline, bars on the spine, as without the line.
+		@test r[1] == 0 && isapprox(r[2], plain[2]; rtol = 1e-9)
+		negative = with_style(st) do
+			f = bars([-1.0, -3.0, -2.0]); hline!(f, 0.0); f
+		end
+		@test _r2ax_eval(negative, js)[1][2] == 0
+		area = with_style(st) do
+			f = plot_area([1.0, 2, 3], [1.0, 3, 2]); hline!(f, 0.0); f
+		end
+		@test _r2ax_eval(area, js)[1][1] == 0
+		# A line beyond the data keeps the V4 padding beyond it.
+		beyond = with_style(st) do
+			f = bars([1.0, 3.0, 2.0]); hline!(f, 5.0); f
+		end
+		top = _r2ax_eval(beyond, js)[1][2]
+		@test top > 5.0 + 0.04 * 5.0
+		# On a scatter the line at 0 is padded like the data.
+		pts = with_style(st) do
+			f = plot_scatter([1.0, 2, 3], [1.0, 3, 2]); hline!(f, 0.0); f
+		end
+		@test _r2ax_eval(pts, js)[1][1] < -0.1
+	end
+end
+
+# Contour label boxes (px) and the axes of every cell.
+const _R2AX_LABELS_JS = """
+	const fl = gd._fullLayout, R = gd.querySelector('.main-svg').getBoundingClientRect(), out = [];
+	gd.querySelectorAll('g.contourlabels text').forEach(function(t) {
+		const r = t.getBoundingClientRect();
+		out.push({text: t.textContent, l: r.left - R.left, r: r.right - R.left, t: r.top - R.top, b: r.bottom - R.top});
+	});
+	const ax = {};
+	Object.keys(fl).forEach(function(k) { if (/^[xy]axis\\d*\$/.test(k)) { const a = fl[k]; ax[k] = {off: a._offset, len: a._length, range: a.range}; } });
+	return {labels: out, axes: ax};
+"""
+
+@testset "v8 r2 axes-style: contour labels clear of NaN gaps, lines cut under labels (D23, vm3-10, rendered)" begin
+	# vm3-10: the gap clip must leave plotly's label-gap clip on the lines.
+	xs = range(0, 4; length = 81); ys = range(0, 2; length = 41)
+	U = [sin(2x) * cos(3y) for x in xs, y in ys]
+	for st in (:default, :ieee)
+		fig = with_style(() -> plot_contour(xs, ys, U; coloring = "lines", showlabels = true, levels = [-0.5, 0.0, 0.5]), st)
+		svg = String(savefig(fig; format = "svg"))
+		clips = [m.captures[1] for m in eachmatch(r"<clipPath class=\"contourlineclip\" id=\"([^\"]+)\"", svg)]
+		@test length(clips) == 1
+		lines = match(r"<g class=\"contourlines\" clip-path=\"url\(#([^)\"]+)\)\"", svg)
+		@test lines !== nothing && lines.captures[1] == only(clips)
+		# One hole per drawn label in the clip path.
+		holes = count("Z", match(r"class=\"contourlineclip\" id=\"[^\"]+\"><path d=\"([^\"]*)\"", svg).captures[1]) - 1
+		@test holes > 0
+	end
+	# D23: no label box over a NaN cell, every label inside the plot area.
+	x = collect(range(0, 4; length = 61)); y = collect(range(0, 3; length = 46))
+	Z = [sin(a) * cos(b) + 0.3a for a in x, b in y]
+	for i in eachindex(x), j in eachindex(y)
+		(hypot(x[i] - 2, y[j] - 1.5) < 0.5 || (x[i] > 3.2 && y[j] > 2.2)) && (Z[i, j] = NaN)
+	end
+	x2 = collect(range(-2, 2; length = 41)); y2 = collect(range(-2, 2; length = 41))
+	Z2 = [hypot(a, b) for a in x2, b in y2]
+	for i in eachindex(x2), j in eachindex(y2)
+		abs(y2[j]) < 0.3 && (Z2[i, j] = NaN)
+	end
+	cases = Any[]
+	for st in (:aps, :default)
+		push!(cases, ("$st fill", with_style(() -> plot_contour(x, y, Z; coloring = "fill", showlabels = true, ncontours = 12), st), x, y, Z, "xaxis", "yaxis"))
+	end
+	cell = with_style(:ieee) do
+		sf = subplots(1, 2)
+		plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+		plot_contour!(sf, x2, y2, Z2; row = 1, col = 2, coloring = "lines", showlabels = true, ncontours = 8)
+		sf
+	end
+	push!(cases, ("ieee cell (1,2)", cell, x2, y2, Z2, "xaxis2", "yaxis2"))
+	within(v, lo, hi) = lo - 1e-9 <= v <= hi + 1e-9
+	for (tag, fig, gx, gy, G, xk, yk) in cases
+		@test !_AX._finalize_figure!(fig)
+		res = _r2ax_eval(fig, _R2AX_LABELS_JS)
+		xa, ya = res["axes"][xk], res["axes"][yk]
+		tox(px) = xa["range"][1] + (px - xa["off"]) / xa["len"] * (xa["range"][2] - xa["range"][1])
+		toy(py) = ya["range"][1] + (ya["off"] + ya["len"] - py) / ya["len"] * (ya["range"][2] - ya["range"][1])
+		xlo, xhi = extrema(xa["range"]); ylo, yhi = extrema(ya["range"])
+		n = 0
+		for label in res["labels"]
+			bx = (tox(label["l"]), tox(label["r"])); by = (toy(label["b"]), toy(label["t"]))
+			within(bx[1], xlo - 10, xhi + 10) || continue     # a label of another cell
+			n += 1
+			inside = all(v -> within(v, xlo, xhi), bx) && all(v -> within(v, ylo, yhi), by)
+			hits = 0
+			for sx in range(bx[1], bx[2]; length = 7), sy in range(by[1], by[2]; length = 5)
+				i = searchsortedlast(gx, sx); j = searchsortedlast(gy, sy)
+				(1 <= i < length(gx) && 1 <= j < length(gy)) || continue
+				any(isnan, (G[i, j], G[i + 1, j], G[i, j + 1], G[i + 1, j + 1])) && (hits += 1)
+			end
+			ok = inside && hits == 0
+			ok || @info "D23 label" tag label["text"] inside hits bx by
+			@test (tag, ok) == (tag, true)
+		end
+		@test n > 0
+	end
+end
+
+@testset "v8 r2 axes-style: log contour labels show data values (numerics-03, rendered)" begin
+	x = collect(range(0, 3; length = 61)); y = collect(range(0, 1; length = 21))
+	U = [exp10(a - 2) for a in x, b in y]            # 0.01 .. 10
+	js = "return Array.from(gd.querySelectorAll('g.contourlabels text')).map(t => t.textContent);"
+	clean(s) = replace(s, "​" => "", "−" => "-")
+	for (levels, coloring) in (([0.05, 0.2, 1, 5], "lines"), ([0.01, 0.1, 1, 10], ""))
+		fig = plot_contour(x, y, U; levels = levels, coloring = coloring, colornorm = :log, showlabels = true)
+		@test !_AX._finalize_figure!(fig)
+		texts = clean.(_r2ax_eval(fig, js))
+		@test !isempty(texts)
+		# Every label is a level written as data (10^-1 reads "10-1" as text).
+		allowed = Set(["0.05", "0.2", "1", "5", "0.01", "10-2", "0.1", "10-1", "10"])
+		ok = all(in(allowed), texts)
+		ok || @info "numerics-03" levels texts
+		@test ok
+	end
+	# The control: linear contours keep plotly's labels.
+	lin = plot_contour(x, y, U; levels = [2, 4, 6, 8], showlabels = true)
+	@test sort(unique(clean.(_r2ax_eval(lin, js)))) == ["2", "4", "6", "8"]
 end

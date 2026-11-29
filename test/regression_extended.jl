@@ -195,7 +195,7 @@ end
 		@test _rx_throws(() -> plot_waterfall(["a", "b"], [1, NaN]; measure = ["relative", "relative"]), "`y[2]`")
 		@test _rx_throws(() -> plot_waterfall(["a", "b"], [1, NaN]), "`y[2]` must be finite")
 		@test _rx_throws(() -> plot_waterfall(["a", "b"], [1]), "`y` must have one entry")
-		@test_throws MethodError plot_waterfall(["a"], [1]; yscale = "log")
+		@test _rx_throws(() -> plot_waterfall(["a"], [1]; yscale = "log"), "plot_waterfall: unsupported keyword argument(s) `yscale`")
 		log_y = plot_scatter([1, 2], [1, 10]; yscale = "log")
 		@test _rx_atomic(log_y, () -> plot_waterfall!(log_y, ["a"], [1]), "logarithmic")
 		matrix = reshape(collect(1.0:4.0), 2, 2)
@@ -687,7 +687,7 @@ end
 				@test _rx_get(coloured, colour_path...) == colour_value
 			end
 			empty === nothing || @test _rx_throws(() -> ctor(empty...), "$(who): `")
-			@test_throws MethodError ctor(data...; no_such_option = 1)
+			@test _rx_throws(() -> ctor(data...; no_such_option = 1), "$(who): unsupported keyword argument(s) `no_such_option`")
 
 			target = ctor(data...)
 			@test mut(target, data...; title = L"New $\beta$", fontsize = 11) === nothing

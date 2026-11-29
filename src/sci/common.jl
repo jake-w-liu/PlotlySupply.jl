@@ -1761,13 +1761,24 @@ const _CMN_DEFAULT_MARKER_EDGE_WIDTH = 1.5
 
 const _CMN_MARKER_SYMBOLS = Ref{Union{Nothing, Set{String}}}(nothing)
 
-# Every symbol name Plotly accepts, from PlotlyBase's bundled plot schema
-# (cached; building it twice concurrently is harmless).
+# platform-deps-r2-01: PlotlyBase's bundled plot schema is plotly.js 2.3.0's,
+# while PlotlySupply renders with plotly.js 2.35.2 (`_PLOTLYJS_VERSION`),
+# whose `marker.symbol` enumeration has these eight values more (read from
+# `Plotly.PlotSchema.get()` of the bundled 2.35.2: symbol_defs.js `arrow`
+# n = 53 and `arrow-wide` n = 54, with their open variants; no dot variants).
+const _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS = (
+	"arrow", "arrow-open", "arrow-wide", "arrow-wide-open", "53", "153", "54", "154",
+)
+
+# Every symbol name the bundled plotly.js accepts: PlotlyBase's schema plus
+# the symbols plotly.js added since (cached; building it twice concurrently
+# is harmless).
 function _cmn_marker_symbol_names()
 	names = _CMN_MARKER_SYMBOLS[]
 	names === nothing || return names
 	schema_values = PlotlyBase.get_plotschema().traces[:scatter][:attributes][:marker][:symbol][:values]
 	names = Set{String}(string(v) for v in schema_values)
+	union!(names, _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS)
 	_CMN_MARKER_SYMBOLS[] = names
 	return names
 end

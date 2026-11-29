@@ -692,6 +692,11 @@ function _mesh2d_colour(
 				# plotly.js widens a degenerate colour range by ±0.5.
 				lo -= 0.5
 				hi += 0.5
+				# errors-inputs-r2-01: at |value| >= 2^53 the ±0.5 rounds
+				# away (one ulp of 1e17 is 16); the range is then one ulp
+				# wide on each side, so the colour bar has limits and the
+				# field its middle colour.
+				lo == hi && (lo = prevfloat(lo); hi = nextfloat(hi))
 			end
 			cmin, cmax = lo, hi
 		end
@@ -758,11 +763,19 @@ function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int)
 		return bins, colours
 	end
 	colours = _sample_colorscale(cm.stops, [(b - 0.5) / ncolors for b in 1:ncolors])
-	width = hi - lo
+	# errors-inputs-r2-01: a constant field of magnitude ≥ 2^53 (a uniform
+	# doping of 1e17) keeps `lo == hi` after the ±0.5 widening (one ulp of
+	# 1e17 is 16), and (v - lo) / 0 was NaN. Every entry then takes the
+	# middle colour, as a constant field of smaller magnitude does. The
+	# halves keep limits of opposite sign near floatmax (±1e308) from
+	# overflowing to Inf / Inf = NaN; halving is exact, so the bins are the
+	# same as with (v - lo) / (hi - lo) elsewhere.
+	half_width = hi / 2 - lo / 2
+	degenerate = !(half_width > 0)
 	for i in 1:n
 		v = cm.tvals[i]
 		isnan(v) && continue
-		t = clamp((v - lo) / width, 0.0, 1.0)
+		t = degenerate ? 0.5 : clamp((v / 2 - lo / 2) / half_width, 0.0, 1.0)
 		bins[i] = min(floor(Int, t * ncolors), ncolors - 1) + 1
 	end
 	return bins, colours
@@ -797,7 +810,7 @@ end
 function _mesh2d_carrier(cm::_Mesh2dColourMap, who::AbstractString)
 	cm.cmin === nothing && return nothing
 	if cm.coloraxis !== nothing
-		return _colorbar_carrier_trace(; cmin = cm.cmin, cmax = cm.cmax, coloraxis = cm.coloraxis, who = who)
+		return _colorbar_carrier_trace(; cmin = cm.cmin, cmax = cm.cmax, coloraxis = cm.coloraxis, log = cm.log, who = who)
 	end
 	return _colorbar_carrier_trace(;
 		stops = cm.stops,
@@ -805,6 +818,7 @@ function _mesh2d_carrier(cm::_Mesh2dColourMap, who::AbstractString)
 		cmax = cm.cmax,
 		showscale = cm.showscale,
 		colorbar = cm.colorbar,
+		log = cm.log,
 		who = who,
 	)
 end

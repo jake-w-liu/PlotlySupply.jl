@@ -227,9 +227,12 @@ using PlotlySupply
 			@test PS._style_mathsize(default) == ""
 			@test_throws ArgumentError PS._style_axis_defaults(default; axis = :z)
 
-			@test PS._style_template(default) === PS._resolve_template(PS._DEFAULT_TEMPLATE[])
+			# The same template content (D25: not the identity of a cached object).
+			tjson(t) = PS.PlotlyBase.JSON.json(t)
+			@test tjson(PS._style_template(default)) == tjson(PS._resolve_template(PS._DEFAULT_TEMPLATE[]))
 			set_default_template!(:plotly_dark)
-			@test PS._style_template(default) === PS._resolve_template(:plotly_dark)
+			@test tjson(PS._style_template(default)) == tjson(PS._resolve_template(:plotly_dark))
+			@test tjson(PS._style_template(default)) != tjson(PS._resolve_template(:plotly_white))
 			@test PS._style_axis_defaults(default)[:linecolor] == "#f2f5fa"
 			set_default_template!(original_template)
 

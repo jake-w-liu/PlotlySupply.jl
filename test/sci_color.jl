@@ -892,3 +892,94 @@ end
 		@test !PSX._finalize_figure!(sf)
 	end
 end
+
+@testset "v8 r2 axes-style: colour fixes (api-index-a-03, numerics-01, o3 log carriers, perf-recolour)" begin
+	PSC = PlotlySupply
+	thrown(f) = try
+		f()
+		nothing
+	catch err
+		err
+	end
+	@testset "colormap keywords are ArgumentErrors (api-index-a-03)" begin
+		for (call, prefix) in (
+			(() -> colormap("viridis"; reversed = true), "colormap: unsupported keyword argument(s) `reversed`"),
+			(() -> colormap("viridis"; bogus = 1), "colormap: unsupported keyword argument(s) `bogus`"),
+			(() -> colormap("viridis"; n = 2.5), "colormap: `n`"),
+			(() -> colormap("viridis"; n = true), "colormap: `n`"),
+			(() -> colormap("viridis"; n = 1), "colormap: `n`"),
+			(() -> colormap("viridis"; reverse = 1), "colormap: `reverse`"),
+		)
+			err = thrown(call)
+			@test err isa ArgumentError && startswith(err.msg, prefix)
+		end
+		@test length(colormap("viridis"; n = 5, reverse = true)) == 5
+	end
+
+	@testset "values on a `levels` boundary take the band above it (numerics-01, rendered)" begin
+		L = collect(range(-1, 1; length = 11))       # 10 bands; matplotlib BoundaryNorm b_i <= v < b_{i+1}
+		n = length(L); k = n - 1
+		expected = [clamp(searchsortedlast(L, v), 1, k) for v in L]
+		band = PSC._sample_colorscale(PSC._colorscale_stops("viridis"; who = "test"), [(b - 0.5) / k for b in 1:k])
+		rgb(s) = (parse(Int, s[2:3]; base = 16), parse(Int, s[4:5]; base = 16), parse(Int, s[6:7]; base = 16))
+		colours = rgb.(band)
+		function drawn(fig)
+			relayout!(fig; margin = attr(l = 0, r = 0, t = 0, b = 0), xaxis = attr(visible = false), yaxis = attr(visible = false))
+			w, h, ch, px = PSC._png_decode(Vector{UInt8}(savefig(fig; format = "png", width = 440, height = 110)))
+			pix(x, y) = Tuple(Int(px[(y * w + x) * ch + c + 1]) for c in 0:2)
+			return [argmin([sum(abs.(pix(round(Int, (i - 0.5) / n * w), h ÷ 2) .- b)) for b in colours]) for i in 1:n]
+		end
+		Z = reshape(L, n, 1) .* ones(1, 2)
+		heat = plot_heatmap(collect(1.0:n), [1.0, 2.0], Z; levels = L, colorscale = "viridis", showscale = false)
+		mesh = plot_pcolormesh(collect(0.0:n), [0.0, 1.0], reshape(L, n, 1); levels = L, colorscale = "viridis", showscale = false)
+		@test drawn(heat) == expected
+		@test drawn(mesh) == expected
+	end
+
+	@testset "a log mesh of one decade joins a log colour axis (o3 log carriers)" begin
+		x = collect(range(0, 4; length = 21)); y = collect(range(0, 2; length = 11))
+		r = range(1, 2; length = 5); th = range(0, pi; length = 9)
+		X = [ri * cos(t) for ri in r, t in th]; Y = [ri * sin(t) for ri in r, t in th]
+		mesh(lo, hi) = [10.0^(lo + (hi - lo) * (i - 1) / 3) for i in 1:4, j in 1:8]
+		heat(lo, hi) = [10.0^(lo + (hi - lo) * a / 4) for a in x, b in y]
+		for (mlo, mhi, hlo, hhi) in ((0, 1, 0, 1), (0, 1, 0, 2)), mesh_first in (false, true)
+			sf = subplots(1, 2; sync = false)
+			steps = [() -> plot_heatmap!(sf, x, y, heat(hlo, hhi); row = 1, col = 1, colornorm = :log),
+				() -> plot_pcolormesh!(sf, X, Y, mesh(mlo, mhi); row = 1, col = 2, colornorm = :log)]
+			foreach(s -> s(), mesh_first ? reverse(steps) : steps)
+			@test shared_colorbar!(sf) === sf
+			@test !PSC._finalize_figure!(sf)
+		end
+		# A linear mesh beside a log heatmap is still refused.
+		sf = subplots(1, 2; sync = false)
+		plot_heatmap!(sf, x, y, heat(0, 1); row = 1, col = 1, colornorm = :log)
+		plot_pcolormesh!(sf, X, Y, mesh(0, 1); row = 1, col = 2, crange = (1, 10))
+		err = thrown(() -> shared_colorbar!(sf))
+		@test err isa ArgumentError && occursin("continuous linear scale", err.msg)
+		# The mark survives a JSON round trip of the carrier.
+		f = plot_pcolormesh(X, Y, mesh(0, 1); colornorm = :log)
+		carrier = only(t for t in f.data if PSC._cbar_is_carrier(t))
+		meta = PSC.PlotlyBase.JSON.parse(PSC.PlotlyBase.JSON.json(carrier.fields[:meta]))
+		@test meta["plotlysupply:clog"] === true
+	end
+
+	@testset "shared_colorbar! parses the colour scale once per build (perf-recolour)" begin
+		M = 19
+		x = Float64[i for j in 0:M for i in 0:M]; y = Float64[j for j in 0:M for i in 0:M]
+		id(i, j) = j * (M + 1) + i + 1
+		T = vcat([[id(i, j) id(i + 1, j) id(i + 1, j + 1); id(i, j) id(i + 1, j + 1) id(i, j + 1)] for j in 0:(M - 1) for i in 0:(M - 1)]...)
+		function grid(ncells)
+			sf = subplots(1, ncells; sync = false)
+			for c in 1:ncells
+				plot_tripcolor!(sf, x, y, T, c .* (x .+ y); row = 1, col = c)
+			end
+			sf
+		end
+		shared_colorbar!(grid(4))
+		cost(ncells) = minimum(sf -> @allocated(shared_colorbar!(sf)), [grid(ncells) for _ in 1:3])
+		one, four = cost(1), cost(4)
+		# Recolouring three more builds costs about what the bins hold, not a
+		# parse of the 256-stop scale per bin (df57553: 23 x the one-build cost).
+		@test four < 8 * one
+	end
+end

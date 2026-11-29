@@ -939,7 +939,7 @@ end
 			@test length(p.data) > 1
 			@test _rf_thrown(() -> mut(p, args...; show = true)) isa ArgumentError
 			@test _rf_thrown(() -> mut(p, args...; bogus_keyword = 1)) isa ArgumentError
-			@test _rf_thrown(() -> ctor(args...; bogus_keyword = 1)) isa Union{ArgumentError, MethodError}
+			@test occursin("unsupported keyword argument(s) `bogus_keyword`", _rfv3_msg(() -> ctor(args...; bogus_keyword = 1)))
 			# Mutator on SubplotFigure cell (2, 2).
 			sf = subplots(2, 2; sync = false)
 			@test mut(sf, args...; row = 2, col = 2, kw...) === sf
@@ -1247,7 +1247,7 @@ end
 		)
 			@test occursin("$(who): `interpolation` must be :nearest or :bilinear", _rfv3_msg(call))
 		end
-		@test _rf_thrown(() -> plot_heatmap(U; interpolation = 1)) isa Union{ArgumentError, MethodError}
+		@test occursin("ArgumentError: plot_heatmap: `interpolation`", _rfv3_msg(() -> plot_heatmap(U; interpolation = 1)))
 		for f in (plot_heatmap, plot_heatmap!, plot_image, plot_image!)
 			@test occursin("interpolation", string(Base.Docs.doc(f)))
 		end
@@ -1438,7 +1438,7 @@ end
 		@test _rf_limit(s, :yaxis2) == (true, 0.5, nothing)
 		# Constructors have no twin.
 		@test occursin("unsupported keyword", _rfv3_msg(() -> plot_pcolormesh(0:4, 0:3, U5; secondary_y = true)))
-		@test _rf_thrown(() -> plot_heatmap(U5; secondary_y = true)) isa MethodError
+		@test occursin("ArgumentError: plot_heatmap: unsupported keyword argument(s) `secondary_y`", _rfv3_msg(() -> plot_heatmap(U5; secondary_y = true)))
 	end
 
 	@testset "Z31 the six tick keywords on every field and mesh function" begin
@@ -1712,4 +1712,25 @@ end
 			@test maximum(p -> abs(hypot(p...) - r), l) < 1e-4 * r
 		end
 	end
+end
+
+@testset "v8 r2 axes-style: contour levels over a span beyond floatmax (errors-inputs-10)" begin
+	X = [1.0, 2.0, 3.0]
+	Zh = [1e308 -1e308 0; 0 1 2; 3 4 5]
+	for call in (() -> plot_contour(X, X, Zh), () -> plot_contour(X, X, Zh; ncontours = 5),
+			() -> plot_contour(X, X, [1.0 2 3; 4 5 6; 7 8 9]; levels = [-1e308, 0, 1e308]))
+		msg = _rfv3_msg(call)
+		@test occursin("ArgumentError: plot_contour: ", msg) && occursin("largest Float64", msg)
+	end
+	# Refused before anything is written.
+	fig = plot_scatter(1:3, 1:3)
+	before = _RF_JSON.json(fig)
+	@test occursin("ArgumentError: plot_contour!: ", _rfv3_msg(() -> plot_contour!(fig, X, X, Zh)))
+	@test _RF_JSON.json(fig) == before
+	# Levels of the user's over such data are drawn.
+	f = plot_contour(X, X, Zh; levels = [0.0, 2.0, 4.0])
+	@test !PlotlySupply._finalize_figure!(f)
+	@test occursin("<svg", String(savefig(f; format = "svg")))
+	# The heatmap of the same data draws (control).
+	@test occursin("<svg", String(savefig(plot_heatmap(X, X, Zh); format = "svg")))
 end

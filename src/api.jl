@@ -7698,7 +7698,8 @@ Set the x-axis title of a `Plot`/`SyncPlot`, of one
   space keeps two words together). 3-D scene titles are never broken.
 
 Throws `ArgumentError` (figure unchanged) for cells without x/y or scene
-axes. Returns `nothing` (`sf` for a SubplotFigure, for chaining).
+axes, for a `label` that is not a string, a `wrap` that is not a `Bool` and
+an unknown keyword. Returns `nothing` (`sf` for a SubplotFigure, for chaining).
 
 # Example
 ```julia
@@ -7710,16 +7711,17 @@ xlabel!(sf, "x (m)"; row = 1, col = 2)
 """
 function xlabel!(
 	fig,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	inset = nothing,
-	wrap::Bool = true,
+	wrap = true,
 	show = nothing,
 	kwargs...,
 )
 	_axes_reject_show(show, "xlabel!")
 	_axes_reject_unknown(kwargs, (:row, :col, :inset, :wrap), "xlabel!")
+	_axes_check_label_args("xlabel!", label; wrap = wrap)
 	_axes_label!(
 		fig,
 		'x',
@@ -7735,16 +7737,17 @@ end
 
 function xlabel!(
 	sf::SubplotFigure,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	inset = nothing,
-	wrap::Bool = true,
+	wrap = true,
 	show = nothing,
 	kwargs...,
 )
 	_axes_reject_show(show, "xlabel!")
 	_axes_reject_unknown(kwargs, (:row, :col, :inset, :wrap), "xlabel!")
+	_axes_check_label_args("xlabel!", label; wrap = wrap)
 	return _transactional_subplot_mutation!(
 		_subplot_xlabel_impl!,
 		sf,
@@ -7808,17 +7811,18 @@ ylabel!(sf, "right"; secondary_y = true)
 """
 function ylabel!(
 	fig,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	inset = nothing,
-	secondary_y::Bool = false,
-	wrap::Bool = true,
+	secondary_y = false,
+	wrap = true,
 	show = nothing,
 	kwargs...,
 )
 	_axes_reject_show(show, "ylabel!")
 	_axes_reject_unknown(kwargs, (:row, :col, :inset, :secondary_y, :wrap), "ylabel!")
+	_axes_check_label_args("ylabel!", label; secondary_y = secondary_y, wrap = wrap)
 	_axes_label!(
 		fig,
 		'y',
@@ -7835,17 +7839,18 @@ end
 
 function ylabel!(
 	sf::SubplotFigure,
-	label::AbstractString;
+	label;
 	row = nothing,
 	col = nothing,
 	inset = nothing,
-	secondary_y::Bool = false,
-	wrap::Bool = true,
+	secondary_y = false,
+	wrap = true,
 	show = nothing,
 	kwargs...,
 )
 	_axes_reject_show(show, "ylabel!")
 	_axes_reject_unknown(kwargs, (:row, :col, :inset, :secondary_y, :wrap), "ylabel!")
+	_axes_check_label_args("ylabel!", label; secondary_y = secondary_y, wrap = wrap)
 	return _transactional_subplot_mutation!(
 		_subplot_ylabel_impl!,
 		sf,
@@ -9322,6 +9327,17 @@ function _stats_check_series(series, who::AbstractString, name::AbstractString)
 		"$(who): `$(name)` has complex values, which Plotly cannot draw; pass " *
 		"real.(v), imag.(v), abs.(v) or angle.(v).",
 	))
+	# errors-inputs-r2-02: a time of day or a duration is no plotly.js
+	# coordinate (it is drawn as equally spaced categories, a Period as
+	# {"value": n} objects that draw nothing), as for the 1-D families.
+	if element_type !== Union{}
+		if element_type <: Union{Dates.Time, Dates.Period}
+			_scat_time_error(who, Symbol(name), element_type)
+		elseif !isconcretetype(element_type)
+			index = findfirst(value -> value isa Union{Dates.Time, Dates.Period}, series)
+			index === nothing || _scat_time_error(who, Symbol(name), typeof(series[index]))
+		end
+	end
 	# A series holds one scalar per sample or bar; arrays inside a series that is
 	# not a vector of vectors (e.g. a vector of matrices) cannot be drawn.
 	array_values = element_type !== Union{} && (
@@ -11020,8 +11036,20 @@ function _scat_legend_errors(error, n::Int)
 	minus = _cmn_mapping_get(error, :symmetric) === false ?
 		_cmn_mapping_get(error, :arrayminus) : plus
 	minus isa AbstractVector || (minus = plus)
-	value(v, i) = i <= length(v) && v[i] isa Real && isfinite(v[i]) ? Float64(v[i]) : 0.0
-	return [value(minus, i) for i in 1:n], [value(plus, i) for i in 1:n]
+	return _scat_legend_error_values(minus, n), _scat_legend_error_values(plus, n)
+end
+
+# mres-03: the `n` error-bar lengths of `v` (0 where `v` has no finite real
+# number), a function barrier: specialised on the concrete vector type, the
+# loop neither boxes nor dispatches per point.
+function _scat_legend_error_values(v::AbstractVector, n::Int)
+	out = Vector{Float64}(undef, n)
+	m = length(v)
+	for i in 1:n
+		value = i <= m ? v[i] : nothing
+		out[i] = value isa Real && isfinite(value) ? Float64(value) : 0.0
+	end
+	return out
 end
 
 # Whether the segment (x1, y1)-(x2, y2) meets the box [u0, u1] x [v0, v1]
@@ -11518,6 +11546,135 @@ function _scat_legend_violin_bandwidth(fields, values::Vector{Float64})
 	return max(1.059 * min(std, iqr / 1.349) * n^(-0.2), span / 100)
 end
 
+# How the blocks of one bar, box or violin trace sit in their slot: the bar
+# mode (`"group"` splits the slot `full` between the `count` groups, `group`
+# is this trace's 0-based group), and whether the value or position axis is
+# logarithmic (coordinates are mapped to log10 there).
+struct _ScatLegendBlockGeometry
+	mode::String
+	full::Float64
+	group::Int
+	count::Int
+	log_values::Bool
+	pos_log::Bool
+end
+
+_scat_legend_span(g::_ScatLegendBlockGeometry, position::Float64, width::Float64) = g.mode == "group" ?
+	(position - g.full / 2 + g.group * g.full / g.count, position - g.full / 2 + (g.group + 1) * g.full / g.count) :
+	(position - width / 2, position + width / 2)
+_scat_legend_to_axis(g::_ScatLegendBlockGeometry, v::Float64) =
+	g.log_values ? (v > 0 ? log10(v) : (v == 0 ? -Inf : NaN)) : v
+_scat_legend_to_position(g::_ScatLegendBlockGeometry, v::Float64) =
+	g.pos_log ? (v > 0 ? log10(v) : NaN) : v
+
+# The rectangles of one bar trace (corner pairs pushed to `us`/`vs`, in axis
+# coordinates), with the running stack sums of "stack"/"relative" modes in
+# `stacked`; `base_field`, `width_field` and `offsets` are the trace's
+# `base`, `width` and `offset` (a number or one per bar), `error` its
+# `_scat_legend_errors`. A function barrier: specialised on the coordinate
+# vectors and the field values, the loop is type-stable.
+function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64},
+	stacked::Dict{Tuple{Symbol, Symbol, Float64}, Tuple{Float64, Float64}}, g::_ScatLegendBlockGeometry,
+	values, positions, horizontal::Bool, pos_key::Symbol, val_key::Symbol, base_field, width_field, offsets, error)
+	n = min(length(values), length(positions))
+	for index in 1:n
+		position, value = Float64(positions[index]), Float64(values[index])
+		(isfinite(position) && isfinite(value)) || continue
+		base = _scat_legend_per_point(base_field, index, 0.0)
+		if g.mode in ("stack", "relative")
+			above, below = get(stacked, (pos_key, val_key, position), (0.0, 0.0))
+			if g.mode == "stack"
+				base = above
+				stacked[(pos_key, val_key, position)] = (above + value, below)
+			elseif value >= 0
+				base = above
+				stacked[(pos_key, val_key, position)] = (above + value, below)
+			else
+				base = below
+				stacked[(pos_key, val_key, position)] = (above, below + value)
+			end
+		end
+		top = base + value
+		lo, hi = minmax(base, top)
+		if error !== nothing
+			minus, plus = error[1][index], error[2][index]
+			value >= 0 ? (hi = max(hi, top + plus); lo = min(lo, top - minus)) :
+				(lo = min(lo, top - plus); hi = max(hi, top + minus))
+		end
+		width = _scat_legend_per_point(width_field, index, g.full)
+		# An explicit `offset` puts the bar at [position + offset,
+		# position + offset + width] in every bar mode (plotly.js).
+		a = if offsets === nothing
+			_scat_legend_span(g, position, width)
+		else
+			left = position + _scat_legend_per_point(offsets, index, -width / 2)
+			(left, left + width)
+		end
+		a = (_scat_legend_to_position(g, a[1]), _scat_legend_to_position(g, a[2]))
+		b = (_scat_legend_to_axis(g, lo), _scat_legend_to_axis(g, hi))
+		(any(isnan, a) || any(isnan, b)) && continue
+		if horizontal
+			push!(us, b[1], b[2])
+			push!(vs, a[1], a[2])
+		else
+			push!(us, a[1], a[2])
+			push!(vs, b[1], b[2])
+		end
+	end
+	return nothing
+end
+
+# The rectangles of one box or violin trace (one per position: the sample
+# range, a violin's kernel tails, and the sample points of `boxpoints`/
+# `points = "all"` beside it), as `_scat_legend_bar_rects!` pushes them.
+function _scat_legend_distribution_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_ScatLegendBlockGeometry,
+	fields, type::String, values, positions, horizontal::Bool)
+	# Samples per position; plotly.js draws one box or violin each.
+	samples = Dict{Float64, Vector{Float64}}()
+	single = length(positions) == 1
+	for index in eachindex(values)
+		position = single ? Float64(positions[1]) :
+			(index <= length(positions) ? Float64(positions[index]) : NaN)
+		value = _scat_legend_to_axis(g, Float64(values[index]))
+		(isfinite(position) && isfinite(value)) && push!(get!(Vector{Float64}, samples, position), value)
+	end
+	points = get(fields, type == "box" ? :boxpoints : :points, "outliers")
+	all_points = points isa AbstractString && points in ("all", "suspectedoutliers")
+	pointpos = something(_scat_legend_number(get(fields, :pointpos, nothing)), all_points ? -1.5 : 0.0)
+	jitter = something(_scat_legend_number(get(fields, :jitter, nothing)), all_points ? 0.3 : 0.0)
+	for (position, drawn) in samples
+		lo, hi = extrema(drawn)
+		if type == "violin"
+			spanmode = string(get(fields, :spanmode, "soft"))
+			bandwidth = _scat_legend_violin_bandwidth(fields, drawn)
+			if spanmode == "manual"
+				given = get(fields, :span, nothing)
+				ends = given isa AbstractVector && length(given) == 2 ? map(_scat_legend_number, given) : (nothing, nothing)
+				lo = something(ends[1], lo - 2 * bandwidth)
+				hi = something(ends[2], hi + 2 * bandwidth)
+			elseif spanmode != "hard"
+				lo, hi = lo - 2 * bandwidth, hi + 2 * bandwidth
+			end
+		end
+		a0, a1 = _scat_legend_span(g, position, g.full)
+		# The sample points of "all": beside the box, `pointpos` half
+		# widths from its centre, spread `jitter` half widths.
+		if all_points
+			half = (a1 - a0) / 2
+			centre = (a0 + a1) / 2 + pointpos * half
+			a0, a1 = min(a0, centre - jitter * half), max(a1, centre + jitter * half)
+		end
+		if horizontal
+			push!(us, Float64(lo), Float64(hi))
+			push!(vs, a0, a1)
+		else
+			push!(us, a0, a1)
+			push!(vs, Float64(lo), Float64(hi))
+		end
+	end
+	return nothing
+end
+
 # The rectangles the bar, box and violin traces `blocks` (`(fields, type,
 # ykey)` in trace order, all on x axis `xkey`) draw, pushed to `series` as one
 # `:rects` series per trace (corner pairs: x a0 a1, y b0 b1, in axis
@@ -11573,98 +11730,34 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		horizontal, pos_key, val_key, log_values, pos_log, values, positions, group = parsed[number]
 		gap_key, gap_default, mode_key, mode_default = _SCAT_LEGEND_BLOCK_LAYOUT[type]
 		gap = something(_scat_legend_number(get(layout.fields, gap_key, nothing)), gap_default)
-		mode = get(layout.fields, mode_key, nothing)
-		mode = mode isa Union{AbstractString, Symbol} && !isempty(String(mode)) ? String(mode) : mode_default
+		mode_value = get(layout.fields, mode_key, nothing)
+		mode = mode_value isa Union{AbstractString, Symbol} && !isempty(String(mode_value)) ?
+			String(mode_value) : String(mode_default)
 		family = (type, pos_key)
-		full = _scat_legend_slot(slots[family]) * (1 - clamp(gap, 0.0, 1.0))
-		count = length(groups[family])
-		span(position, width) = mode == "group" ?
-			(position - full / 2 + group * full / count, position - full / 2 + (group + 1) * full / count) :
-			(position - width / 2, position + width / 2)
-		to_axis(v) = log_values ? (v > 0 ? log10(v) : (v == 0 ? -Inf : NaN)) : v
-		to_position(v) = pos_log ? (v > 0 ? log10(v) : NaN) : v
-		offsets = type == "bar" ? get(fields, :offset, nothing) : nothing
+		geometry = _ScatLegendBlockGeometry(
+			mode,
+			Float64(_scat_legend_slot(slots[family]) * (1 - clamp(gap, 0.0, 1.0))),
+			Int(group),
+			length(groups[family]),
+			Bool(log_values),
+			Bool(pos_log),
+		)
 		us, vs = Float64[], Float64[]
-		push_rect!(a, b) = begin
-			push!(us, a[1], a[2])
-			push!(vs, b[1], b[2])
-		end
+		# mres-03: the per-element loops run in function barriers over the
+		# concretely typed coordinates (with the `Any` locals of this loop they
+		# boxed every bar: 24 allocations and 692 B per bar at 1e6 bars).
 		if type == "bar"
-			n = min(length(values), length(positions))
-			error = _scat_legend_errors(get(fields, horizontal ? :error_x : :error_y, nothing), n)
-			for index in 1:n
-				position, value = positions[index], values[index]
-				(isfinite(position) && isfinite(value)) || continue
-				base = _scat_legend_per_point(get(fields, :base, nothing), index, 0.0)
-				if mode in ("stack", "relative")
-					above, below = get(stacked, (pos_key, val_key, position), (0.0, 0.0))
-					if mode == "stack"
-						base = above
-						stacked[(pos_key, val_key, position)] = (above + value, below)
-					elseif value >= 0
-						base = above
-						stacked[(pos_key, val_key, position)] = (above + value, below)
-					else
-						base = below
-						stacked[(pos_key, val_key, position)] = (above, below + value)
-					end
-				end
-				top = base + value
-				lo, hi = minmax(base, top)
-				if error !== nothing
-					minus, plus = error[1][index], error[2][index]
-					value >= 0 ? (hi = max(hi, top + plus); lo = min(lo, top - minus)) :
-						(lo = min(lo, top - plus); hi = max(hi, top + minus))
-				end
-				width = _scat_legend_per_point(get(fields, :width, nothing), index, full)
-				# An explicit `offset` puts the bar at [position + offset,
-				# position + offset + width] in every bar mode (plotly.js).
-				a = offsets === nothing ? span(position, width) :
-					(position + _scat_legend_per_point(offsets, index, -width / 2),
-						position + _scat_legend_per_point(offsets, index, -width / 2) + width)
-				a = (to_position(a[1]), to_position(a[2]))
-				b = (to_axis(lo), to_axis(hi))
-				(any(isnan, a) || any(isnan, b)) && continue
-				horizontal ? push_rect!(b, a) : push_rect!(a, b)
-			end
+			error = _scat_legend_errors(
+				get(fields, horizontal ? :error_x : :error_y, nothing),
+				min(length(values), length(positions)),
+			)
+			_scat_legend_bar_rects!(
+				us, vs, stacked, geometry, values, positions, Bool(horizontal), pos_key, val_key,
+				get(fields, :base, nothing), get(fields, :width, nothing), get(fields, :offset, nothing), error,
+			)
 			horizontal ? (xpadded = true; xzero = true) : (pads[val_key] = true; push!(zero_keys, val_key))
 		else
-			# Samples per position; plotly.js draws one box or violin each.
-			samples = Dict{Float64, Vector{Float64}}()
-			single = length(positions) == 1
-			for index in eachindex(values)
-				position = single ? positions[1] : (index <= length(positions) ? positions[index] : NaN)
-				value = to_axis(values[index])
-				(isfinite(position) && isfinite(value)) && push!(get!(Vector{Float64}, samples, position), value)
-			end
-			points = get(fields, type == "box" ? :boxpoints : :points, "outliers")
-			all_points = points isa AbstractString && points in ("all", "suspectedoutliers")
-			pointpos = something(_scat_legend_number(get(fields, :pointpos, nothing)), all_points ? -1.5 : 0.0)
-			jitter = something(_scat_legend_number(get(fields, :jitter, nothing)), all_points ? 0.3 : 0.0)
-			for (position, drawn) in samples
-				lo, hi = extrema(drawn)
-				if type == "violin"
-					spanmode = string(get(fields, :spanmode, "soft"))
-					bandwidth = _scat_legend_violin_bandwidth(fields, drawn)
-					if spanmode == "manual"
-						given = get(fields, :span, nothing)
-						ends = given isa AbstractVector && length(given) == 2 ? map(_scat_legend_number, given) : (nothing, nothing)
-						lo = something(ends[1], lo - 2 * bandwidth)
-						hi = something(ends[2], hi + 2 * bandwidth)
-					elseif spanmode != "hard"
-						lo, hi = lo - 2 * bandwidth, hi + 2 * bandwidth
-					end
-				end
-				a0, a1 = span(position, full)
-				# The sample points of "all": beside the box, `pointpos` half
-				# widths from its centre, spread `jitter` half widths.
-				if all_points
-					half = (a1 - a0) / 2
-					centre = (a0 + a1) / 2 + pointpos * half
-					a0, a1 = min(a0, centre - jitter * half), max(a1, centre + jitter * half)
-				end
-				horizontal ? push_rect!((lo, hi), (a0, a1)) : push_rect!((a0, a1), (lo, hi))
-			end
+			_scat_legend_distribution_rects!(us, vs, geometry, fields, type, values, positions, Bool(horizontal))
 			horizontal ? (xpadded = true) : (pads[val_key] = true)
 		end
 		# The position axis is not padded (plotly.js pads only the values).
@@ -12812,13 +12905,7 @@ function _stats_log_histogram_traces(
 	traces = Vector{GenericTrace}(undef, series_count)
 	for index in 1:series_count
 		counts = zeros(Float64, bin_count)
-		binned = 0
-		for position in positions[index]
-			bin = _stats_bin_index(position, start, width, bin_count; closed_end = closed_end)
-			bin == 0 && continue
-			counts[bin] += 1
-			binned += 1
-		end
+		binned = _stats_count_bins!(counts, positions[index], start, width, bin_count, closed_end)
 		if norm == "percent"
 			binned > 0 && (counts .*= 100 / binned)
 		elseif norm == "probability"
@@ -13532,10 +13619,24 @@ end
 
 # One stems trace for a series: `baseline -> y` segments separated by `_GAP`,
 # so a series is drawn by a single trace whatever its length.
+#
+# mres-01, perf-stem: the coordinates are stored with a concrete element type
+# (`Union{Nothing, T}`, `nothing` being the `_GAP`), so every later finalize
+# and mutation scans them without boxing each point (a `Vector{Any}` cost
+# 144 B per stem per mutation). `T` is the element type of the data, or for
+# untyped input (`Vector{Any}`, `Vector{Real}`) the promoted type of its
+# entries (Int and Float64 entries give Float64, Dates stay Dates).
+function _stem_coord_type(v::AbstractVector)
+	T = eltype(v)
+	(isconcretetype(T) || (T isa Union && all(isconcretetype, Base.uniontypes(T)))) && return T
+	isempty(v) && return Any
+	return mapreduce(typeof, promote_type, v)
+end
+
 function _stem_segments(x::AbstractVector, y::AbstractVector, baseline::Real)
 	m = length(y)
-	sx = Vector{Any}(undef, 3m)
-	sy = Vector{Any}(undef, 3m)
+	sx = Vector{Union{Nothing, _stem_coord_type(x)}}(undef, 3m)
+	sy = Vector{Union{Nothing, promote_type(typeof(baseline), _stem_coord_type(y))}}(undef, 3m)
 	for (k, (xv, yv)) in enumerate(zip(x, y))
 		sx[3k - 2] = xv
 		sx[3k - 1] = xv
@@ -13857,7 +13958,9 @@ function plot_stem(
 	ytickformat::AbstractString = "",
 	equalar::Bool = false,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_stem", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stem_impl!(
 		fig,
@@ -14042,7 +14145,9 @@ function plot_bar(
 	bargap = nothing,
 	bargroupgap = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_bar", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_bar!(
 		fig,
@@ -14096,7 +14201,9 @@ function plot_bar(
 	bargap = nothing,
 	bargroupgap = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_bar", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_bar!(
 		fig,
@@ -14217,7 +14324,9 @@ function plot_histogram(
 	opacity::Union{Nothing, Real} = nothing,
 	hatch::Union{AbstractString, AbstractVector{<:AbstractString}} = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_histogram", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_histogram!(
 		fig,
@@ -14323,7 +14432,9 @@ function plot_box(
 	jitter::Union{Nothing, Real} = nothing,
 	pointpos::Union{Nothing, Real} = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_box", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_distribution!(
 		fig,
@@ -14370,7 +14481,9 @@ function plot_box(
 	jitter::Union{Nothing, Real} = nothing,
 	pointpos::Union{Nothing, Real} = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_box", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_distribution!(
 		fig,
@@ -14463,7 +14576,9 @@ function plot_violin(
 	jitter::Union{Nothing, Real} = nothing,
 	pointpos::Union{Nothing, Real} = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_violin", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_distribution!(
 		fig,
@@ -14511,7 +14626,9 @@ function plot_violin(
 	jitter::Union{Nothing, Real} = nothing,
 	pointpos::Union{Nothing, Real} = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_violin", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_distribution!(
 		fig,
@@ -14896,7 +15013,9 @@ function plot_scatterpolar(
 	thetaunit::AbstractString = "",
 	rlabel_angle::Union{Nothing, Real} = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_scatterpolar", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], Layout())
 	_scatterpolar_impl!(
 		fig,
@@ -16205,7 +16324,9 @@ function plot_heatmap(
 	xscale::AbstractString = "",
 	yscale::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_heatmap", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_heatmap_add!(
 		fig,
@@ -16377,6 +16498,12 @@ function _contour_specs(
 		else
 			values = copy(boundaries)
 		end
+		# errors-inputs-10: plotly.js spaces and colours the levels over
+		# end - start, which must be a finite Float64.
+		isfinite(values[end] - values[1]) || throw(ArgumentError(
+			"$(who): the `levels` span $(values[1]) to $(values[end]), wider than the " *
+			"largest Float64 ($(floatmax(Float64))); scale the data and the levels.",
+		))
 		if length(values) >= 2 && _contour_uniform_levels(values)
 			kind = :uniform
 		elseif length(values) >= 2
@@ -16616,6 +16743,19 @@ function _contour_add!(
 		)
 	end
 
+	# errors-inputs-10: automatic levels are plotly.js' nice steps over
+	# zmax - zmin (contour/set_contours.js `autoTicks`); a span beyond the
+	# largest Float64 (data near ±floatmax) builds a figure no renderer
+	# draws ("ax.dtick error: Infinity" at export). Refused before any write.
+	if spec.kind in (:auto, :count)
+		zmin, zmax = get(color.fields, :zmin, nothing), get(color.fields, :zmax, nothing)
+		extent = zmin isa Real && zmax isa Real ? (zmin, zmax) : _cbar_extrema(color.values)
+		(extent === nothing || isfinite(Float64(extent[2]) - Float64(extent[1]))) || throw(ArgumentError(
+			"$(who): the colour range of the data, $(extent[1]) to $(extent[2]), is wider than " *
+			"the largest Float64 ($(floatmax(Float64))), so no contour levels can be " *
+			"spaced over it; scale the data (e.g. `Z ./ 1e300`) or pass `levels`.",
+		))
+	end
 	base = Dict{Symbol, Any}(:x => x, :y => y, :z => transpose(color.values))
 	_field2d_color_trace_fields!(base, color)
 	# Filled contours draw the field: tight/loose `meta`. Line contours are
@@ -16744,6 +16884,10 @@ function _contour_add!(
 			push!(traces, contour(; fields...))
 		end
 	end
+	# numerics-03: the contour traces of colornorm = :log are drawn on log10 of
+	# the data; their line labels show the data values (the patched plotly.js
+	# reads the `meta` flag, src/plotlyjs_compat_asset.jl).
+	(log_norm && showlabels) && foreach(_contour_mark_log_labels!, traces)
 	if carried
 		# One colorbar for the sampled colours (bands or level lines).
 		colorbar = _field2d_colorbar(
@@ -16762,6 +16906,7 @@ function _contour_add!(
 					cmax = carrier_norm.cmax,
 					showscale = showscale !== false,
 					colorbar = colorbar,
+					log = log_norm,
 					who = who,
 				),
 			)
@@ -16773,6 +16918,7 @@ function _contour_add!(
 					cmin = carrier_norm.cmin,
 					cmax = carrier_norm.cmax,
 					coloraxis = axis_id,
+					log = log_norm,
 					who = who,
 				),
 			)
@@ -16830,6 +16976,19 @@ function _contour_add!(
 			color.coloraxis,
 	)
 	return nothing
+end
+
+# numerics-03: mark a contour trace of a `colornorm = :log` call so that its
+# line labels show data values: `meta = Dict(:plotlysupply_loglabels => true)`
+# (read by the patched plotly.js labelFormatter). A native contour counts as a
+# tight field without the field `meta` string; a loose one (`tight = false`)
+# keeps that flag as `:plotlysupply_field => "loose"` (`_fin_field_kind`).
+function _contour_mark_log_labels!(trace::GenericTrace)
+	old = get(trace.fields, :meta, nothing)
+	meta = Dict{Symbol, Any}(:plotlysupply_loglabels => true)
+	old == _FIELD2D_META_LOOSE && (meta[:plotlysupply_field] = "loose")
+	trace.fields[:meta] = meta
+	return trace
 end
 
 # matplotlib's `FixedLocator(levels, nbins = 10)`, the tick locator of a
@@ -16964,7 +17123,10 @@ Levels and lines (spec F26):
 - `dash = ""` (`"dash"`, `"dot"`, `"dashdot"`, ... or `"5px,3px"`).
 - `showlabels::Bool = false`, `labelformat = ""` (d3 format, e.g. `".2f"`).
   Next to a NaN/`missing` gap the lines and fills are clipped to the region
-  with data; the labels are drawn whole.
+  with data; labels are placed off the gap and drawn whole, and every line is
+  cut under its label. Under `colornorm = :log` the labels show the data
+  values (`0.2`, `10⁻¹`), as the colour bar does; `labelformat` then formats
+  the data value.
 
 Colour: `colorscale`, `crange` (alias `zrange`), `cmid`, `colornorm`,
 `showscale`, `colorbar_title`, `colorbar_title_side = :top`,
@@ -17034,7 +17196,9 @@ function plot_contour(
 	xscale::AbstractString = "",
 	yscale::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_contour", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_contour_add!(
 		fig,
@@ -18046,7 +18210,9 @@ function plot_quiver(
 	grid::Union{Nothing, Bool, Symbol} = true,
 	equalar::Bool = true,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_quiver", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_quiver_add!(
 		fig,
@@ -20163,7 +20329,9 @@ function plot_pie(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_pie", kwargs; accepted = nothing)
 	return _extended_slice_plot(
 		pie,
 		"plot_pie",
@@ -20642,7 +20810,9 @@ function plot_sunburst(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_sunburst", kwargs; accepted = nothing)
 	return _extended_hierarchy_plot(
 		sunburst,
 		"plot_sunburst",
@@ -20768,7 +20938,9 @@ function plot_treemap(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_treemap", kwargs; accepted = nothing)
 	return _extended_hierarchy_plot(
 		treemap,
 		"plot_treemap",
@@ -20963,7 +21135,9 @@ function plot_funnel(
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_funnel", kwargs; accepted = nothing)
 	who = "plot_funnel"
 	trace = _extended_funnel_trace(who, x, y; color = color, legend = legend)
 	labels = _extended_cartesian_labels(who; title = title, xlabel = xlabel, ylabel = ylabel)
@@ -21130,7 +21304,9 @@ function plot_funnelarea(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_funnelarea", kwargs; accepted = nothing)
 	return _extended_slice_plot(
 		funnelarea,
 		"plot_funnelarea",
@@ -21319,7 +21495,9 @@ function plot_waterfall(
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_waterfall", kwargs; accepted = nothing)
 	who = "plot_waterfall"
 	trace = _waterfall_trace(who, x, y; measure = measure, legend = legend)
 	labels = _extended_cartesian_labels(who; title = title, xlabel = xlabel, ylabel = ylabel)
@@ -21572,7 +21750,9 @@ function plot_indicator(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_indicator", kwargs; accepted = nothing)
 	who = "plot_indicator"
 	trace = _indicator_trace(
 		who,
@@ -21851,7 +22031,9 @@ function plot_area(
 	ytickformat::AbstractString = "",
 	equalar::Bool = false,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_area", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_area_impl!(
 		fig,
@@ -22002,6 +22184,9 @@ function _ohlc_trace(
 )
 	_extended_require_vector(who, "x", x)
 	_extended_require_nonempty(who, "x", x)
+	# errors-inputs-r2-02: Time/Period periods are drawn as equally spaced
+	# categories; complex or array entries are no positions either.
+	_scat_check_values(x, who, :x)
 	n = length(x)
 	for (name, values) in (("open", open), ("high", high), ("low", low), ("close", close))
 		_extended_require_vector(who, name, values)
@@ -22227,7 +22412,9 @@ function plot_candlestick(
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_candlestick", kwargs; accepted = nothing)
 	return _extended_ohlc_plot(
 		candlestick,
 		"plot_candlestick",
@@ -22433,7 +22620,9 @@ function plot_ohlc(
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_ohlc", kwargs; accepted = nothing)
 	return _extended_ohlc_plot(
 		ohlc,
 		"plot_ohlc",
@@ -22711,10 +22900,29 @@ end
 # outside; plotly's `Lib.findBin` uses the same 1e-9 tolerance. With
 # `closed_end`, the last bin also holds its right edge (numpy's histogram).
 function _stats_bin_index(value::Float64, start::Float64, width::Float64, nbins::Int; closed_end::Bool = false)
-	index = floor(Int, (value - start) / width + 1e-9) + 1
-	1 <= index <= nbins && return index
-	(closed_end && index == nbins + 1 && value <= start + nbins * width + 1e-9 * width) && return nbins
+	# numerics-02: the bin is located in Float64 first, so a sample far
+	# outside the bins (1e300, a 1e17 sample over 1e-3 bins, NaN) is dropped
+	# instead of overflowing `floor(Int, …)`: 1-based index = floor(t) + 1.
+	t = (value - start) / width + 1e-9
+	0 <= t < nbins && return floor(Int, t) + 1
+	(closed_end && nbins <= t < nbins + 1 && value <= start + nbins * width + 1e-9 * width) && return nbins
 	return 0
+end
+
+# mres-04, perf-histlog: the per-sample count of one histogram series into
+# `counts`, a function barrier with concrete argument types, so the loop over
+# 1e6 samples neither boxes nor dispatches per sample. Returns the number of
+# samples counted.
+function _stats_count_bins!(counts::Vector{Float64}, positions::Vector{Float64}, start::Float64,
+	width::Float64, nbins::Int, closed_end::Bool)
+	binned = 0
+	for position in positions
+		bin = _stats_bin_index(position, start, width, nbins; closed_end = closed_end)
+		bin == 0 && continue
+		counts[bin] += 1
+		binned += 1
+	end
+	return binned
 end
 
 const _STATS_HISTNORM_LABELS = Dict(
@@ -23016,7 +23224,9 @@ function plot_histogram2d(
 	colorbar_ticklabels = nothing,
 	coloraxis = nothing,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_histogram2d", kwargs; accepted = nothing)
 	fig = Plot(GenericTrace[], _default_cartesian_layout())
 	_stats_histogram2d!(
 		fig,
@@ -24633,7 +24843,9 @@ function plot_sankey(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_sankey", kwargs; accepted = nothing)
 	who = "plot_sankey"
 	trace = _sankey_trace(who, source, target, value; label = label, node_color = node_color, link_color = link_color)
 	title_text = _extended_label(title, who, "title")
@@ -24858,7 +25070,9 @@ function plot_parcoords(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_parcoords", kwargs; accepted = nothing)
 	who = "plot_parcoords"
 	trace = _parcoords_trace(who, dimensions; line_color = line_color, colorscale = colorscale)
 	title_text = _extended_label(title, who, "title")
@@ -25102,7 +25316,9 @@ function plot_ternary(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_ternary", kwargs; accepted = nothing)
 	who = "plot_ternary"
 	trace = _ternary_trace(who, a, b, c; mode = mode, color = color, legend = legend, marker_size = marker_size)
 	corner = _ternary_axis_labels(who; alabel = alabel, blabel = blabel, clabel = clabel)
@@ -25792,7 +26008,9 @@ function plot_image(
 	tight = true,
 	interpolation = :nearest,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_image", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_image_add!(
 		fig,
@@ -26241,8 +26459,11 @@ _map_numeric_color(color) =
 	all(value -> value isa Real && !(value isa Bool), color)
 
 # The `layout.geo.scope` and `layout.geo.projection.type` values of plotly's
-# schema (PlotlyBase's bundled one); cached on first use.
+# schema (PlotlyBase's bundled one, plotly.js 2.3.0), plus the projection the
+# bundled plotly.js 2.35.2 added since (platform-deps-r2-01: read from its
+# `Plotly.PlotSchema.get()`; the scopes are unchanged); cached on first use.
 const _GEO_ENUMERATIONS = Ref{Any}(nothing)
+const _GEO_PLOTLYJS_EXTRA_PROJECTIONS = ("equal earth",)
 
 function _geo_check_layout_options(who::AbstractString, scope::AbstractString, projection::AbstractString)
 	(isempty(scope) && isempty(projection)) && return nothing
@@ -26250,7 +26471,10 @@ function _geo_check_layout_options(who::AbstractString, scope::AbstractString, p
 		geo = PlotlyBase.get_plotschema().layout[:layoutAttributes][:geo]
 		_GEO_ENUMERATIONS[] = (
 			scope = String[string(v) for v in geo[:scope][:values]],
-			projection = String[string(v) for v in geo[:projection][:type][:values]],
+			projection = unique!(String[
+				(string(v) for v in geo[:projection][:type][:values])...,
+				_GEO_PLOTLYJS_EXTRA_PROJECTIONS...,
+			]),
 		)
 	end
 	known = _GEO_ENUMERATIONS[]

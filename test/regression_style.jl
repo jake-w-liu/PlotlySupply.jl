@@ -274,7 +274,7 @@ end
 				# A dark custom template gets a light frame and a dark legend box.
 				@test _rs_get(fig, :xaxis)[:linecolor] == "#eeeeee"
 				@test _rs_get(fig, :legend)[:bgcolor] == "rgba(5,5,40,0.72)"
-				@test _RS._style_template(PlotStyle()) === _RS._resolve_template(custom)
+				@test _RS_PB.JSON.json(_RS._style_template(PlotStyle())) == _RS_PB.JSON.json(_RS._resolve_template(custom))
 				# set_template! with no template applies the Template default.
 				other = plot_scatter(1:3, 1:3)
 				set_template!(other, :ggplot2)
@@ -796,12 +796,13 @@ end
 			# back to the style's template.
 			named = Plot(GenericTrace[], Layout())
 			named.layout.fields[:template] = " plotly_dark "
-			@test _RS._figure_style_template(named) === _RS._resolve_template(:plotly_dark)
+			tjson(t) = _RS_PB.JSON.json(t)
+			@test tjson(_RS._figure_style_template(named)) == tjson(_RS._resolve_template(:plotly_dark))
 			delete!(named.layout.fields, :template)
 			@test _RS._figure_template(named) === nothing
-			@test _RS._figure_style_template(named) === _RS._resolve_template(:plotly_white)
+			@test tjson(_RS._figure_style_template(named)) == tjson(_RS._resolve_template(:plotly_white))
 			with_style(; template = :ggplot2) do
-				@test _RS._figure_style_template(named) === _RS._resolve_template(:ggplot2)
+				@test tjson(_RS._figure_style_template(named)) == tjson(_RS._resolve_template(:ggplot2))
 			end
 			# Legend font for legends created after construction.
 			@test _RS._style_legend_font() == Dict{Symbol, Any}()

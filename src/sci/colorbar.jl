@@ -1198,7 +1198,7 @@ function _colorbar_edit_coloraxis!(
 	log = any(p.data) do trace
 		slot = _cbar_slot(trace, 0)
 		slot !== nothing && slot.coloraxis == id &&
-			_colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing))
+			_colour_log_trace(trace, slot)
 	end
 	opts = _colour_log_bar_options(opts, log, who)
 	_cbar_apply_options!(bar, opts, _cbar_option_placement(opts, xdomain, ydomain, pad); keep = region === nothing)
@@ -1228,7 +1228,7 @@ function _colorbar_edit_slots!(p::Plot, slots::Vector{_CbarSlot}, opts, who::Abs
 		# fields-01: data-unit ticks on a log colour scale (color.jl).
 		slot_opts = _colour_log_bar_options(
 			opts,
-			_colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing)),
+			_colour_log_trace(trace, slot),
 			who,
 		)
 		_cbar_apply_options!(
@@ -1807,7 +1807,7 @@ function _cbar_slot_norm(p::Plot, trace::GenericTrace, slot::_CbarSlot)
 			all(i -> labels[i] isa AbstractString && labels[i] == _log_tick_label(10.0^Float64(ticks[i])),
 				eachindex(ticks)) &&
 			(any(label -> occursin("<sup>", label), labels) ||
-			 _colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing)))
+			 _colour_log_trace(trace, slot))
 		return (:log, nothing)
 	end
 	scale = _cmn_mapping_get(holder, :colorscale)
