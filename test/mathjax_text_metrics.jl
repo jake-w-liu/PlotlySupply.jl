@@ -20,7 +20,7 @@ using Test, PlotlySupply
 		body = """
 $(PS._EXPORT_RESET_DIV_JS)
     const layout = Object.assign({}, $(prepared.layout_js), {width: $(PS._json_js(w)), height: $(PS._json_js(h))});
-    await Plotly.newPlot(div, $(prepared.data_js), layout, Object.assign({}, $(prepared.config_js)));
+$(PS._export_mathjax_js(prepared))    await Plotly.newPlot(div, $(prepared.data_js), layout, Object.assign({}, $(prepared.config_js)));
     const result = await (async function() { $js })();
     return JSON.stringify(result);
 """

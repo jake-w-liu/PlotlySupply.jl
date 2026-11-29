@@ -75,7 +75,7 @@ function drawn(f,plot,width,height)
         js=PS._guarded_export_script(divid,60.0,"""
 $(PS._EXPORT_RESET_DIV_JS)
     const layout=Object.assign({},$(prepared.layout_js),{width:$(PS._json_js(width)),height:$(PS._json_js(height))});
-    await Plotly.newPlot(div,$(prepared.data_js),layout,Object.assign({},$(prepared.config_js)));
+$(PS._export_mathjax_js(prepared))    await Plotly.newPlot(div,$(prepared.data_js),layout,Object.assign({},$(prepared.config_js)));
     return 'ok';
 """)
         drawing=Base.invokelatest(()->ec.run(win,js))
