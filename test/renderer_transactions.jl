@@ -602,10 +602,11 @@ end
 function _transaction_fixture(;
     register::Bool=false,
     outcomes=Any[],
+    traces=nothing,
 )
     state = _TransactionRendererState(outcomes)
     p = Plot(
-        [
+        traces !== nothing ? traces : [
             scatter(
                 x=[1, 2, 3],
                 y=[10_001, 10_002, 10_003],
@@ -643,7 +644,8 @@ function _transaction_snapshot(p::Plot)
         trace=p.data[1],
         trace_fields=p.data[1].fields,
         layout_fields=p.layout.fields,
-        y=p.data[1][:y],
+        # A pie fixture has no `y` (indexing a missing key returns a new Dict).
+        y=get(p.data[1].fields, :y, nothing),
     )
 end
 
@@ -656,7 +658,7 @@ function _test_transaction_snapshot(p::Plot, snapshot)
     @test p.data[1] === snapshot.trace
     @test p.data[1].fields === snapshot.trace_fields
     @test p.layout.fields === snapshot.layout_fields
-    @test p.data[1][:y] === snapshot.y
+    @test get(p.data[1].fields, :y, nothing) === snapshot.y
 end
 
 function _apply_transaction_operation!(target, operation::Symbol)
@@ -867,10 +869,13 @@ end
         primary = ErrorException(
             "injected-$registered-$operation-full-refresh-failure",
         )
+        # A pie joins a domain figure only (errors-inputs-r2-08).
         p, sp, state = _transaction_fixture(
             ;
             register=registered,
             outcomes=Any[primary, "ok"],
+            traces=operation === :plot_pie ?
+                [GenericTrace("pie"; values=[1, 2], name="old-pie")] : nothing,
         )
         target = registered ? p : sp
         snapshot = _transaction_snapshot(p)
@@ -3055,7 +3060,11 @@ end
             _test_transaction_snapshot(p, snapshot)
             @test _subplot_metadata_snapshot(sf) == metadata
             @test length(state.scripts) == 2
-            @test occursin("Plotly.react", state.scripts[1])
+            # A label is layout-only: it goes out as Plotly.relayout (mres-06).
+            @test occursin(
+                operation === :xlabel ? "Plotly.relayout" : "Plotly.react",
+                state.scripts[1],
+            )
             @test occursin("Plotly.newPlot", state.scripts[2])
             @test occursin("subplot-old-title", state.scripts[2])
             @test !sp._resources.renderer_desynchronized
@@ -5288,14 +5297,14 @@ function _blocking_backend(state::_BlockingRendererState)
     )
 end
 
-function _blocking_fixture(; register::Bool=false)
+function _blocking_fixture(; register::Bool=false, trace=scatter(y=[1, 2, 3]))
     state = _BlockingRendererState(
         true,
         String[],
         Channel{String}(4),
         Channel{Nothing}(4),
     )
-    p = Plot(scatter(y=[1, 2, 3]), Layout(title="blocking-old"))
+    p = Plot(trace, Layout(title="blocking-old"))
     sp = SyncPlot(
         p,
         nothing,
@@ -5799,7 +5808,11 @@ end
 
 @testset "high-level composites wait before touching the live model" begin
     for operation in (:plot_pie, :set_legend)
-        p, sp, state = _blocking_fixture()
+        # A pie joins a domain figure only (a Cartesian Plot rejects it,
+        # errors-inputs-r2-08).
+        p, sp, state = operation === :plot_pie ?
+            _blocking_fixture(; trace=GenericTrace("pie"; values=[1, 2, 3])) :
+            _blocking_fixture()
         first_task =
             @async relayout!(sp; title="serialized-first")
         take!(state.entered)
@@ -5865,8 +5878,10 @@ end
         Channel{String}(4),
         Channel{Nothing}(4),
     )
+    # A trace makes the legend move a layout change the window receives
+    # (an empty figure's legend call changes no layout and sends nothing).
     p = Plot(
-        GenericTrace[],
+        GenericTrace[scatter(y=[1, 2], name="legend-a")],
         Layout(Subplots(rows=1, cols=2)),
     )
     sp = SyncPlot(

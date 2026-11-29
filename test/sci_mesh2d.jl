@@ -456,7 +456,10 @@ const _M2_SQTRI = [1 2 4; 1 4 3]
 		@test _m2_get(fig2.layout.fields[:yaxis], :scaleanchor) === nothing
 		# a mesh cannot go onto a 3-D figure
 		p3 = Plot(_M2_PB.scatter3d(x = [1], y = [1], z = [1]))
-		@test _m2_throws(() -> plot_polygons!(p3, [[0.0, 1.0, 0.5]], [[0.0, 0.0, 1.0]]), "mesh plots draw on Cartesian x/y axes")
+		# The shared Plot kind check (errors-inputs-r2-08) answers first.
+		@test _m2_throws(() -> plot_polygons!(p3, [[0.0, 1.0, 0.5]], [[0.0, 0.0, 1.0]]),
+			"plot_polygons!: this figure is a 3-D scene plot; a Cartesian (x/y) trace cannot be added")
+		@test length(p3.data) == 1
 	end
 
 	@testset "mutators: SyncPlot renderer transactions" begin

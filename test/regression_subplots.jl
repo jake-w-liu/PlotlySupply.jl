@@ -2314,7 +2314,10 @@ _rsp_axis_get(sf, key, name) = get(_rsp_axis(sf, key), name, nothing)
 	@test _rsp_ops(renderer) == ["relayout"]
 	empty!(renderer.scripts)
 	relayout!(sf; yaxis2_type = "log")
-	@test _rsp_ops(renderer) == ["react"]
+	# The group change is layout-only: it goes out as the changed leaves
+	# (Plotly.relayout), not as a re-send of the data (mres-06).
+	@test _rsp_ops(renderer) == ["relayout"]
+	@test occursin("\"log\"", only(renderer.scripts))
 	@test types(sf) == ("log", "log")
 	# Cell keywords are still rejected before anything changes.
 	snapshot = JSON.json(sf.plot)
