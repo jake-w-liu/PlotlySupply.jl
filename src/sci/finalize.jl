@@ -809,6 +809,9 @@ struct _FinContext
 	strict::Bool
 	# The titles each axis showed in this run (`_fin_wrap_axis_titles!`).
 	wrap_seen::Dict{Symbol, Set{String}}
+	# Results of the run that no write of the run changes, keyed by what they
+	# depend on (`_fin_legend_reserve`: the container legends' boxes).
+	memo::Dict{Any, Any}
 end
 
 # Raised by a strict run (`_finalize_figure!(...; strict = true)`) on the
@@ -1164,7 +1167,16 @@ _fin_domain(layout::Layout, key::Symbol) =
 # plotly.js 2.35.2 solves it (plots.js `doAutoMargin`: `f * (L - other - m)
 # + m >= px`): a centred equal-aspect box under a 4 px journal margin whose
 # x labels do not fit below it grows the margin (vm-08).
-function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars)
+#
+# `reserve` (a function of the plot width returning `_fin_legend_reserve`):
+# the strips legends referenced to the container keep at the figure edges,
+# which plotly.js 2.35.2 adds to the
+# margin solved from the pushes (plots.js `doAutoMargin`: a side's reserved
+# px less what the margin holds beyond its largest push, each push with its
+# pad `min(12, margins)`): an `:outside_bottom` legend of a single figure
+# under :ieee drew the plot 43 px shorter than estimated (vm3-05: a y title
+# wrapped for a plot it did not have ran off the page top).
+function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars; reserve = nothing)
 	base = _fin_margins_base(layout)
 	font = _fin_font_size(layout)
 	fields = layout.fields
@@ -1229,7 +1241,82 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 		end
 		r = grow(base.r, overflow)
 	end
-	return (l = l, r = r, t = t, b = b)
+	reserve === nothing && return (l = l, r = r, t = t, b = b)
+	R = reserve(max(W - l - r, 1.0))
+	pad = min(12.0, base.l, base.r, base.t, base.b)
+	largest(pushes) = isempty(pushes) ? 0.0 : maximum(push for (_, push) in pushes) + pad
+	held(m, a, R, S) = R > 0 ? m + max(0.0, R - max(0.0, a - S)) : m
+	return (l = held(l, base.l, R.l, largest(pushes_l)), r = held(r, base.r, R.r, 0.0),
+		t = held(t, base.t, R.t, 0.0), b = held(b, base.b, R.b, largest(pushes_b)))
+end
+
+# The strips (px per side, `(l, r, t, b)`) that the legends of `ctx`'s figure
+# referenced to the container (`xref` or `yref = "container"`: an
+# `:outside_bottom` or `:outside_left` figure legend, `_legend_placement`)
+# reserve at the figure edges, as plotly.js 2.35.2 draws them (legend/draw.js
+# `expandMargin`): the figure edge to the far side of the box, on the side
+# (`y < 0.5` bottom, else top; `x < 0.5` left, else right) of the container
+# axis, of the x axis for a box referenced to the container on both axes
+# only when it is vertical. `Wp` is the plot width a horizontal legend wraps
+# at. A legend that draws nothing (hidden, no entry, or the main legend with
+# one entry while `showlegend` is unset) reserves nothing. Which legends are
+# referenced to the container is read once per run (nothing in a run sets a
+# legend's `xref`/`yref`); the strips once per figure and plot size and the
+# positions of those legends (the caption rule moves a bottom one up).
+_fin_reserve_of(ctx::_FinContext, W::Float64, H::Float64) = Wp -> _fin_legend_reserve(ctx, W, H, Wp)
+
+function _fin_legend_reserve(ctx::_FinContext, W::Float64, H::Float64, Wp::Float64)
+	layout = ctx.p.layout
+	none = (l = 0.0, r = 0.0, t = 0.0, b = 0.0)
+	get(layout.fields, :showlegend, nothing) === false && return none
+	ids = get!(ctx.memo, :container_legends) do
+		found = String[]
+		for (key, value) in layout.fields
+			key isa Symbol || continue
+			name = String(key)
+			(name == "legend" || occursin(r"^legend\d+$", name)) || continue
+			value isa AbstractDict || value isa PlotlyBase.PlotlyAttribute || continue
+			(_fin_string(_cmn_mapping_get(value, :xref)) == "container" ||
+				_fin_string(_cmn_mapping_get(value, :yref)) == "container") && push!(found, name)
+		end
+		found
+	end::Vector{String}
+	isempty(ids) && return none
+	places = Tuple{Any, Any}[(_cmn_mapping_get(get(layout.fields, Symbol(id), nothing), :x),
+		_cmn_mapping_get(get(layout.fields, Symbol(id), nothing), :y)) for id in ids]
+	return get!(ctx.memo, (:legend_reserve, W, H, round(Wp; digits = 1), places)) do
+		out = Dict{Symbol, Float64}(:l => 0.0, :r => 0.0, :t => 0.0, :b => 0.0)
+		for id in ids
+			box = _symbol_dict(get(layout.fields, Symbol(id), nothing))
+			x, y = get(box, :x, nothing), get(box, :y, nothing)
+			(_fin_isfinite_real(x) && _fin_isfinite_real(y)) || continue
+			x, y = Float64(x), Float64(y)
+			id == "legend" && get(layout.fields, :showlegend, nothing) === nothing &&
+				length(_legend_entry_indices(ctx.p, id)) <= 1 && continue
+			size = _legend_box_size(ctx.p, id; wrap = Wp)
+			size === nothing && continue
+			width, height = Float64(size[1]), Float64(size[2])
+			xcontainer = _fin_string(get(box, :xref, nothing)) == "container"
+			ycontainer = _fin_string(get(box, :yref, nothing)) == "container"
+			vertical = something(_fin_string(get(box, :orientation, nothing)), "v") == "v"
+			# plotly's anchors: `auto` is right / bottom past two thirds, centre
+			# / middle within the middle third.
+			xa = something(_fin_string(get(box, :xanchor, nothing)), "auto")
+			ya = something(_fin_string(get(box, :yanchor, nothing)), "auto")
+			xa == "auto" && (xa = x >= 2 / 3 ? "right" : x > 1 / 3 ? "center" : "left")
+			ya == "auto" && (ya = y <= 1 / 3 ? "bottom" : y < 2 / 3 ? "middle" : "top")
+			if !xcontainer || (ycontainer && !vertical)
+				ycontainer || continue
+				top = (1 - y) * H - (ya == "bottom" ? height : ya == "middle" ? height / 2 : 0.0)
+				side, px = y < 0.5 ? (:b, H - top) : (:t, top + height)
+			else
+				left = x * W - (xa == "right" ? width : xa == "center" ? width / 2 : 0.0)
+				side, px = x < 0.5 ? (:l, left + width) : (:r, W - left)
+			end
+			out[side] = max(out[side], px)
+		end
+		(l = out[:l], r = out[:r], t = out[:t], b = out[:b])
+	end
 end
 
 # ---------------------------------------------------------------------------
@@ -2064,7 +2151,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 				item.slot !== nothing && (item.index in moved || item.index in slotted ||
 					(pass == 1 && item.index in hugged)) && continue
 				if unplaced_Hp === nothing
-					m0 = _fin_margins(layout, accs, W, H, domains, Any[])
+					m0 = _fin_margins(layout, accs, W, H, domains, Any[]; reserve = _fin_reserve_of(ctx, W, H))
 					push === nothing || (m0 = _room_grow_margins(m0, push))
 					unplaced_Hp = max(H - m0.t - m0.b, 1.0)
 				end
@@ -2078,7 +2165,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 				push!(bar_boxes, (x = x, xanchor = "left", width = width))
 			end
 		end
-		margins = _fin_margins(layout, accs, W, H, domains, bar_boxes)
+		margins = _fin_margins(layout, accs, W, H, domains, bar_boxes; reserve = _fin_reserve_of(ctx, W, H))
 		push === nothing || (margins = _room_grow_margins(margins, push))
 		Wp = W - margins.l - margins.r
 		Hp = H - margins.t - margins.b
@@ -2455,8 +2542,14 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# 13.5 px short of a wide field whose plot came out 3.6 px taller). The
 	# vertical margins are written as the plan estimated them, so plotly
 	# (which takes the larger of a margin and its push) draws that height.
-	if !isempty(fits) && any(r -> r.owner === :colorbar && r.side === :bottom &&
-			any(k -> k[1] === r.area, keys(fits)), plan.requests)
+	# So for a vertical bar hugging a fitted field: its length is a share of
+	# the plot height plotly draws, and a field narrower than its cell keeps
+	# the fitted height whatever that is (layout-fuzz-r2-04: under :ieee a
+	# cell title and y title left the plot height 9 px past the estimate on
+	# each side, and the bar ran 9 px past the field at both ends).
+	if !isempty(fits) && (any(r -> r.owner === :colorbar && r.side === :bottom &&
+			any(k -> k[1] === r.area, keys(fits)), plan.requests) ||
+			any(fit -> any(item -> _fin_bar_vertical(item.bar), fit.hug), values(fits)))
 		for letter in (:t, :b)
 			est = Float64(getfield(plan.margins, letter))
 			current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
@@ -2768,7 +2861,16 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	# The margins with the push of the axis labels (a `tight_layout!` margin
 	# of 4 px puts the plot area where the labels end, not at 4 px:
 	# optical_cividis wrapped a title that fits).
-	m = _fin_margins(layout, accs, W, H, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	# A legend referenced to the container takes its strip too (vm3-05), at
+	# the fewest rows it can wrap to (the plot width of the base margins): a
+	# y title wrapped to more lines widens the left margin, which wraps a
+	# horizontal legend to more rows, which shortens the plot; counted at the
+	# drawn width, an :aps title went 2 -> 4 lines and its legend to one
+	# column cut by plotly's height cap.
+	base = _fin_margins_base(layout)
+	widest = max(W - base.l - base.r, 1.0)
+	m = _fin_margins(layout, accs, W, H, Dict{Symbol, NTuple{2, Float64}}(), Any[];
+		reserve = _ -> _fin_legend_reserve(ctx, W, H, widest))
 	Wp, Hp = max(W - m.l - m.r, 1.0), max(H - m.t - m.b, 1.0)
 	updates = Dict{Symbol, Any}()
 	wrapped_keys = Symbol[]
@@ -4650,6 +4752,17 @@ function _room_edge_needs(plan::_RoomPlan)
 		list === nothing && continue
 		out[side] += sum(r.px + _ROOM_GAP for r in list)
 	end
+	# A push at an edge where a legend referenced to the container keeps its
+	# strip is drawn inside that strip (`_fin_margins`), unless that legend is
+	# one of the figure's requests there (stacked on the captions).
+	reserve = _fin_legend_reserve(plan.ctx, plan.W, plan.H, plan.Wp)
+	for side in _ROOM_SIDES
+		R = getfield(reserve, Symbol(String(side)[1]))
+		(R > 0 && out[side] > 0) || continue
+		list = get(by_side, (:figure, side), nothing)
+		(list !== nothing && any(r -> startswith(r.key, "figure_legend:"), list)) && continue
+		out[side] += R
+	end
 	return out
 end
 
@@ -4678,7 +4791,7 @@ function _room_build(ctx::_FinContext, accs, bars, W::Float64, H::Float64, aspec
 		compress = nothing, fits = nothing, domains = nothing)
 	layout = ctx.p.layout
 	margins = _fin_margins(layout, accs, W, H,
-		domains === nothing ? Dict{Symbol, NTuple{2, Float64}}() : domains, Any[])
+		domains === nothing ? Dict{Symbol, NTuple{2, Float64}}() : domains, Any[]; reserve = _fin_reserve_of(ctx, W, H))
 	skip = Set{Int}()
 	for (xkey, ykey) in aspect, item in _fin_hug_items(ctx, layout, bars[1], xkey, ykey)
 		push!(skip, item.index)
@@ -6354,7 +6467,7 @@ function _fin_context(fig, live, size, clone_readonly::Bool; strict::Bool = fals
 	end
 	return _FinContext(target, p, sf, readonly, clone_readonly, checked_size,
 		live === nothing ? nothing : collect(Any, live), insets, hosts, Ref{Any}(nothing), Set{Int}(),
-		strict && readonly !== nothing && !clone_readonly, Dict{Symbol, Set{String}}())
+		strict && readonly !== nothing && !clone_readonly, Dict{Symbol, Set{String}}(), Dict{Any, Any}())
 end
 
 """

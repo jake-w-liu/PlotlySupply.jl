@@ -3838,3 +3838,50 @@ end
 		@test title[4] <= drawn["H"] + 0.5
 	end
 end
+
+@testset "D10: the bar of an equal-aspect cell with a cell title is as tall as the field (layout-fuzz-r2-04)" begin
+	# The bar's length is a share of the plot height plotly draws, which the
+	# axis pushes made up to 18 px taller than the fit's estimate under a cell
+	# title: the field kept its fitted height and the bar ran 9 px past it at
+	# both ends (:ieee). The vertical margins are now written as estimated.
+	xx = collect(range(0, 2; length = 8)); yy = collect(range(0, 1; length = 5))
+	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+	for st in (:ieee, :aps, :nature), ylab in (true, false)
+		sf = with_style(st) do
+			sf = subplots(1, 1; sync = false)
+			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 1, equalar = true)
+			ylab && ylabel!(sf, "normalised transmitted power density (a.u.)"; row = 1, col = 1)
+			title!(sf, "(a) mesh"; row = 1, col = 1)
+			sf
+		end
+		@test _sfn_settled(sf)
+		W, H = round.(Int, _SFN._fin_layout_size(_sfn_plot(sf).layout))
+		_sfn_check_aspect_cell(_sfn_render(sf; width = W, height = H, bars = 1), :xaxis, :yaxis)
+	end
+end
+
+@testset "D24: a long y title wraps above an :outside_bottom legend (vm3-05)" begin
+	# A legend referenced to the container reserves its strip at the figure
+	# bottom, which the wrap did not count: the plot was 43 px shorter than
+	# the wrap thought, and an :ieee y title left on one line ran 14 px off
+	# the page top. Counted at the drawn plot width, a wrap to more lines
+	# narrowed the legend to more rows and an :aps title cascaded to four lines.
+	k = collect(0:60)
+	res = [max.(10.0 .^ (-r .* k ./ 10) .* (1 .+ 0.3 .* sin.(k)), 1e-14) for r in (0.8, 1.3, 2.0, 2.9, 4.1)]
+	for st in (:ieee, :aps)
+		f = with_style(st) do
+			plot_scatter(k, res; yscale = "log", legend = ["Jacobi", "Gauss-Seidel", "SOR", "CG", "PCG (ILU)"],
+				xlabel = "Iteration", ylabel = "Relative residual norm ratio r_k/r_0 (l2)")
+		end
+		@test _sfn_settled(f)
+		text = _SFN._fin_title_text(_sfn_axis(f, :yaxis))
+		@test 1 <= count("<br>", text) <= 2
+		drawn = _sfn_export_boxes(f)
+		title = drawn["titles"]["ytitle"]
+		@test title[2] >= -0.5
+		@test title[4] <= drawn["H"] + 0.5
+		# The plot keeps most of the page above the legend: the legend did not
+		# collapse to one column (`axes` holds offset and length).
+		@test drawn["axes"]["yaxis"][2] >= 0.35 * drawn["H"]
+	end
+end
