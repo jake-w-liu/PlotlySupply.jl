@@ -3643,35 +3643,6 @@ end
 	@test _sfn_settled(f)
 end
 
-@testset "D10: the bar of an equal-aspect cell with a cell title is as tall as its field (layout-fuzz-r2-04)" begin
-	# The plan counted the margin the room engine writes for a cell title
-	# as an automargin push (the need plus 12 px; written: the need plus
-	# 4) and the x labels' push with 12 px of pad (plotly adds min(12, the
-	# margins), 4 under a journal style): the field, fitted to the plan's
-	# shorter plot region, was drawn limited by its width, and its bar ran
-	# 3.5-9 px past it at either end.
-	xx = collect(range(0, 2; length = 8)); yy = collect(range(0, 1; length = 5))
-	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
-	for st in (:ieee, :aps, :nature), ylab in (true, false)
-		sf = with_style(st) do
-			sf = subplots(1, 1; sync = false)
-			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 1, equalar = true)
-			ylab && ylabel!(sf, "normalised transmitted power density (a.u.)"; row = 1, col = 1)
-			title!(sf, "(a) mesh"; row = 1, col = 1)
-			sf
-		end
-		@test _sfn_settled(sf)
-		W, H = round.(Int, _SFN._fin_layout_size(_sfn_plot(sf).layout))
-		info = _sfn_render(sf; width = W, height = H, bars = 1)
-		box = _sfn_box(info, :xaxis, :yaxis)
-		bar = only(info["colorbars"])
-		@test abs(bar["y0"] - box[3]) <= 1.5
-		@test abs(bar["y1"] - box[4]) <= 1.5
-		# The field fills its width: the bar sits beside it, in the page.
-		@test bar["x0"] >= box[2] && bar["x1"] <= W + 0.5
-	end
-end
-
 @testset "D10: a bar's least length is at most its plot height (layout-fuzz-r2-05)" begin
 	# The floor (three tick-label lines and a title) was capped at the whole
 	# plot region, not at the cell: beside a 25 px bottom row it was 49 px

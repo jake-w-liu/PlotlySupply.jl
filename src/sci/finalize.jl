@@ -3313,7 +3313,7 @@ function _fin_fit_converged(plan, fit_with)
 	_fin_fits_to_areas!(plan, fits)
 	for _ in 1:_FIN_PUSH_PASSES
 		next = _room_edge_needs(plan)
-		(keys(next) == keys(push) && all(k -> abs(next[k] - push[k]) <= _FIN_FIT_SETTLE_PX, keys(next))) && break
+		all(side -> abs(next[side] - push[side]) <= _FIN_FIT_SETTLE_PX, _ROOM_SIDES) && break
 		push = next
 		fits = fit_with(push)
 		_fin_fits_to_areas!(plan, fits)
@@ -4650,47 +4650,14 @@ function _room_edge_needs(plan::_RoomPlan)
 		list === nothing && continue
 		out[side] += sum(r.px + _ROOM_GAP for r in list)
 	end
-	# A side with decorations placed at the paper edge gets the margin their
-	# writers give it: `_room_margin_updates!` (the slot's reach and
-	# `_ROOM_GAP`, for a decoration plotly does not push the margin for) and
-	# `_lt_hold_pushed_margins!` (the reach and `_FIN_AUTOMARGIN_EXTRA`, for
-	# one it pushes). Counted as a push (the need and plotly's extra), the
-	# margin of a cell title above the top row was 33.8 px in the plan and
-	# 26 px as written and drawn, and the equal-aspect field fitted to the
-	# taller plan was drawn limited by its width, shorter than its bar
-	# (layout-fuzz-r2-04: :ieee, +9 px at either end). Other sides keep the
-	# automargin rule (`_room_grow_margins`).
-	written = Dict{Symbol, Float64}()
-	for request in plan.requests
-		for slot in _room_slots(plan, request.owner, request.key)
-			(slot.area === request.area && slot.side === request.side) || continue
-			if slot.area !== :figure
-				_room_neighbour(plan, plan.areas[slot.area], slot.side) === nothing || continue
-			end
-			paper = slot.side in (:right, :top) ? 1.0 : 0.0
-			inside = abs(slot.edge - paper) * _room_px(plan, slot.side)
-			px = request.margin_pushed ? slot.offset + slot.px - inside + _FIN_AUTOMARGIN_EXTRA :
-				ceil(slot.offset + slot.px + _ROOM_GAP - inside)
-			written[slot.side] = max(get(written, slot.side, 0.0), px)
-		end
-	end
-	for (side, px) in written
-		out[Symbol(side, :_written)] = px
-	end
 	return out
 end
 
-# Margins grown by the px `push` the paper edges need (`_fin_margins` rule):
-# a side's need and plotly's extra, or at least the margin its writers give
-# it (`push[:<side>_written]`, `_room_edge_needs`) when it has one.
+# Margins grown by the px `push` the paper edges need (`_fin_margins` rule).
 function _room_grow_margins(margins, push)
-	grow(m, side) = begin
-		w = get(push, Symbol(side, :_written), nothing)
-		w === nothing || return max(m, w)
-		p = get(push, side, 0.0)
-		p <= 0 ? m : (m > 0 ? max(m, p + _FIN_AUTOMARGIN_EXTRA) : max(m, p))
-	end
-	return (l = grow(margins.l, :left), r = grow(margins.r, :right), t = grow(margins.t, :top), b = grow(margins.b, :bottom))
+	grow(m, p) = p <= 0 ? m : (m > 0 ? max(m, p + _FIN_AUTOMARGIN_EXTRA) : max(m, p))
+	return (l = grow(margins.l, get(push, :left, 0.0)), r = grow(margins.r, get(push, :right, 0.0)),
+		t = grow(margins.t, get(push, :top, 0.0)), b = grow(margins.b, get(push, :bottom, 0.0)))
 end
 
 function _room_new_plan(ctx::_FinContext, accs, bars, W::Float64, H::Float64, margins, aspect, skip)
