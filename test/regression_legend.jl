@@ -333,7 +333,6 @@ import Dates
 		@test line.offset + raise >= PS._LT_TICK_REACH * PS._lt_y_tick_font(plan, plan.areas[:xaxis2], :left) + 1 - 1e-9
 		@test ann(sf, "plotlysupply:title:1:2")[:y] ≈ PS._lt_outside(plan, line.edge, line.offset - PS._ROOM_GAP + raise, :top)
 		@test line.offset == PS._ROOM_GAP
-		@test ann(sf, "plotlysupply:title:1:2")[:yshift] == PS._TEXT_PANEL_GAP
 		set_legend!(sf; row = 1, col = 2, position = (0.5, 1.0), yanchor = "bottom", orientation = :h)
 		lh = PS._legend_box_height(pl(sf), "legend2")
 		@test lh > 16
@@ -353,8 +352,9 @@ import Dates
 		@test ann(sf, "plotlysupply:panel_label:1:1")[:y] ≈ title_y
 		@test !PS._text_restack!(sf)                                             # idempotent
 		# a higher user offset is kept
+		shift0 = get(ann(sf, "plotlysupply:title:1:2"), :yshift, 0)
 		title!(sf, "(b) Ellipse"; row = 1, col = 2, align = :left, offset = (0, 80))
-		@test ann(sf, "plotlysupply:title:1:2")[:yshift] == PS._TEXT_PANEL_GAP + 80
+		@test get(ann(sf, "plotlysupply:title:1:2"), :yshift, 0) - shift0 == 80
 		# entries added later grow the legend and the stack follows
 		plot_scatter!(sf, x, 3x; legend = "a much longer third entry name", row = 1, col = 2)
 		@test PS._legend_box_height(pl(sf), "legend2") >= lh

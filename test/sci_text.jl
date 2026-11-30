@@ -116,13 +116,13 @@ import Dates
 		@test a[:x] == target.xdomain[1] && a[:y] == target.ydomain[2]
 		@test a[:xanchor] == "left" && a[:yanchor] == "bottom" && a[:align] == "left"
 		@test a[:xref] == "paper" && a[:yref] == "paper" && a[:showarrow] === false
-		@test a[:yshift] == PS._TEXT_PANEL_GAP && a[:xshift] == 0
+		# the gap above the frame: drawn, "D25: panel titles and labels keep their gaps (rendered)"
 
 		# replacing, offsets (dx allowed for panel titles), right/centre alignment
 		title!(sf, "(b)"; row = 1, col = 2, align = :right, offset = (2, 3), fontsize = 11, bold = true)
 		a = only(named(sf, "plotlysupply:title:1:2"))
 		@test a[:text] == "<b>(b)</b>" && a[:x] == target.xdomain[2] && a[:xanchor] == "right"
-		@test a[:xshift] == 2 && a[:yshift] == PS._TEXT_PANEL_GAP + 3
+		# `offset` moves it by (2, 3) px: drawn, "D25: ... (rendered)"
 		@test sd(a[:font])[:size] == 11
 		title!(sf, "(c)"; row = 2, col = 1, offset = (5, 0))
 		b = only(named(sf, "plotlysupply:title:2:1"))
@@ -171,7 +171,7 @@ import Dates
 			@test a[:text] == "($(letter))"
 			@test a[:x] == target.xdomain[1] && a[:y] == target.ydomain[2]
 			@test a[:xanchor] == "left" && a[:yanchor] == "bottom"
-			@test a[:yshift] == PS._TEXT_PANEL_GAP && !haskey(a, :xshift)
+			@test !haskey(a, :xshift)
 		end
 		# inside, other corner, other labels, bold, fontsize; replaces the old ones
 		panel_labels!(sf; labels = :ABC, format = "{}.", position = :bottomright, outside = false, bold = true, fontsize = 9)
@@ -181,7 +181,6 @@ import Dates
 		@test a[:text] == "<b>B.</b>"
 		@test a[:x] == target.xdomain[2] && a[:y] == target.ydomain[1]
 		@test a[:xanchor] == "right" && a[:yanchor] == "bottom"
-		@test a[:xshift] == -PS._TEXT_PANEL_GAP && a[:yshift] == PS._TEXT_PANEL_GAP
 		@test sd(a[:font])[:size] == 9
 		panel_labels!(sf; labels = :roman)
 		@test [only(named(sf, "plotlysupply:panel_label:1:$(c)"))[:text] for c in 1:3] == ["(i)", "(ii)", "(iii)"]
@@ -619,8 +618,7 @@ import Dates
 		@test line.offset + entry[3] >= PS._LT_TICK_REACH * PS._lt_y_tick_font(plan, plan.areas[:xaxis], :left) + 1 - 1e-9
 		@test label(1, 1)[:x] == t11.xdomain[1] &&
 			  label(1, 1)[:y] ≈ PS._lt_outside(plan, line.edge, line.offset - PS._ROOM_GAP + entry[3], :top)
-		@test label(1, 1)[:xanchor] == "right" && label(1, 1)[:xshift] == -PS._TEXT_PANEL_GAP
-		@test label(1, 1)[:yanchor] == "bottom" && label(1, 1)[:yshift] == PS._TEXT_PANEL_GAP
+		@test label(1, 1)[:xanchor] == "right" && label(1, 1)[:yanchor] == "bottom"
 		@test ptitle(1, 1)[:x] == t11.xdomain[1] && ptitle(1, 1)[:xanchor] == "left"
 		@test ptitle(1, 1)[:text] == PS._label(L"Mesh, $h = 0.1$"; align = :l)
 		# A centred title leaves the label at the corner.
@@ -634,7 +632,7 @@ import Dates
 		title!(sf, "Error"; row = 1, col = 2, align = :right)
 		panel_labels!(sf; position = :topright)
 		@test label(1, 2)[:x] == cell(sf, 1, 2).xdomain[2]
-		@test label(1, 2)[:xanchor] == "left" && label(1, 2)[:xshift] == PS._TEXT_PANEL_GAP
+		@test label(1, 2)[:xanchor] == "left"
 		@test label(1, 1)[:xanchor] == "right" && !haskey(label(1, 1), :xshift)
 		# A title at the other corner, inside labels and bottom labels stay put.
 		title!(sf, "Mesh"; row = 1, col = 1, align = :right)
@@ -642,8 +640,7 @@ import Dates
 		@test label(1, 1)[:xanchor] == "left" && !haskey(label(1, 1), :xshift)
 		title!(sf, "Mesh"; row = 1, col = 1, align = :left)
 		panel_labels!(sf; outside = false)
-		@test label(1, 1)[:xanchor] == "left" && label(1, 1)[:xshift] == PS._TEXT_PANEL_GAP
-		@test label(1, 1)[:yanchor] == "top"
+		@test label(1, 1)[:xanchor] == "left" && label(1, 1)[:yanchor] == "top"
 		panel_labels!(sf; position = :bottomleft)
 		@test label(1, 1)[:xanchor] == "left" && label(1, 1)[:yanchor] == "top"
 		@test !haskey(label(1, 1), :xshift)
@@ -793,7 +790,7 @@ import Dates
 		end
 		for c in 1:2
 			a = only(named(sf, "plotlysupply:title:1:$(c)"))
-			@test a[:yanchor] == "bottom" && a[:yshift] == PS._TEXT_PANEL_GAP
+			@test a[:yanchor] == "bottom"
 		end
 		set_fonts!(sf; title = 17)
 		@test all(c -> sd(only(named(sf, "plotlysupply:title:1:$(c)"))[:font])[:size] == 17, 1:2)
@@ -829,13 +826,13 @@ import Dates
 		len = Float64(sd(pl(ieee).layout.fields[:yaxis])[:ticklen])
 		@test len ≈ 3.5 * PS._PT_PX
 		em = Float64(sd(pl(ieee).layout.fields[:font])[:size])
-		pad = len + em / 2 + 0.5
 		note!(ieee, 1, 0.5; anchor = :right)
-		@test all(shift(ieee) .≈ (-pad, 0.0))
+		# inward, clear of the ticks (drawn: "D25: annotate! at an axes edge ... (rendered)")
+		@test shift(ieee)[1] <= -(len + 1) && shift(ieee)[2] == 0
 		note!(ieee, 0, 0; anchor = :bottomleft)
-		@test all(shift(ieee) .≈ (pad, pad))
+		@test shift(ieee)[1] >= len + 1 && shift(ieee)[2] >= len + 1
 		note!(ieee, 1, 1)                                       # plotly's automatic anchor: top right
-		@test all(shift(ieee) .≈ (-pad, -pad))
+		@test shift(ieee)[1] <= -(len + 1) && shift(ieee)[2] <= -(len + 1)
 		# no pad: anchored away from the edge, centred on it, inside the
 		# axes, with an arrow, an explicit offset, a raw shift, data coordinates
 		for kw in ((anchor = :left,), (anchor = :center,))
@@ -857,7 +854,7 @@ import Dates
 		# :default: outside ticks of plotly's 5 px, a 1 px frame
 		plain = plot_scatter([0.0, 1.0], [0.0, 1.0])
 		note!(plain, 1, 0.5; anchor = :right)
-		@test all(shift(plain) .≈ (-3.0, 0.0))
+		@test shift(plain)[1] < 0 && shift(plain)[2] == 0
 		# a cell of a grid and its twin y axis with inside ticks on the right
 		sf = subplots(1, 2; sync = false, specs = [Spec() Spec(secondary_y = true)])
 		plot_scatter!(sf, [0.0, 1.0], [0.0, 1.0]; row = 1, col = 2)
@@ -866,23 +863,19 @@ import Dates
 			get(sd(v), :overlaying, nothing) == "y2")
 		relayout!(sf; Symbol(twin, "_ticks") => "inside", Symbol(twin, "_ticklen") => 8)
 		note!(sf, 1, 0.5; row = 1, col = 2, anchor = :right)
-		@test all(shift(sf) .≈ (-(8 + PS._fin_font_size(pl(sf).layout) / 2 + 0.5), 0.0))
+		@test shift(sf)[1] <= -(8 + 1) && shift(sf)[2] == 0                # clear of the twin's 8 px ticks
 		note!(sf, 0, 0.5; row = 1, col = 2, anchor = :left)
-		@test all(shift(sf) .≈ (3.0, 0.0))                       # the left edge has no inside ticks
+		@test 0 < shift(sf)[1] < 8 && shift(sf)[2] == 0          # the left edge has no inside ticks
 	end
 
 	@testset "v7 docs-06: column and row titles keep the panel titles' gap from the frame" begin
 		sf = subplots(2, 2; sync = false, subplot_titles = ["a" "b"; "c" "d"],
 			column_titles = ["\$\\alpha = 1\$", "C2"], row_titles = ["R1", "\$r_2\$"])
 		byname = Dict(a[:name] => a for a in annotations(sf) if haskey(a, :name))
-		gap = PS._TEXT_PANEL_GAP
-		@test byname["plotlysupply:title:1:1"][:yshift] == gap
-		for c in 1:2
-			@test byname["plotlysupply:title!:1:$(c):column"][:yshift] == gap
-		end
-		for r in 1:2
-			@test byname["plotlysupply:title!:$(r):2:row"][:xshift] == gap
-		end
+		@test haskey(byname, "plotlysupply:title:1:1")
+		@test all(c -> haskey(byname, "plotlysupply:title!:1:$(c):column"), 1:2)
+		@test all(r -> haskey(byname, "plotlysupply:title!:$(r):2:row"), 1:2)
+		# the gaps as drawn: "D25: panel titles and labels keep their gaps (rendered)"
 	end
 
 	@testset "v7 perf-04: panel_labels! writes every label in one relayout" begin
@@ -1277,5 +1270,124 @@ import Dates
 		for f in (fig, c, d)
 			@test PS._finalize_figure!(f) === false
 		end
+	end
+
+	# D25: the gaps title!, panel_labels!, subplots(...; column_titles,
+	# row_titles) and annotate! keep, as drawn (the SVG export laid out in the
+	# export window; px from the figure's top-left corner). Each gap is
+	# `_TEXT_PANEL_GAP` plus the half px of the annotation's text box, or the
+	# pad annotate! keeps from the frame and inward ticks; a missing shift
+	# draws the text at 0.5 px.
+	ann_geometry_js = raw"""
+	(function(svgText){
+	var c=document.createElement('div');c.style.position='absolute';c.style.left='0px';c.style.top='0px';
+	c.innerHTML=svgText;document.body.appendChild(c);
+	try{var root=c.querySelector('svg');var R=root.getBoundingClientRect();
+	var b=function(e){var r=e.getBoundingClientRect();return [r.left-R.left,r.top-R.top,r.right-R.left,r.bottom-R.top];};
+	var out={ann:{},plots:[]};
+	c.querySelectorAll('g.annotation').forEach(function(a){var t=a.querySelector('g.annotation-text-g');if(t)out.ann[t.textContent]=b(t);});
+	c.querySelectorAll('g.overplot > g').forEach(function(pg){
+	 var m=/translate\(([-0-9.e]+)[ ,]+([-0-9.e]+)\)/.exec(pg.getAttribute('transform')||'');
+	 var id=/url\(['"]?#([^'")]+)['"]?\)/.exec(pg.getAttribute('clip-path')||'');
+	 var r=id?c.querySelector('clipPath[id="'+id[1]+'"] rect'):null;
+	 if(m&&r){var x=+m[1],y=+m[2];out.plots.push([x,y,x+(+r.getAttribute('width')),y+(+r.getAttribute('height'))]);}});
+	return JSON.stringify(out);}finally{c.remove();}})
+	"""
+	function ann_boxes(fig)
+		svg = String(savefig(fig; format = "svg"))
+		raw = PS._with_export_window(PS._EXPORT_STATE) do ec, app, win, divid
+			Base.invokelatest(() -> ec.run(win, ann_geometry_js * "(" * PS._json_js(svg) * ")"))
+		end
+		return PB.JSON.parse(String(raw))
+	end
+	gap_drawn(g) = PS._TEXT_PANEL_GAP - 0.5 <= g <= PS._TEXT_PANEL_GAP + 1.5
+
+	@testset "D25: panel titles and labels keep their gaps (rendered)" begin
+		# a panel title above its frame, at the left edge
+		sf = grid(2, 2)
+		title!(sf, "(b) err"; row = 1, col = 2, align = :left)
+		b = ann_boxes(sf)
+		t, q = b["ann"]["(b) err"], b["plots"][2]
+		@test gap_drawn(q[2] - t[4]) && abs(t[1] - q[1]) <= 1
+		# `offset = (dx, dy)` moves it by dx right and dy up (px)
+		title!(sf, "(b)"; row = 1, col = 2, align = :right)
+		t0 = ann_boxes(sf)["ann"]["(b)"]
+		@test gap_drawn(q[2] - t0[4]) && abs(t0[3] - q[3]) <= 1
+		title!(sf, "(b)"; row = 1, col = 2, align = :right, offset = (2, 3))
+		t1 = ann_boxes(sf)["ann"]["(b)"]
+		@test abs((t1[3] - t0[3]) - 2) <= 0.5 && abs((t0[4] - t1[4]) - 3) <= 0.5
+		# panel labels above the frames; inside, in the bottom right corner
+		s3 = grid(1, 3)
+		panel_labels!(s3)
+		b = ann_boxes(s3)
+		for (c, text) in enumerate(("(a)", "(b)", "(c)"))
+			l, q = b["ann"][text], b["plots"][c]
+			@test gap_drawn(q[2] - l[4]) && abs(l[1] - q[1]) <= 1
+		end
+		panel_labels!(s3; labels = :ABC, format = "{}.", position = :bottomright, outside = false)
+		b = ann_boxes(s3)
+		for (c, text) in enumerate(("A.", "B.", "C."))
+			l, q = b["ann"][text], b["plots"][c]
+			@test gap_drawn(q[3] - l[3]) && gap_drawn(q[4] - l[4])
+		end
+		# beside a left-aligned title the label goes left of the frame; beside
+		# a right-aligned one at the top right, right of it; inside, past the
+		# frame's corner
+		s4 = grid(1, 2)
+		panel_labels!(s4)
+		title!(s4, "Mesh h"; row = 1, col = 1, align = :left)
+		b = ann_boxes(s4)
+		l, t, q = b["ann"]["(a)"], b["ann"]["Mesh h"], b["plots"][1]
+		@test gap_drawn(q[1] - l[3]) && abs(t[1] - q[1]) <= 1 && abs(l[4] - t[4]) <= 0.5
+		title!(s4, "Err"; row = 1, col = 2, align = :right)
+		panel_labels!(s4; position = :topright)
+		b = ann_boxes(s4)
+		l, q = b["ann"]["(b)"], b["plots"][2]
+		@test gap_drawn(l[1] - q[3]) && gap_drawn(q[2] - l[4])
+		panel_labels!(s4; outside = false)
+		b = ann_boxes(s4)
+		l, q = b["ann"]["(a)"], b["plots"][1]
+		@test gap_drawn(l[1] - q[1]) && gap_drawn(l[2] - q[2])
+		# subplot, column and row titles keep the same gap from the frames
+		s5 = subplots(2, 2; sync = false, subplot_titles = ["a" "b"; "c" "d"], column_titles = ["C1", "C2"],
+			row_titles = ["R1", "R2"])
+		for r in 1:2, c in 1:2
+			plot_scatter!(s5, x, x; row = r, col = c)
+		end
+		b = ann_boxes(s5)
+		plots = sort(b["plots"]; by = q -> (q[2], q[1]))
+		for (text, q) in (("a", plots[1]), ("d", plots[4]), ("C1", plots[1]), ("C2", plots[2]))
+			@test gap_drawn(q[2] - b["ann"][text][4])
+		end
+		for (text, q) in (("R1", plots[2]), ("R2", plots[4]))
+			@test gap_drawn(b["ann"][text][1] - q[3])
+		end
+		@test all(a -> PS._finalize_figure!(a) === false, (sf, s3, s4, s5))
+	end
+
+	@testset "D25: annotate! at an axes edge clears the frame and its inward ticks (rendered)" begin
+		note!(f, x, y; kw...) = annotate!(f, x, y, "note"; coords = :axes, showarrow = false, kw...)
+		# :ieee: ticks inside on all four sides; the note keeps the tick, half
+		# an em and 0.5 px from the frame (10.5 px measured)
+		for (args, sides) in (((1, 0.5, (anchor = :right,)), (:right,)), ((0, 0, (anchor = :bottomleft,)), (:left, :bottom)),
+				((1, 1, (;)), (:right, :top)))
+			ieee = with_style(() -> plot_scatter([0.0, 1.0], [0.0, 1.0]), :ieee)
+			note!(ieee, args[1], args[2]; args[3]...)
+			len = Float64(sd(pl(ieee).layout.fields[:yaxis])[:ticklen])
+			em = Float64(sd(pl(ieee).layout.fields[:font])[:size])
+			b = with_style(() -> ann_boxes(ieee), :ieee)
+			t, q = b["ann"]["note"], only(b["plots"])
+			gaps = Dict(:right => q[3] - t[3], :left => t[1] - q[1], :top => t[2] - q[2], :bottom => q[4] - t[4])
+			for side in sides
+				@test gaps[side] >= len + 1                                       # clear of the inward ticks
+				@test abs(gaps[side] - (len + em / 2 + 0.5)) <= 1.5
+			end
+		end
+		# :default: outside ticks; 3 px (the 1 px frame, 2 px) from the frame
+		plain = plot_scatter([0.0, 1.0], [0.0, 1.0])
+		note!(plain, 1, 0.5; anchor = :right)
+		b = ann_boxes(plain)
+		t, q = b["ann"]["note"], only(b["plots"])
+		@test 2.5 <= q[3] - t[3] <= 4.5
 	end
 end
