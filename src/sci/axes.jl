@@ -2337,29 +2337,6 @@ function _axes_keep_on_one_line(text::AbstractString)
 	return String(take!(out))
 end
 
-# Text of axis `key`'s title and whether it is stored as a bare string.
-function _axes_title_text(axis)
-	title = _cmn_mapping_get(axis, :title)
-	title isa AbstractString && return (String(title), true)
-	text = _cmn_mapping_get(title, :text)
-	return (text isa AbstractString ? String(text) : "", false)
-end
-
-# Font size (px) of axis `key`'s title: its `title.font.size`, else the
-# template's, else plotly's 1.2 x the layout font.
-function _axes_title_font(layout::Layout, key::Symbol)
-	root = _tight_root_font_size(k -> get(layout.fields, k, nothing))
-	template_title = _cmn_mapping_get(_axes_template_entry(layout, Symbol(String(key)[1], "axis")), :title)
-	title = _cmn_mapping_get(get(layout.fields, key, nothing), :title)
-	return _axes_size(
-		title isa AbstractString ? nothing : _cmn_mapping_get(_cmn_mapping_get(title, :font), :size),
-		_axes_size(
-			_cmn_mapping_get(_cmn_mapping_get(template_title, :font), :size),
-			Float64(round(_AXES_TITLE_FONT_FACTOR * root)),
-		),
-	)
-end
-
 # ---------------------------------------------------------------------------
 # F9: axis_equal! / axis_off!
 # ---------------------------------------------------------------------------

@@ -1738,9 +1738,6 @@ function _fin_size_flag(layout::Layout)
 	return isinteger(flag) && 1 <= flag <= 1 + _FIN_SIZE_SEARCHES ? Int(flag) : 0
 end
 
-# Whether the size record of the figure says L11 gave up compressing it.
-_fin_size_abandoned(layout::Layout) = _fin_size_flag(layout) == 1
-
 # `figsize!`: the size is the user's; M3a/L11 never change it.
 _fin_mark_user_size!(layout::Layout) = (_fin_meta_set!(layout, _FIN_SIZE_KEY, "user"); nothing)
 
@@ -2788,6 +2785,12 @@ function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Hp::Fl
 		have = getfield(base, letter)
 		px > have + 0.5 && (updates[Symbol(:margin_, letter)] = ceil(px))
 	end
+	# The plot keeps its least size beside the opposite margin, as for every
+	# other margin the fit writes (layout-fuzz-r2-01: a title wrapped to eight
+	# lines in a 46 px wide cell asked for a 142 px bottom margin under a
+	# 95 px top one at 255 px, and plotly.js failed to draw the export).
+	W, H = _fin_figure_size(ctx, layout)
+	_fin_cap_margin_sum!(layout, updates, W, H)
 	return _fin_relayout!(ctx, updates)
 end
 

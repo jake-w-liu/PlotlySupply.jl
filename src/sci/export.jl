@@ -471,13 +471,6 @@ end
 
 # ── PNG decoding ────────────────────────────────────────────────────
 
-# (width, height) from a PNG's IHDR chunk, which the format requires first.
-function _png_size(bytes::AbstractVector{UInt8})
-	length(bytes) >= 24 && bytes[1:8] == _PNG_SIGNATURE && bytes[13:16] == codeunits("IHDR") ||
-		throw(ArgumentError("savefig: the renderer did not return a PNG image."))
-	return (Int(_read_be_u32(bytes, 17)), Int(_read_be_u32(bytes, 21)))
-end
-
 @inline function _png_paeth(a::Int, b::Int, c::Int)
 	p = a + b - c
 	pa = abs(p - a)

@@ -4757,16 +4757,16 @@ end
 # A coordinate of add_hline!/add_vline!/add_hrect!/add_vrect!: a finite number,
 # a date/category value (String, Date, ...) or a non-empty vector of them (one
 # item per entry, as PlotlyBase's `hline`/`rect` build). `nothing`, `missing`,
-# Bool and non-finite numbers would draw nothing or garbage.
+# Bool, non-finite or complex numbers, Chars, periods, tuples, matrices and
+# other objects would draw nothing or garbage (or reach PlotlyBase as a
+# MethodError).
 function _verb_check_coordinate(value, name::AbstractString, who::AbstractString)
 	values = value isa AbstractVector ? value : (value,)
 	value isa AbstractVector && isempty(value) && throw(ArgumentError(
 		"$(who): `$(name)` is an empty vector; pass at least one coordinate.",
 	))
 	for v in values
-		bad = v === nothing || v === missing || v isa Bool ||
-			(v isa Real && !isfinite(v)) || v isa AbstractVector
-		bad && throw(ArgumentError(
+		_plotly_attr_coordinate(v) || throw(ArgumentError(
 			"$(who): `$(name)` must be a finite number, a date/category value " *
 			"or a vector of them; got $(repr(value)).",
 		))
@@ -4774,15 +4774,32 @@ function _verb_check_coordinate(value, name::AbstractString, who::AbstractString
 	return nothing
 end
 
-function _verb_check_item(item, who::AbstractString)
-	if item isa AbstractDict
-		return PlotlyBase.PlotlyAttribute(Dict{Symbol, Any}(Symbol(k) => v for (k, v) in item))
+# A shape (add_shape!) or image (add_layout_image!) item, validated against
+# the plotly.js attribute schema (names, values, finite coordinates and
+# sizes): a new object holding the checked attributes, so the caller's item is
+# never written. `verb` selects the schema.
+function _verb_check_item(item, who::AbstractString, verb::Symbol = :add_shape!)
+	fields = if item isa AbstractDict
+		item
+	elseif item isa PlotlyBase.Shape || item isa PlotlyBase.PlotlyAttribute
+		item.fields
+	else
+		throw(ArgumentError(
+			verb === :add_layout_image! ?
+				"$(who): expected an image `attr(source = ..., x = ..., y = ..., sizex = ..., " *
+				"sizey = ...)`, a Dict or a vector of them; got $(typeof(item))." :
+				"$(who): expected a `Shape` (`rect(...)`, `line(...)`, `circle(...)`, " *
+				"`path(...)`), an `attr(...)` or a vector of them; got $(typeof(item)).",
+		))
 	end
-	(item isa PlotlyBase.Shape || item isa PlotlyBase.PlotlyAttribute) || throw(ArgumentError(
-		"$(who): expected a `Shape` (`rect(...)`, `line(...)`, `circle(...)`, " *
-		"`path(...)`), an `attr(...)` or a vector of them; got $(typeof(item)).",
-	))
-	return item
+	image = verb === :add_layout_image!
+	checked = _checked_plotly_attributes(
+		pairs(fields),
+		image ? _PLOTLY_IMAGE_SCHEMA : _PLOTLY_SHAPE_SCHEMA,
+		who,
+		image ? "an image" : "a shape",
+	)
+	return item isa PlotlyBase.Shape ? PlotlyBase.Shape(checked) : PlotlyBase.PlotlyAttribute(checked)
 end
 
 # The items a verb adds, built and validated before anything changes:
@@ -4807,25 +4824,37 @@ function _verb_layout_items(verb::Symbol, who::AbstractString, args, kwargs)
 			"$(join(("`$(k)`" for k in keys(kwargs)), ", ")); set the attributes " *
 			"on the $(verb === :add_shape! ? "shape" : "image") itself.",
 		))
-		args[1]
+		raw = args[1] isa AbstractVector ? args[1] : (args[1],)
+		isempty(raw) && throw(ArgumentError("$(who): nothing to add (an empty vector)."))
+		return key, direction, Any[_verb_check_item(item, who, verb) for item in raw]
 	else
 		for (value, name) in zip(args, names)
 			_verb_check_coordinate(value, name, who)
 		end
+		# The keywords style the items: plotly shape attributes with valid
+		# values (D5: a misspelt `line_colour` must not silently do nothing);
+		# the geometry is the verb's (its coordinates, the cell's axes).
+		style = _checked_plotly_attributes(
+			pairs(kwargs), _PLOTLY_SHAPE_SCHEMA, who, "a shape";
+			geometry = (:type, :path, :x0, :x1, :y0, :y1),
+			geometry_reason = "set by the verb from its coordinate argument(s) and the target cell",
+		)
 		if verb === :add_hline!
-			PlotlyBase.hline(args[1]; kwargs...)
+			PlotlyBase.hline(args[1])
 		elseif verb === :add_vline!
-			PlotlyBase.vline(args[1]; kwargs...)
+			PlotlyBase.vline(args[1])
 		elseif verb === :add_hrect!
-			PlotlyBase.rect(0, 1, args[1], args[2]; kwargs...)
+			PlotlyBase.rect(0, 1, args[1], args[2])
 		else
-			PlotlyBase.rect(args[1], args[2], 0, 1; kwargs...)
+			PlotlyBase.rect(args[1], args[2], 0, 1)
 		end
 	end
 	raw = base isa AbstractVector ? base : (base,)
 	isempty(raw) && throw(ArgumentError("$(who): nothing to add (an empty vector)."))
-	items = Any[_verb_check_item(item, who) for item in raw]
-	return key, direction, items
+	for item in raw
+		_merge_plotly_attributes!(item.fields, deepcopy(style))
+	end
+	return key, direction, collect(Any, raw)
 end
 
 _verb_domain_ref(current, axis::AbstractString) =
@@ -5017,7 +5046,10 @@ const _VERB_PLACEMENT_DOCS = Dict(
 
 const _VERB_ATTRIBUTE_DOCS =
 	"`attributes...` are shape attributes (`line_color = \"red\"`, " *
-	"`line_dash = \"dash\"`, `fillcolor`, `opacity`, `layer`, ...); a vector of " *
+	"`line_dash = \"dash\"`, `fillcolor`, `opacity`, `layer`, ...), checked " *
+	"against plotly.js's shape schema: an unknown or misspelt name, a value of " *
+	"the wrong kind and a geometry attribute (`type`, `path`, `x0`, ..., `y1`: set " *
+	"from the coordinates and the cell) are `ArgumentError`s. A vector of " *
 	"coordinates adds one shape per entry."
 
 for (verb, _, _, names) in _VERB_LAYOUT_ITEM_VERBS
@@ -5026,7 +5058,9 @@ for (verb, _, _, names) in _VERB_LAYOUT_ITEM_VERBS
 	whole_item = verb in (:add_shape!, :add_layout_image!)
 	attrs = whole_item ? "" : ", attributes..."
 	attribute_doc = whole_item ?
-		"The item is given whole; attribute keywords are an `ArgumentError`." :
+		"The item is given whole; attribute keywords are an `ArgumentError`, and " *
+		"its attributes are checked against plotly.js's $(verb === :add_shape! ? "shape" : "image") " *
+		"schema (names, values, finite coordinates and sizes)." :
 		_VERB_ATTRIBUTE_DOCS
 	placement = _VERB_PLACEMENT_DOCS[verb]
 	doc = """
@@ -5044,8 +5078,9 @@ for (verb, _, _, names) in _VERB_LAYOUT_ITEM_VERBS
 	  of inset `k` (`row`/`col` may then be omitted).
 	- $(attribute_doc)
 
-	`xref`/`yref`, `show`, an unknown cell, a non-Cartesian cell, `nothing`/`NaN`
-	coordinates and the wrong number of arguments are `ArgumentError`s; the
+	`xref`/`yref`, `show`, an unknown cell, a non-Cartesian cell, `nothing`/`NaN`/`Inf`
+	coordinates (and values that are not numbers, dates or categories), invalid
+	attributes and the wrong number of arguments are `ArgumentError`s; the
 	figure is then unchanged. Returns `sf`.
 
 	# Example
@@ -9097,32 +9132,6 @@ function _auto_xvalues(y; who::AbstractString = "")
 	return 0:(length(y) - 1)
 end
 
-# Apply a `showlegend` keyword (`nothing`, a Bool, or one entry per trace) to
-# one trace or a vector of traces. `nothing` entries leave a trace unchanged;
-# surplus vector entries are ignored, as for the other per-series keywords.
-function _apply_showlegend!(trace, showlegend)
-	showlegend === nothing && return
-	if trace isa AbstractVector
-		if showlegend isa Bool
-			for t in trace
-				t.showlegend = showlegend
-			end
-		elseif showlegend isa AbstractVector
-			for (t, value) in zip(trace, showlegend)
-				value === nothing || (t.showlegend = value)
-			end
-		end
-	else
-		if showlegend isa Bool
-			trace.showlegend = showlegend
-		elseif showlegend isa AbstractVector && !isempty(showlegend)
-			value = first(showlegend)
-			value === nothing || (trace.showlegend = value)
-		end
-	end
-	return nothing
-end
-
 # Common Cartesian keywords of a constructor (`apply_template = true`) or
 # mutator (`apply_template = false`, usually `refresh = true`), applied through
 # the D7 primitives (src/sci/base.jl) to the PRIMARY axes (`xaxis`/`yaxis`, or
@@ -9774,6 +9783,22 @@ end
 # 100 000 bins: 25 per pixel of a 4K display's 3840 px width; the measured
 # cost is about 330 bytes per declared bin (33 MB at the bound).
 const _STATS_MAX_BINS = 100_000
+# 2-D histograms: 10^7 cells, about the 8.3 million pixels of a 4K display
+# (3840 x 2160); measured about 10 bytes per declared cell when Julia bins
+# (numerics-04: 95 MB at 3000 x 3000), 0.1 GB at the bound.
+const _STATS_MAX_BINS_2D = 10_000_000
+
+# `nbinsx`/`nbinsy`: an approximate bin count (0 = automatic). The work grows
+# with the count asked for, not the data (numerics-04: 1000 samples and
+# `nbinsx = 10^6` allocated 240 MB), so it has the bound of explicit `bins`.
+function _stats_nbins(value::Integer, who::AbstractString, name::AbstractString)
+	count = _stats_count(value, who, name)
+	count <= _STATS_MAX_BINS || throw(ArgumentError(
+		"$(who): `$(name)` = $(count) asks for more bins than the $(_STATS_MAX_BINS) " *
+		"supported (a figure cannot show more).",
+	))
+	return count
+end
 
 function _stats_bins_attr(bins)
 	return attr(Dict{Symbol, Any}(
@@ -10154,6 +10179,34 @@ function _scat_checked_range(range, who::AbstractString, name::AbstractString)
 	return checked
 end
 
+# errors-inputs-r2-08: a Plot is one subplot. A mutator that adds traces of
+# subplot kind `kind` (Cartesian `:xy`, `:polar`, `:domain` for pies, ...) to a
+# Plot that already holds traces of another kind would draw its axes over
+# them (Cartesian axes across a 3-D scene, a polar or a pie), so it is an
+# ArgumentError before anything changes, as `plot_surface!` on a Cartesian
+# Plot already is and as every SubplotFigure cell checks its kind. An empty
+# figure (a constructor's, or the scratch figure of a SubplotFigure
+# delegate) takes any kind.
+const _PLOT_SUBPLOT_KIND_NAMES = Dict{Symbol, String}(
+	:xy => "Cartesian (x/y)", :scene => "3-D scene", :polar => "polar",
+	:domain => "pie/domain", :ternary => "ternary", :geo => "geographic map",
+	:map => "tile map", :mapbox => "tile map", :smith => "Smith chart",
+)
+
+function _check_plot_subplot_kind(fig, kind::Symbol, who::AbstractString)
+	fig isa SubplotFigure && return nothing
+	p = _plot_obj(fig)
+	isempty(p.data) && return nothing
+	current, _ = _cmn_plot_kind(p)
+	current === kind && return nothing
+	name(k) = get(_PLOT_SUBPLOT_KIND_NAMES, k, String(k))
+	throw(ArgumentError(
+		"$(who): this figure is a $(name(current)) plot; a $(name(kind)) trace cannot be " *
+		"added to it (its axes would be drawn over the existing ones). Put each kind in " *
+		"its own cell of a SubplotFigure (`subplots(...; specs = ...)`) or in a new figure.",
+	))
+end
+
 # Validate the common Cartesian keywords of a scatter-family (and statistics
 # and lines.jl) call before its first write, through the shared key-based
 # primitives of src/sci/base.jl and src/sci/common.jl, so every family checks
@@ -10184,6 +10237,7 @@ function _scat_validate_cartesian_options(
 	yticks = nothing,
 	yticklabels = nothing,
 )
+	_check_plot_subplot_kind(fig, :xy, who)
 	primary_y = ykey === :yaxis
 	xrange = _scat_range_arg(xrange)
 	yrange = _scat_range_arg(yrange)
@@ -13206,7 +13260,7 @@ function _stats_histogram!(
 	orientation = _stats_orientation(o.orientation, who)
 	histnorm = _stats_choice(o.histnorm, _STATS_HISTNORMS, who, "histnorm")
 	barmode = _stats_choice(o.barmode, _STATS_BARMODES, who, "barmode")
-	nbins = _stats_count(o.nbinsx, who, "nbinsx")
+	nbins = _stats_nbins(o.nbinsx, who, "nbinsx")
 	bins = _stats_bins(o.bins, who)
 	(bins !== nothing && nbins > 0) && throw(ArgumentError(
 		"$(who): pass either `nbinsx` (an approximate bin count) or `bins` (explicit " *
@@ -14823,6 +14877,7 @@ function _scatterpolar_impl!(
 	rotation::Union{Nothing, Real} = nothing,
 	thetaunit::AbstractString = "",
 )
+	constructor || _check_plot_subplot_kind(fig, :polar, who)
 	# vm-06: the best-position rule as for the scatter family (scored against
 	# the polar data and its angular and radial tick labels).
 	legend_state = constructor ? :none : _scat_legend_state(fig)
@@ -20207,6 +20262,7 @@ function _extended_cartesian_append!(
 	reveal_x_axis::Bool = false,
 	ticks = _EXTENDED_NO_TICKS,
 )
+	_check_plot_subplot_kind(fig, :xy, who)
 	_validate_cartesian_options(
 		fig,
 		who;
@@ -20328,6 +20384,7 @@ function _extended_slice_append!(
 	height,
 	fontsize,
 )
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _pie_trace(constructor, who, values; labels = labels, colors = colors, hole = hole)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
@@ -20777,6 +20834,9 @@ function _extended_hierarchy_append!(
 	height,
 	fontsize,
 )
+	# A sunburst/treemap is drawn on a domain: not over Cartesian axes, a
+	# scene or a polar plot of the same figure (errors-inputs-r2-08).
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _hierarchy_trace(
 		constructor,
 		who,
@@ -23084,8 +23144,12 @@ function _stats_histogram2d!(
 		"$(who): `x` and `y` must have the same length (one (x, y) sample per entry); " *
 		"got $(length(x)) and $(length(y)).",
 	))
-	nbinsx = _stats_count(o.nbinsx, who, "nbinsx")
-	nbinsy = _stats_count(o.nbinsy, who, "nbinsy")
+	nbinsx = _stats_nbins(o.nbinsx, who, "nbinsx")
+	nbinsy = _stats_nbins(o.nbinsy, who, "nbinsy")
+	nbinsx * nbinsy <= _STATS_MAX_BINS_2D || throw(ArgumentError(
+		"$(who): `nbinsx` x `nbinsy` = $(nbinsx) x $(nbinsy) asks for $(nbinsx * nbinsy) " *
+		"cells; at most $(_STATS_MAX_BINS_2D) are supported (a figure cannot show more).",
+	))
 	histnorm = _stats_choice(o.histnorm, _STATS_HISTNORMS, who, "histnorm")
 	norm = _normalize_colornorm(o.colornorm, who)
 	coloraxis = o.coloraxis === nothing ? nothing : _normalize_coloraxis(o.coloraxis, who)
