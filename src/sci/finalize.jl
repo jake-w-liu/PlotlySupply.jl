@@ -4804,11 +4804,17 @@ _room_bar_key(item::_FinBar) = item.coloraxis !== nothing ? "coloraxis:$(item.co
 # grown ones; with the margin set beforehand both match).
 const _FIN_MARGIN_FIRST_SUBPLOT = r"^(geo|map|mapbox)([2-9]|[1-9][0-9]+)?$"
 
-# The math title annotation of a bar (`_cbar_find_title_annotation`).
+# The math title annotation of a bar (`_cbar_find_title_annotation`). The
+# trace bars of one plot area share the area's one annotation, which belongs
+# to the first of them (`_fin_title_bar_owners`, as `_fin_title_annotations`
+# places it): the others have none (vm3-06: room for the title was kept above
+# each of three bars side by side, a blank band of 3 title heights).
 function _fin_bar_title_annotation(p::Plot, item::_FinBar)
 	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
 	key === nothing && return nothing
-	return _cbar_find_title_annotation(p, key)
+	found = _cbar_find_title_annotation(p, key)
+	(found === nothing || item.coloraxis !== nothing) && return found
+	return get(_fin_title_bar_owners(p), key, item.index) == item.index ? found : nothing
 end
 
 # Px a horizontal bar's title reaches above its `y` (`title_side = :top`): a

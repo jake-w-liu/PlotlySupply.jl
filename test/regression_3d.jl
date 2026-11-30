@@ -2254,9 +2254,9 @@ $(PS._EXPORT_RESET_DIV_JS)
 		x = [i / n for j in 0:n for i in 0:n]; y = [j / n for j in 0:n for i in 0:n]
 		tris = reduce(vcat, [[node(i, j) node(i + 1, j) node(i + 1, j + 1); node(i, j) node(i + 1, j + 1) node(i, j + 1)]
 			for j in 0:(n - 1) for i in 0:(n - 1)])
-		function slabs()
+		function slabs(count = 3)
 			f = nothing
-			for z0 in (0.2, 0.5, 0.8)
+			for z0 in (0.2, 0.5, 0.8)[1:count]
 				val = [sin(3sum(x[tris[t, :]]) / 3) * (1 + z0) for t in axes(tris, 1)]
 				kw = (colorscale = "viridis", crange = (-2, 2), edgecolor = "")
 				if f === nothing
@@ -2285,6 +2285,11 @@ $(PS._EXPORT_RESET_DIV_JS)
 			@test PS._s3_drawn_score(f, :scene) == (0, 0.0)
 			# The math title belongs to the first bar (df57553: the last).
 			@test title_x(f) == first_bar_x(f)
+			# vm3-06: room for that one title is kept once, as for one bar
+			# (df57553 kept it above each bar: a top margin of 82 px against
+			# 30 under :ieee, a blank band of a third of the page).
+			one = with_style(() -> slabs(1), style)
+			@test drawn(f, size_js)[3] <= drawn(one, size_js)[3] + 1
 		end
 		f = with_style(slabs, :nature)
 		figsize!(f, :nature; columns = 2)
