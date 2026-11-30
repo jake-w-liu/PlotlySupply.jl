@@ -1796,6 +1796,36 @@ const _S3_LABEL_MARGIN_PX = 2.0
 # reads the same record (the constants without it).
 const _S3_PADS_KEY = Symbol("plotlysupply:gl3d")
 const _S3_GL_DEFAULT_PADS = (_S3_GL_TICK_PAD, _S3_GL_LABEL_PAD)
+# Set while a figure is framed for a renderer without the patch
+# (`_s3_stock_copy`): the fit then keeps gl-axes's constants.
+const _S3_STOCK_PADS = Base.ScopedValues.ScopedValue{Bool}(false)
+
+"""
+	_s3_stock_copy(p::Plot; size = nothing, pan = true) -> Plot
+
+`p` as a Plotly.js without PlotlySupply's patch draws it cleanly: the
+figures the text/html and `application/vnd.plotly.v1+json` displays
+(notebooks, VS Code, Documenter pages) and `savefig(...; format = "json")`
+hand to the stock plotly.js 2.35.2 (O10). Such a renderer ignores the label
+pads recorded in `layout.meta["plotlysupply:gl3d"]` and draws gl-axes's
+constants, so a scene framed for compact pads loses axis titles past its
+viewport (the z title of an `:ieee` surface, the titles of a 1x3 scene
+grid). When `p` records compact pads, a copy with a layout of its own (the
+traces are shared, never copied or changed) is framed again with the
+constants (`_S3_STOCK_PADS`; titles PlotlySupply draws itself are paper
+annotations, which every renderer draws alike) for `size` and `pan` as
+`_s3_finalize_scenes!` takes them, and returned; otherwise `p` itself. `p`
+is not changed.
+"""
+function _s3_stock_copy(p::Plot; size = nothing, pan::Bool = true)
+	record = _s3_pads_record(p.layout)
+	(record === nothing || isempty(record)) && return p
+	copy_plot = Plot(copy(p.data), deepcopy(p.layout), p.frames; config = p.config)
+	Base.ScopedValues.with(_S3_STOCK_PADS => true) do
+		_with_figure_style(() -> _s3_finalize_scenes!(copy_plot, size; pan = pan), copy_plot)
+	end
+	return copy_plot
+end
 
 function _s3_pads_record(layout::Layout)
 	meta = get(layout.fields, :meta, nothing)
@@ -2499,6 +2529,11 @@ end
 const _S3_TITLE_HIDDEN = " "
 const _S3_OWN_LADDER = ((1.0, false), (1.0, true), (0.9, true), (0.8, true), (0.7, true))
 const _S3_OWN_STEP_PX = 2.0
+# Clear px kept between a title PlotlySupply draws and the tick labels: the
+# label rectangles hold the glyphs edge to edge, and a title pushed only to
+# touch them (`_S3_LABEL_TOUCH_PX`) read as one run with a tick label
+# (int-2: the rotated "v (V)" ran into the z tick "-0.5" under :nature).
+const _S3_OWN_CLEAR_PX = 2.0
 const _S3_OWN_MAX_PUSH_PX = 400.0
 # An edge that projects shorter than this many title font sizes carries its
 # title horizontally.
@@ -2582,13 +2617,13 @@ function _s3_place_titles(labels, geoms, ticks, centroid, scale::Float64, wrap::
 			at = (center[1] + push_px * n[1], center[2] + push_px * n[2])
 			quad = _s3_text_quad(at, t, half_len, half_thick)
 			push_px >= _S3_OWN_MAX_PUSH_PX && break
-			any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks) || break
+			any(tick -> _s3_quads_intersect(quad, tick; tolerance = -_S3_OWN_CLEAR_PX), ticks) || break
 			push_px += _S3_OWN_STEP_PX
 		end
 		push!(titles, _S3Title(a, at, rad2deg(atan(t[2], t[1])), size, text, lines))
 		push!(quads, quad)
 	end
-	ok = all(quad -> !any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks), quads)
+	ok = all(quad -> !any(tick -> _s3_quads_intersect(quad, tick; tolerance = -_S3_OWN_CLEAR_PX), ticks), quads)
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (ok = false)
 	end
@@ -3306,7 +3341,12 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 	spans = _s3_scene_spans(p, key)
 	for _ in 1:6
 		overrides = Dict{Int, NTuple{3, Any}}(d => _s3_ticks_extent(values[d], steps[d], ranges[d], formats[d]) for d in 1:3 if values[d] !== nothing)
-		length(overrides) >= 2 || break
+		# One trimmable axis is enough: the others still draw their labels
+		# (`_s3_axis_labels` models them), and one of them may show a single
+		# tick or the user's ticks (int-2: a 57 px tall cell showed x and y
+		# at one tick "0" each, which sat on the z tick "-1"; the trim needed
+		# two trimmable axes and left them on each other).
+		isempty(overrides) && break
 		labels = _s3_axis_labels(p, key; tick_override = overrides)
 		_, quads, tags, _ = _s3_label_layout_tagged(box, Tuple(center), frame, distance, width, height, labels, spans)
 		is_tick(t) = tags[t][2] in (:tick_lo, :tick_hi)
@@ -3432,7 +3472,8 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 	p = _cmn_plot(fig)
 	width, height = _s3_viewport(fig, target)
 	spans = _s3_scene_spans(p, target.scenekey)
-	candidates = _s3_pad_candidates(_s3_axis_labels(p, target.scenekey; pads = _S3_GL_DEFAULT_PADS))
+	candidates = _S3_STOCK_PADS[] ? [_S3_GL_DEFAULT_PADS] :
+		_s3_pad_candidates(_s3_axis_labels(p, target.scenekey; pads = _S3_GL_DEFAULT_PADS))
 	best = nothing
 	for pads in candidates
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads)

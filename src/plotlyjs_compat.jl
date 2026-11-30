@@ -279,8 +279,11 @@ function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwa
 	return p
 end
 Base.print(io::IO, p::_GenericTracePlot) = (PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
+# The displays below hand the figure to a stock plotly.js (Jupyter, VS Code,
+# Documenter): 3-D scenes framed for the patched label pads are framed again
+# for gl-axes's constants on a copy (`_s3_stock_copy`, O10).
 Base.show(io::IO, ::MIME"application/vnd.plotly.v1+json", p::_GenericTracePlot) =
-	(PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
+	(PlotlyBase.JSON.json(io, _s3_stock_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
 
 # The lowered (plain Dict/Array) form of a figure part, with every non-finite
 # number replaced by `nothing` (JSON `null`, which plotly.js draws as a gap).
@@ -297,7 +300,7 @@ _symbol_fields(d::AbstractDict) = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in 
 # copy built from the figure's lowered form with non-finite numbers as `null`,
 # the same document `json(fig)` describes. The figure itself is not changed.
 function Base.show(io::IO, mime::MIME"text/html", p::_GenericTracePlot; kwargs...)
-	lowered = PlotlyBase.JSON.lower(p)
+	lowered = PlotlyBase.JSON.lower(_s3_stock_copy(p))
 	data = [GenericTrace(_symbol_fields(_nonfinite_as_nothing(t))) for t in lowered[:data]]
 	layout = Layout()
 	# Set directly: the constructor would merge the layout defaults again.
@@ -1008,7 +1011,11 @@ function _document_bytes(fmt::String, prepared::_PreparedDocumentExport)
 	if fmt == "html"
 		_savefig_html(buffer, prepared.plot; background = background)
 	else
-		_savefig_json(buffer, prepared.plot; background = background)
+		# A JSON document is drawn by whatever plotly.js reads it, most often a
+		# stock one: its scenes are framed for gl-axes's constant pads (O10).
+		options = prepared.options
+		stock = _s3_stock_copy(prepared.plot; size = (options.width, options.height), pan = false)
+		_savefig_json(buffer, stock; background = background)
 	end
 	return take!(buffer)
 end

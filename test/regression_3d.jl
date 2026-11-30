@@ -2546,4 +2546,115 @@ $(PS._EXPORT_RESET_DIV_JS)
 		plot_surface!(plain, rand(3, 3); row = 1, col = 2, shared_coloraxis = true)
 		@test PS._symbol_dict(plain.plot.layout.fields[:coloraxis])[:colorscale] == PS._cbar_default_scale(plain.plot, "surface")
 	end
+	@testset "int-2: a flat scene cell trims a corner tick against an axis of one tick" begin
+		# A 2x2 grid with a heatmap, two scenes and a scatter at a journal
+		# column: the (2,1) scene's cell is about 140 x 57 px, where x and y
+		# show the one tick "0" each and z the ticks "-1" and "0". The z tick
+		# "-1" sat on the y tick "0" (df57553: `_s3_drawn_score` (2, 0.0); the
+		# corner trim needed two axes it could trim).
+		xs = range(-2, 2; length = 31)
+		Z = [exp(-(x^2 + y^2)) for x in xs, y in xs]
+		for style in (:nature, :ieee)
+			sf = with_style(style) do
+				sf = subplots(2, 2; sync = false, specs = [Spec() Spec(kind = "scene"); Spec(kind = "scene") Spec()])
+				plot_heatmap!(sf, xs, xs, Z; row = 1, col = 1, colorbar_title = "u", xlabel = "x (m)", ylabel = "y (m)")
+				plot_surface!(sf, xs, xs, Z; row = 1, col = 2, showscale = false, xlabel = "x (m)", ylabel = "y (m)", zlabel = "u")
+				plot_surface!(sf, xs, xs, -Z; row = 2, col = 1, showscale = false, xlabel = "x (m)", ylabel = "y (m)", zlabel = "v (V)")
+				plot_scatter!(sf, xs, xs .^ 2; row = 2, col = 2, xlabel = "t", ylabel = "s")
+				panel_labels!(sf)
+				sf
+			end
+			p = sf.plot
+			@test settled(p)
+			for key in (:scene, :scene2)
+				@test (style, key, PS._s3_drawn_score(p, key)) == (style, key, (0, 0.0))
+				d = _v6_drawing(sf)[key]
+				@test d.inside
+			end
+			# The z axis keeps one end of its finer ticks; the others draw theirs.
+			zaxis = PS._cmn_mapping_get(p.layout.fields[:scene2], :zaxis)
+			@test PS._cmn_mapping_get(zaxis, :tickvals) == [-0.5, 0.0]
+			# Titles PlotlySupply draws keep clear of the tick labels (df57553
+			# pushed them only to touch: the rotated "v (V)" ran into "-0.5").
+			_, quads, tags, _ = PS._with_figure_style(p) do
+				camera = PS._cmn_mapping_get(p.layout.fields[:scene2], :camera)
+				center = PS._s3_vector3(PS._cmn_mapping_get(camera, :center))
+				offset = PS._s3_vector3(PS._cmn_mapping_get(camera, :eye), NaN) .- center
+				distance = PS._s3_norm(offset)
+				w, h = PS._s3_viewport(p, PS._s3_layout_target(p, :scene2))
+				PS._s3_label_layout_tagged(PS._s3_drawn_box(p, :scene2), Tuple(center),
+					PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera)), distance, w, h,
+					PS._s3_axis_labels(p, :scene2), PS._s3_scene_spans(p, :scene2))
+			end
+			titles = [i for i in eachindex(tags) if tags[i][2] == :title]
+			ticks = [i for i in eachindex(tags) if tags[i][2] != :title]
+			@test length(titles) == 3
+			@test !any(PS._s3_quads_intersect(quads[i], quads[j]; tolerance = -1.5) for i in titles for j in ticks)
+		end
+	end
+
+	@testset "O10: displays and JSON documents hand stock plotly.js a figure framed for its label pads" begin
+		# A plotly.js without PlotlySupply's patch (Jupyter, VS Code, Documenter
+		# through the text/html or plotly JSON MIME types; any reader of a JSON
+		# document) ignores the compact label pads in `meta` and draws gl-axes's
+		# constants, so the titles of a scene framed for compact pads ran past
+		# its viewport (df57553: the :ieee z title "u" was not drawn, the 1x3
+		# grid lost its z titles). Those routes get a copy framed for the
+		# constants; the figure, its live window and its image exports keep
+		# the compact framing.
+		xs = range(-2, 2; length = 31)
+		Z = [exp(-(x^2 + y^2)) for x in xs, y in xs]
+		single = with_style(() -> plot_surface(xs, xs, Z; xlabel = "x (m)", ylabel = "y (m)", zlabel = "u"), :ieee)
+		grid = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))
+		for c in 1:3
+			plot_surface!(grid, xs, xs, Z; row = 1, col = c, xlabel = "x", ylabel = "y", zlabel = "z")
+		end
+		figsize!(grid, 900, 320)
+		scenes(p) = sort([k for k in keys(p.layout.fields) if k isa Symbol && occursin(PS._S3_SCENE_KEY, String(k))]; by = String)
+		score(p, k) = PS._with_figure_style(() -> PS._s3_drawn_score(p, k), p)
+		meta_record(d) = get(get(d["layout"], "meta", Dict()), "plotlysupply:gl3d", nothing)
+		eyes(d) = [d["layout"][String(k)]["camera"]["eye"] for k in sort([k for k in keys(d["layout"]) if occursin(r"^scene\d*$", k)])]
+		for p in (single, grid.plot)
+			record = PS._s3_pads_record(p.layout)
+			@test record !== nothing && !isempty(record)   # framed with compact pads
+			# The figure's own camera, drawn with the constants, loses labels
+			# past the viewport (what the stock displays drew).
+			unpatched = deepcopy(p)
+			delete!(unpatched.layout.fields[:meta], PS._S3_PADS_KEY)
+			@test any(k -> score(unpatched, k) != (0, 0.0), scenes(p))
+			before = _r3_json(p)
+			stock = PS._s3_stock_copy(p)
+			@test _r3_json(p) == before
+			@test settled(p)
+			@test all(i -> stock.data[i] === p.data[i], eachindex(p.data))   # traces shared, not copied
+			@test PS._s3_pads_record(stock.layout) === nothing
+			for k in scenes(stock)
+				@test PS._s3_scene_pads(stock, k) == PS._S3_GL_DEFAULT_PADS
+				@test (k, score(stock, k)) == (k, (0, 0.0))
+			end
+			want = eyes(_r3_json(stock))
+			@test want != eyes(before)
+			# text/html (to_html: the layout is embedded as JSON).
+			html = sprint(show, MIME"text/html"(), p)
+			@test !occursin("plotlysupply:gl3d", html)
+			@test occursin(PlotlyBase.JSON.json(want[1]["x"]), html)
+			# The plotly JSON MIME type.
+			shown = PlotlyBase.JSON.parse(sprint(show, MIME"application/vnd.plotly.v1+json"(), p))
+			@test meta_record(shown) === nothing && eyes(shown) == want
+			# A JSON document (framed at the figure's size with the scene
+			# centres kept, as before).
+			io = IOBuffer()
+			savefig(io, p; format = "json")
+			doc = PlotlyBase.JSON.parse(String(take!(io)))
+			@test meta_record(doc) === nothing
+			@test all(k -> !haskey(doc["layout"][k]["camera"], "center"), [k for k in keys(doc["layout"]) if occursin(r"^scene\d*$", k)])
+			@test _r3_json(p) == before
+			# The figure itself, `json` of it and its image exports keep the
+			# compact framing.
+			@test meta_record(PlotlyBase.JSON.parse(json(p))) !== nothing
+		end
+		# A figure without compact pads is handed on as it is.
+		plain = plot_scatter([1.0, 2.0], [3.0, 4.0])
+		@test PS._s3_stock_copy(plain) === plain
+	end
 end
