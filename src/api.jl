@@ -1578,6 +1578,18 @@ function _legend_placement_matches(current, expected, keys)
 	end
 end
 
+# `_legend_placement_matches` of a cell legend at an inside position:
+# exactly, or with `x` moved along its edge towards the inside of the paper,
+# where the layout engine keeps a box wider than its cell
+# (`_lt_on_paper_x`, layout-fuzz-r2-09).
+function _legend_inside_placement_matches(current, expected)
+	_legend_placement_matches(current, expected, _LEGEND_PLACEMENT_KEYS) && return true
+	_legend_placement_matches(current, expected, (:y, :xanchor, :yanchor, :xref, :yref, :orientation)) || return false
+	x, want = _cmn_mapping_get(current, :x), _cmn_mapping_get(expected, :x)
+	(x isa Real && want isa Real && !(x isa Bool) && !(want isa Bool)) || return false
+	return _lt_kept_on_paper(Float64(x), Float64(want), _cmn_mapping_get(expected, :xanchor), _LEGEND_PLACEMENT_TOL)
+end
+
 function _trace_has_legend_label(trace::GenericTrace)
 	name = get(trace.fields, :name, nothing)
 	if name === nothing || ismissing(name)
@@ -2414,7 +2426,15 @@ function _apply_subplot_legends!(
 				# are added (`_legend_rule_placement`).
 				auto = any(positions) do position
 					expected = _legend_rule_placement(p, legend_id, position, xdom, ydom, legend_inset; before = auto_from)
-					position in _SCAT_LEGEND_OUTSIDE_POSITIONS || return _legend_placement_matches(current, expected, _LEGEND_PLACEMENT_KEYS)
+					position in _SCAT_LEGEND_OUTSIDE_POSITIONS || return _legend_inside_placement_matches(current, expected)
+					# The rule's row below the cell moved above it, a tier clear
+					# of a neighbour's (`_lt_tier_cell_legends!`).
+					if recorded && position === :outside_bottom &&
+					   _legend_placement_matches(current, merge(expected, Dict{Symbol, Any}(:yanchor => "bottom")),
+						(:xanchor, :yanchor, :xref, :yref))
+						y = get(current, :y, nothing)
+						return !(y isa Real) || y >= ydom[2] - _LEGEND_PLACEMENT_TOL
+					end
 					_legend_placement_matches(current, expected,
 						recorded ? (:xanchor, :yanchor, :xref, :yref) : (:xanchor, :yanchor, :xref, :yref, :orientation)) || return false
 					x = get(current, :x, nothing)

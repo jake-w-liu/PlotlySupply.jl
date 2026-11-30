@@ -2331,4 +2331,80 @@ import Dates
 			end
 		end
 	end
+
+	@testset "r2 layout-fuzz-r2-07: cell legends below cells side by side never overlap (rendered)" begin
+		# Three long entries per cell: every corner covers data, so each legend
+		# goes below its cell as a column wider than the cell. Side by side the
+		# two columns overlapped by 48 to 131 px under the journal styles
+		# (df57553); the right one now goes a tier out, above its cell.
+		x = collect(range(0, 1; length = 12))
+		ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:3]
+		names1 = ["series 1", "series 2 measured", "series 3 a long legend entry name"]
+		names2 = ["series 1 a long legend entry name", "series 2 measured", "series 3 a long legend entry name"]
+		build(style) = with_style(style) do
+			sf = subplots(1, 2; sync = false)
+			plot_scatter!(sf, x, ys; row = 1, col = 1, mode = "lines+markers", legend = names1, xlabel = "time t (s)")
+			plot_scatter!(sf, x, ys; row = 1, col = 2, mode = "lines+markers", legend = names2, xlabel = "time t (s)")
+			sf
+		end
+		for style in (:aps, :ieee, :elsevier, :springer, :default)
+			sf = build(style)
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			b = with_style(() -> export_boxes(sf), style)
+			@test length(b["legends"]) == 2 && length(b["plots"]) == 2
+			@test !overlaps(b["legends"][1], b["legends"][2])
+			@test all(l -> on_page(l, b), b["legends"])
+			@test !any(overlaps(l, q) for l in b["legends"], q in b["plots"])
+			@test !any(overlaps(l, t) for l in b["legends"], t in b["xtitle"])
+			if style !== :default
+				# the rule still owns both: the left one below its cell, the
+				# right one above its own
+				@test PS._legend_cell_auto_ids(pl(sf)) == Set(["legend", "legend2"])
+				@test lg(sf)[:yanchor] == "top" && lg(sf, :legend2)[:yanchor] == "bottom"
+				top, bottom = sort(b["legends"]; by = l -> l[2])
+				@test top[4] <= minimum(q[2] for q in b["plots"]) + 0.5
+				@test bottom[2] >= maximum(t[4] for t in b["xtitle"]) - 0.5
+			end
+		end
+		# appended to again, the tiered legend is still the rule's and the
+		# figure settles; repeating the finalize writes nothing
+		sf = build(:aps)
+		with_style(() -> plot_scatter!(sf, x, ys[1] .+ 1; row = 1, col = 2, legend = "series 4"), :aps)
+		@test "legend2" in PS._legend_cell_auto_ids(pl(sf))
+		@test with_style(() -> PS._finalize_figure!(sf), :aps) === false
+		b = with_style(() -> export_boxes(sf), :aps)
+		@test !overlaps(b["legends"][1], b["legends"][2])
+		# a wider figure has room inside the cells: the legend goes back
+		with_style(() -> figsize!(sf, :aps; columns = 2), :aps)
+		@test with_style(() -> PS._finalize_figure!(sf), :aps) === false
+		@test lg(sf, :legend2)[:yanchor] == "top"
+		b = with_style(() -> export_boxes(sf), :aps)
+		@test !overlaps(b["legends"][1], b["legends"][2])
+	end
+
+	@testset "r2 layout-fuzz-r2-07: a cell legend is weighed against its own grid column (rendered)" begin
+		# :elsevier 1 x 3, a long y title on the middle cell: its domain moved
+		# into the third column's band, the rule weighed its legend against two
+		# columns and put it beside the cell, and D17 narrowed every panel to
+		# 26.5 px (df57553). The legend now goes below the cell, the panels keep
+		# 57 px.
+		xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 10))
+		Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+		sf = with_style(:elsevier) do
+			sf = subplots(1, 3; sync = false)
+			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 1, colorbar_title = "I (a.u.)")
+			plot_scatter!(sf, 1:5, [1, 3, 2, 5, 4]; row = 1, col = 2, legend = "data 12")
+			plot_scatter!(sf, 1:5, [1, 3, 2, 5, 4]; row = 1, col = 3, legend = "data 13")
+			ylabel!(sf, "normalised transmitted power (a.u.)"; row = 1, col = 2)
+			sf
+		end
+		@test with_style(() -> PS._finalize_figure!(sf), :elsevier) === false
+		@test lg(sf, :legend2)[:xanchor] == "center"                 # not beside the cell
+		@test PS._legend_cell_band_span(pl(sf).layout, (0.555, 0.744); xaxis = "x2") ≈
+			PS._legend_cell_band_span(pl(sf).layout, (0.4, 0.6))     # one column, wherever the domain is
+		b = with_style(() -> export_boxes(sf), :elsevier)
+		@test length(b["plots"]) >= 3 && all(q -> q[3] - q[1] > 50, b["plots"])
+		@test !overlaps(b["legends"][1], b["legends"][2])
+		@test !any(overlaps(l, q) for l in b["legends"], q in b["plots"])
+	end
 end

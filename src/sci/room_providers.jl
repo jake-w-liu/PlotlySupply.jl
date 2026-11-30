@@ -329,9 +329,13 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Unio
 		# edge is the user's (a tuple position): it is only moved outward.
 		top_y = _legend_placement(:outside_right, xd, yd, inset; figure = false)[:y]
 		# Centred above or below the plot area, or kept on the paper there
-		# (`_lt_on_paper_x`) on the plot area.
+		# (`_lt_on_paper_x`): moved towards the middle of the paper by at most
+		# the box's width (twice what keeps it on at this plot width; a
+		# resize changes it). A wider shift is a box the user centred
+		# elsewhere (under the whole figure).
 		centred = xanchor == "center" && (abs(x - _lt_mid(xd)) <= tol ||
-			(id !== nothing && _lt_within(x, xd, tol) && _lt_kept_on_paper(x, _lt_mid(xd), "center", tol)))
+			(id !== nothing && _lt_kept_on_paper(x, _lt_mid(xd), "center", tol) &&
+				abs(x - _lt_mid(xd)) <= _lt_box_paper_width(plan, id) + tol))
 		if yanchor == "bottom" && y >= yd[2] - tol && (_lt_within(x, xd, tol) || centred)
 			return (side = :top, box = box, tol = tol, legacy = false, canonical = centred)
 		elseif yanchor == "top" && y <= yd[1] + tol && (_lt_within(x, xd, tol) || centred)
@@ -357,25 +361,55 @@ end
 
 # layout-fuzz-r2-09 / r2-07: the paper `x` of legend `id` anchored at
 # `anchor` ("left", "center", "right") moved from `x` along its edge just as
-# far as keeps its box on the paper. plotly.js pushes the figure margins for
-# a legend box that reaches past the paper's left or right edge while it
+# far as keeps its box within the paper, or the page (`page`, below). plotly.js
+# pushes the figure margins for a legend box that reaches past them while it
 # draws, which the plan does not know about: an :aps 1 x 2 grid with a 206 px
 # legend at the top right of its left cell (anchored at the cell's right
 # edge, wider than the cell) was drawn with plot areas of 29 px instead of
 # the 136 px planned, the x titles over each other; a column legend centred
-# below the right cell pushed the right margin by 58 px. Kept on the paper,
+# below the right cell pushed the right margin by 58 px. Kept on the page,
 # such a box overflows into the neighbouring cell instead (the docs: a
-# legend wider than its cell overflows it). A box wider than the paper is
-# left at `x` (no place keeps it on).
-function _lt_on_paper_x(plan, id::String, x::Float64, anchor)
-	size = _lt_box_size(plan, id)
-	size === nothing && return x
-	# The estimate's slack (`_LEGEND_CELL_SLACK_PX`): the drawn box is within
-	# about 5 px of `_legend_box_size`.
-	w = (size[1] + _LEGEND_CELL_SLACK_PX[1]) / plan.Wp
-	w < 1 || return x
-	lo, hi = anchor == "right" ? (w, 1.0) : anchor == "left" ? (0.0, 1.0 - w) : (w / 2, 1.0 - w / 2)
+# legend wider than its cell overflows it). A box wider than the page is
+# left at `x` (no place keeps it on). Grid cell legends only.
+function _lt_on_paper_x(plan, id::String, x::Float64, anchor; page::Bool = false)
+	# A single plot's legend wider than its plot area is the user's to fix.
+	plan.layout.subplots.rows * plan.layout.subplots.cols == 1 && return x
+	w = _lt_box_paper_width(plan, id)
+	w > 0 || return x
+	# plotly.js pushes a margin for the legend only when the box reaches
+	# farther past the paper than that margin less its pad (plots.js
+	# `autoMargin`: the push is the overhang plus `pad = min(12, margin.l,
+	# margin.r, margin.t, margin.b)`). A box above or below the plot areas
+	# (`page`) may use the margins the page is drawn with (`_lt_page_band`)
+	# less that pad; one inside a cell is kept on the paper, clear of the y
+	# tick labels and titles in the margins.
+	page_lo, page_hi = 0.0, 1.0
+	if page
+		base = _fin_margins_base(plan.layout)
+		pad = min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b)
+		left, right = _lt_page_band(plan)
+		page_lo, page_hi = (left + pad) / plan.Wp, (right - pad) / plan.Wp
+	end
+	page_hi - page_lo > w || return x
+	lo, hi = anchor == "right" ? (page_lo + w, page_hi) : anchor == "left" ? (page_lo, page_hi - w) :
+		(page_lo + w / 2, page_hi - w / 2)
 	return lo <= x <= hi ? x : round(clamp(x, lo, hi); digits = 6)
+end
+
+# Width of the box of legend `id` in paper fractions of the plot width (0
+# when it is not known), with the estimate's slack
+# (`_LEGEND_CELL_SLACK_PX`: the drawn box is within about 5 px of
+# `_legend_box_size`), in the orientation it is drawn in: the one this pass
+# writes when it changes it (`_lt_follow_rule!` turns a row below the cell
+# into a column).
+function _lt_box_paper_width(plan, id::String)
+	key = Symbol(id, :_orientation)
+	o = haskey(plan.updates, key) ? plan.updates[key] : _room_current(plan.layout, key)
+	o = o isa AbstractString ? String(o) : "v"
+	size = get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp, orientation = o), _lt_plan_memo(plan),
+		(:box_size, String(id), o))
+	size === nothing && return 0.0
+	return (size[1] + _LEGEND_CELL_SLACK_PX[1]) / plan.Wp
 end
 
 # Whether paper `x` of a legend anchored at `anchor` is `want` (where
@@ -825,6 +859,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 			:cell_legend, id, merge(role, (attached = attached, lift = lift))))
 	end
 	single && return out
+	_lt_tier_cell_legends!(out, plan)
 	# Figure legends of a grid: "legend" without cell legends, and the
 	# reserved figure legend of `legend_entry!(…; legend_target = :figure)`.
 	figure_ids = String[]
@@ -839,6 +874,93 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 		px > 0 || continue
 		push!(out, _LtDecor("figure_legend:" * id, :figure, side, px, _LT_ORDER_LEGEND, false, false,
 			:figure_legend, id, side))
+	end
+	return out
+end
+
+# layout-fuzz-r2-07: the cell legends centred below their cells (the
+# best-position rule's `:outside_bottom`, or `set_legend!`/`subplot_legends!`
+# there) of cells side by side whose boxes reach into each other (each wider
+# than its cell: a column of long entries, kept on the page) were drawn over
+# each other: an :aps 1 x 2 grid with three long entries per cell had the two
+# 206 px columns overlap by 105 px. The boxes of one grid row (one bottom
+# edge) are taken from left to right, each on the first tier clear of the
+# boxes before it that it would meet (`_ROOM_GAP` between them, compared where
+# they are drawn: centred on the cell and kept on the page, `_lt_on_paper_x`);
+# a box that meets none stays where it is (tier 0, below its cell). A legend
+# the rule placed (`_legend_cell_auto_ids`) alternates: tier 1 goes centred
+# above its cell (the legend's place in the stack above the axes), tier 2 a
+# level farther below, tier 3 a level farther above, and so on. A legend the
+# user placed below stays below, a level farther out per tier. Alternating
+# keeps a box within what plotly.js can place: a paper `y` of a legend is
+# limited to [-2, 3] plot heights, and two levels of 67 px columns below a
+# 3.4 in cell asked for 2.8 (plotly.js then drew the legend at the top of
+# its plot). A level farther out is `lift` px from the slot's edge
+# (`_lt_place_cell_legend!`) and the cell's room on that side grows by it;
+# the row's band holds every level (D17 gives a grid row the deepest need of
+# its cells). A legend moved above its cell this way is still at the rule's
+# `:outside_bottom` (`_lt_follow_rule!`, `_apply_subplot_legends!`).
+function _lt_tier_cell_legends!(out, plan)
+	auto = _legend_cell_auto_ids(plan.p)
+	picks = Int[]
+	for (k, d) in enumerate(out)
+		(d.role === :cell_legend && d.data.canonical && !d.data.legacy && d.data.attached) || continue
+		(d.side === :bottom || (d.side === :top && auto !== nothing && d.id in auto)) || continue
+		push!(picks, k)
+	end
+	isempty(picks) && return out
+	# (row: the cell's bottom edge, left, right) in paper fractions, and the
+	# depth (px) of the box itself
+	spans = Dict{Int, NTuple{3, Float64}}()
+	depth = Dict{Int, Float64}()
+	for k in picks
+		d = out[k]
+		a = plan.areas[d.area]
+		w = _lt_box_paper_width(plan, d.id)
+		x = _lt_on_paper_x(plan, d.id, round(_lt_mid(a.current[1]); digits = 6), "center"; page = true)
+		spans[k] = (_room_edge(a.current, :bottom), x - w / 2, x + w / 2)
+		depth[k] = _lt_legend_depth(plan, d.id, :bottom)
+	end
+	sort!(picks; by = k -> (spans[k][2], k))
+	gap = _ROOM_GAP / plan.Wp
+	tiers = Dict{Int, Int}()
+	lifts = Dict{Int, Float64}()
+	for (i, k) in enumerate(picks)
+		edge, lo, hi = spans[k]
+		meets = Int[]
+		for j in view(picks, 1:(i - 1))
+			edge_j, lo_j, hi_j = spans[j]
+			(abs(edge_j - edge) <= _LT_EDGE_TOL && min(hi, hi_j) - max(lo, lo_j) > -gap) && push!(meets, j)
+		end
+		alternate = auto !== nothing && out[k].id in auto
+		tier = 0
+		while any(j -> tiers[j] == tier, meets)
+			tier += alternate ? 1 : 2
+		end
+		tiers[k] = tier
+		# the levels of this side nearer the axes that it reaches into
+		lift = 0.0
+		for j in meets
+			(tiers[j] < tier && iseven(tiers[j]) == iseven(tier)) || continue
+			lift = max(lift, lifts[j] + depth[j] + _ROOM_GAP)
+		end
+		lifts[k] = lift
+	end
+	for k in picks
+		d = out[k]
+		side = isodd(tiers[k]) ? :top : :bottom
+		(side === d.side && lifts[k] == 0) && continue
+		a = plan.areas[d.area]
+		lift = lifts[k]
+		if side === :top
+			# Rising clear of the top tick labels it reaches over, as a box
+			# placed above the axes (`_lt_legend_decorations!`).
+			box = _lt_legend_box(plan, d.id)
+			expected = _lt_expected_offset(plan, out, d.area, :top, _LT_ORDER_LEGEND)
+			box === nothing || (lift += max(0.0, _lt_legend_tick_clearance(plan, a, d.id, box) - expected - lift))
+		end
+		out[k] = _LtDecor(d.key, d.area, side, depth[k] + lift, d.order, d.anchored, d.margin_pushed, d.role, d.id,
+			merge(d.data, (side = side, lift = lift)))
 	end
 	return out
 end
@@ -1832,7 +1954,10 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	else
 		role = d.data
 		(role.legacy || !role.canonical) && return false
-		role.side === :bottom ? :outside_bottom : role.side === :right ? :outside_right : return false
+		# Above its cell: a tier of the rule's `:outside_bottom`
+		# (`_lt_tier_cell_legends!`; a legend the rule owns is above its
+		# cell only there).
+		role.side in (:bottom, :top) ? :outside_bottom : role.side === :right ? :outside_right : return false
 	end
 	box = _lt_final_box(plan.areas[d.area])
 	# Scored on the plot area and plot px the figure has without the room of
@@ -1866,7 +1991,11 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 		now == want[:orientation] || _room_relayout!(plan, Symbol(d.id, :_orientation), want[:orientation])
 		return false
 	end
-	_room_relayout!(plan, Symbol(d.id, :_x), _lt_on_paper_x(plan, d.id, round(Float64(want[:x]); digits = 6), want[:xanchor]))
+	# Kept on the paper inside the cell, on the page centred below it; beside
+	# the cell it is at the edge of the room reserved for it.
+	x = round(Float64(want[:x]); digits = 6)
+	best === :outside_right || (x = _lt_on_paper_x(plan, d.id, x, want[:xanchor]; page = best === :outside_bottom))
+	_room_relayout!(plan, Symbol(d.id, :_x), x)
 	_room_relayout!(plan, Symbol(d.id, :_y), round(Float64(want[:y]); digits = 6))
 	_room_relayout!(plan, Symbol(d.id, :_xanchor), want[:xanchor])
 	_room_relayout!(plan, Symbol(d.id, :_yanchor), want[:yanchor])
@@ -1937,8 +2066,11 @@ function _lt_place_cell_legend!(plan, d::_LtDecor, slot)
 	to = (slot.domain_x, slot.domain_y)
 	index = vertical ? 1 : 2
 	if vertical && role.canonical
+		# Its edge facing the axes on the slot (a tier of
+		# `_lt_tier_cell_legends!` may have moved it to the other side).
+		_room_relayout!(plan, Symbol(d.id, :_yanchor), role.side === :top ? "bottom" : "top")
 		# Centred on the final plot area, kept on the paper.
-		_room_relayout!(plan, Symbol(d.id, :_x), _lt_on_paper_x(plan, d.id, round(_lt_mid(to[1]); digits = 6), "center"))
+		_room_relayout!(plan, Symbol(d.id, :_x), _lt_on_paper_x(plan, d.id, round(_lt_mid(to[1]); digits = 6), "center"; page = true))
 		return nothing
 	end
 	exact = !vertical || (from == plan.areas[d.area].current && !plan.areas[d.area].aspect)

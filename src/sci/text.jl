@@ -2864,7 +2864,7 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	# of the band for the column): its own room moves the cell (an
 	# equal-aspect neighbour fitted to the height the bottom margin leaves),
 	# and chama_a6 went right, below and right again on every pass.
-	band = max(w, width_px * _legend_cell_band_span(p.layout, xdom))
+	band = max(w, width_px * _legend_cell_band_span(p.layout, xdom; xaxis = host_x))
 	keep = current === :outside_bottom ? 1.0 : current === :outside_right ? -1.0 : 0.0
 	outside = _legend_row_width(p, legend_id, before) <= w + keep * _LEGEND_SIDE_HYSTERESIS * w ||
 		legend_size[1] + _ROOM_GAP > band / 2 - keep * _LEGEND_SIDE_HYSTERESIS * band ? :outside_bottom : :outside_right
@@ -2875,14 +2875,38 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	)
 end
 
-# Width (paper) of the grid columns PlotlyBase laid out under the x domain
-# `xdom` of a cell (`_subplot_grid_band`: before the finalizer gave any room
-# away), from the first to the last column it overlaps; 0 for a figure
-# without a grid.
-function _legend_cell_band_span(layout::Layout, xdom)
+# Width (paper) of the grid columns PlotlyBase laid out for a cell
+# (`_subplot_grid_band`: before the finalizer gave any room away), from its
+# first to its last column: the columns of the grid cells drawn on x axis
+# `xaxis` ("x2", with the columns a spanning cell spans), else (an inset's
+# axis, or none given) the columns the x
+# domain `xdom` overlaps; 0 for a figure without a grid. The cell's own
+# columns, not its domain's: the room the cell's y title takes moves its
+# domain into the next column's band (layout-fuzz-r2-07: an :elsevier 1 x 3
+# grid with a long y title on the middle cell scored that cell's legend
+# against two columns, put it beside the cell, and D17 narrowed every panel
+# to 27 px).
+function _legend_cell_band_span(layout::Layout, xdom; xaxis::Union{Nothing, AbstractString} = nothing)
 	sp = layout.subplots
 	(sp.cols >= 1 && length(sp._widths) == sp.cols) || return 0.0
 	lo, hi = Inf, -Inf
+	if xaxis !== nothing
+		grid_ref = sp.grid_ref
+		for r in axes(grid_ref, 1), c in axes(grid_ref, 2)
+			(isassigned(grid_ref, r, c) && !isempty(grid_ref[r, c])) || continue
+			entry = first(grid_ref[r, c])
+			String(entry.subplot_kind) == "xy" || continue
+			string(get(entry.trace_kwargs.fields, :xaxis, "")) == xaxis || continue
+			# a spanning cell is recorded at its first column only
+			spec = sp.specs[r, c]
+			last = c + (spec isa Spec ? max(spec.colspan, 1) : 1) - 1
+			a = _subplot_grid_band(sp, :x, c)[1]
+			b = _subplot_grid_band(sp, :x, min(last, sp.cols))[2]
+			lo = min(lo, a)
+			hi = max(hi, b)
+		end
+		hi > lo && return hi - lo
+	end
 	for col in 1:sp.cols
 		a, b = _subplot_grid_band(sp, :x, col)
 		min(b, xdom[2]) - max(a, xdom[1]) > 1e-9 || continue
