@@ -3885,3 +3885,23 @@ end
 		@test drawn["axes"]["yaxis"][2] >= 0.35 * drawn["H"]
 	end
 end
+
+@testset "D17: shared x axes put a field and its line cut at the same px (layout-fuzz-r2-10)" begin
+	# plotly.js shrinks every axis of a `matches` group to the fitted field's
+	# width, each toward its own `constraintoward`: the cut below the field
+	# was shrunk toward the left and drawn 9.5-13.7 px left of it.
+	xx = collect(range(0, 4; length = 41)); yy = collect(range(0, 1; length = 11))
+	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+	for st in (:default, :ieee, :aps)
+		sf = with_style(st) do
+			sf = subplots(2, 1; sync = false, shared_xaxes = true)
+			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 1, equalar = true, ylabel = "y (mm)")
+			plot_scatter!(sf, xx, Z[:, 6]; row = 2, col = 1, xlabel = "x (mm)", ylabel = "field")
+			sf
+		end
+		@test _sfn_settled(sf)
+		axes = _sfn_export_boxes(sf)["axes"]
+		@test abs(axes["xaxis"][1] - axes["xaxis2"][1]) <= 1
+		@test abs(axes["xaxis"][2] - axes["xaxis2"][2]) <= 1
+	end
+end

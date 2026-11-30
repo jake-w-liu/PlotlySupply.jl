@@ -2454,6 +2454,21 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		end
 		_fin_layout_value_changed(_cmn_mapping_get(get(layout.fields, xkey, nothing), :constraintoward), "right") &&
 			(layout_updates[Symbol(xkey, :_constraintoward)] = "right")
+		# plotly.js 2.35.2 shrinks every x axis of a `matches` group (shared x
+		# axes) to the fitted field's width, each toward its own
+		# `constraintoward`: the other cells of the group are shrunk toward
+		# the bar side too, so the same x value is drawn at the same px
+		# (layout-fuzz-r2-10: a line cut under a field with `shared_xaxes`
+		# was drawn 9.5-13.7 px left of it).
+		root = _fin_match_root(layout.fields, xkey)
+		if root !== nothing
+			for (key, axis) in layout.fields
+				(key isa Symbol && key !== xkey && _fin_is_axis_key(key) && String(key)[1] == 'x') || continue
+				_fin_match_root(layout.fields, key) === root || continue
+				_fin_layout_value_changed(_cmn_mapping_get(axis, :constraintoward), "right") &&
+					(layout_updates[Symbol(key, :_constraintoward)] = "right")
+			end
+		end
 		for (item, placement) in zip(fit.hug, fit.placements)
 			plan.wrote |= _fin_place_bar!(ctx, layout_updates, item, placement)
 			push!(plan.moved, (item, placement))
