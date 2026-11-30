@@ -811,12 +811,13 @@ function _create_syncplot_window(
 	ec,
 	p::Plot;
 	app = nothing,
-	width::Real = _SYNCPLOT_DEFAULT_WIDTH,
-	height::Real = _SYNCPLOT_DEFAULT_HEIGHT,
-	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	show::Bool = true,
-	autoplay::Bool = true,
-	timeout_s::Real = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
+	# Untyped: `_syncplot_window_options` below checks the types (ArgumentError).
+	width = _SYNCPLOT_DEFAULT_WIDTH,
+	height = _SYNCPLOT_DEFAULT_HEIGHT,
+	title = _SYNCPLOT_DEFAULT_TITLE,
+	show = true,
+	autoplay = true,
+	timeout_s = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
 )
 	_require_syncplot_model(p)
 	# Validate everything before the backend, the temp directory or a window

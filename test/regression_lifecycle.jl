@@ -333,12 +333,16 @@ end
 				@test isempty(readdir(temp_root))
 			end
 		end
-		@test_throws TypeError PlotlySupply._create_syncplot_window(
-			_RLFakeElectron(),
+		# D25: a wrong type is an ArgumentError (it was a TypeError), and no
+		# window is opened for it.
+		ec = _RLFakeElectron()
+		@test_throws ArgumentError("to_syncplot: `width` must be a number of pixels; got \"wide\".") PlotlySupply._create_syncplot_window(
+			ec,
 			plot_model;
 			app=:fake,
 			width="wide",
 		)
+		@test isempty(ec.windows)
 		@test_throws ArgumentError PlotlySupply._create_syncplot_window(
 			_RLFakeElectron(),
 			plot_model;
