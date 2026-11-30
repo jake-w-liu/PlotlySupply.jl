@@ -485,7 +485,9 @@ function plot_band(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_band", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -706,7 +708,9 @@ function plot_segments(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_segments", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -822,7 +826,9 @@ function plot_vlines(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_vlines", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -938,7 +944,9 @@ function plot_hlines(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_hlines", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -1150,7 +1158,9 @@ function plot_ecdf(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_ecdf", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -1455,7 +1465,9 @@ function plot_kde(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_kde", kwargs; accepted = nothing)
 	figure = (; xlabel, ylabel, xrange, yrange, xscale, yscale, xticks, xticklabels,
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
@@ -1665,7 +1677,9 @@ function plot_complex(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_complex", kwargs; accepted = nothing)
 	fig = _lines_new_figure()
 	_complex_impl!(fig, z; who = "plot_complex", constructor = true, unit_circle,
 		mode, dash, color, legend, marker_size, marker_symbol, marker_color,

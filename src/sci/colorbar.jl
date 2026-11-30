@@ -1198,7 +1198,7 @@ function _colorbar_edit_coloraxis!(
 	log = any(p.data) do trace
 		slot = _cbar_slot(trace, 0)
 		slot !== nothing && slot.coloraxis == id &&
-			_colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing))
+			_colour_log_trace(trace, slot)
 	end
 	opts = _colour_log_bar_options(opts, log, who)
 	_cbar_apply_options!(bar, opts, _cbar_option_placement(opts, xdomain, ydomain, pad); keep = region === nothing)
@@ -1228,7 +1228,7 @@ function _colorbar_edit_slots!(p::Plot, slots::Vector{_CbarSlot}, opts, who::Abs
 		# fields-01: data-unit ticks on a log colour scale (color.jl).
 		slot_opts = _colour_log_bar_options(
 			opts,
-			_colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing)),
+			_colour_log_trace(trace, slot),
 			who,
 		)
 		_cbar_apply_options!(
@@ -1728,6 +1728,7 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 	title = nothing
 	labelled = Dict{Float64,Any}()
 	unlabelled = Float64[]
+	constant = Dict{Float64,Any}()
 	first_bar = true
 	for slot in slots
 		slot.coloraxis === nothing || continue
@@ -1745,6 +1746,15 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 		# Two tick values the finalizer wrote for a short bar are not the
 		# user's ticks (`_fin_bar_tick_state`).
 		tickvals = _fin_bar_tick_state(bar)[2] ? nothing : get(bar, :tickvals, nothing)
+		# Nor is the one tick of a constant mesh field (`_COLOUR_CONST_TICK_META`,
+		# unchanged since): it is set aside for `_shared_colorbar_constant_ticks`.
+		marked = _colour_meta_get(trace, _COLOUR_CONST_TICK_META)
+		if marked isa Real && tickvals isa AbstractVector && length(tickvals) == 1 &&
+				only(tickvals) isa Real && Float64(only(tickvals)) == Float64(marked)
+			ticktext = get(bar, :ticktext, nothing)
+			get!(constant, Float64(marked), ticktext isa AbstractVector && length(ticktext) == 1 ? only(ticktext) : nothing)
+			tickvals = nothing
+		end
 		if tickvals isa AbstractVector && !isempty(tickvals) &&
 				all(v -> v isa Real && !(v isa Bool) && isfinite(v), tickvals)
 			ticktext = get(bar, :ticktext, nothing)
@@ -1780,7 +1790,25 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 		settings[:tickmode] = "array"
 		settings[:tickvals] = sort!(unique(unlabelled))
 	end
-	return (settings = settings, title = title)
+	return (settings = settings, title = title, constant = constant)
+end
+
+# The carried settings of `_shared_colorbar_carried` with the single ticks of
+# constant mesh fields (`carried.constant`, value => label) restored while
+# the shared `limits` are as narrow as such a field's own bar (2^21 ulps of
+# the value: every member is that constant) and no member brings its own
+# ticks; a wider shared bar keeps plotly's ticks.
+function _shared_colorbar_constant_ticks(carried, limits)
+	(isempty(carried.constant) || limits === nothing || haskey(carried.settings, :tickvals)) && return carried
+	lo, hi = Float64(limits[1]), Float64(limits[2])
+	kept = sort!([v for v in keys(carried.constant) if lo <= v <= hi && hi - lo <= 2.0^22 * eps(abs(v))])
+	isempty(kept) && return carried
+	settings = copy(carried.settings)
+	settings[:tickmode] = "array"
+	settings[:tickvals] = kept
+	labels = Any[carried.constant[v] for v in kept]
+	all(!isnothing, labels) && (settings[:ticktext] = labels)
+	return (settings = settings, title = carried.title, constant = carried.constant)
 end
 
 # The colour norm trace `trace` (slot `slot`) was drawn with (fields-03):
@@ -1807,7 +1835,7 @@ function _cbar_slot_norm(p::Plot, trace::GenericTrace, slot::_CbarSlot)
 			all(i -> labels[i] isa AbstractString && labels[i] == _log_tick_label(10.0^Float64(ticks[i])),
 				eachindex(ticks)) &&
 			(any(label -> occursin("<sup>", label), labels) ||
-			 _colour_log_carrier(_cbar_slot_values(trace, slot), get(trace.fields, :customdata, nothing)))
+			 _colour_log_trace(trace, slot))
 		return (:log, nothing)
 	end
 	scale = _cmn_mapping_get(holder, :colorscale)
@@ -1951,6 +1979,7 @@ function _shared_colorbar_apply!(
 			scale = (scale = _two_slope_stops(stops, mid_at), reversescale = false)
 		end
 	end
+	carried = _shared_colorbar_constant_ticks(carried, limits)
 
 	# O3 (fields-08): carrier builds drawn for other limits are recoloured
 	# for the shared ones (all checked before the first is changed).

@@ -544,6 +544,7 @@ struct _Mesh2dColourMap
 	coloraxis::Union{Nothing, String}
 	showscale::Bool
 	colorbar::Any                                # attr(...) or nothing
+	constant_tick::Union{Nothing, Float64}       # the one bar tick of a constant field ≥ 2^53 (`_mesh2d_colour`)
 end
 
 _mesh2d_layout_source(fig, target::_Mesh2dTarget) =
@@ -679,6 +680,8 @@ function _mesh2d_colour(
 		_mesh2d_tvalues(norm.values, who)
 	end
 	cmin, cmax = norm.cmin, norm.cmax
+	constant = nothing
+	padded = nothing
 	if cmin === nothing
 		extent = _finite_extrema(tvals)
 		if extent !== nothing
@@ -692,6 +695,18 @@ function _mesh2d_colour(
 				# plotly.js widens a degenerate colour range by ±0.5.
 				lo -= 0.5
 				hi += 0.5
+				# errors-inputs-r2-01: at |value| >= 2^53 the ±0.5 rounds
+				# away (one ulp of 1e17 is 16). The range is then 2^20 ulps
+				# wide on each side: plotly maps it to bar pixels in Float64,
+				# and a span of a few ulps draws the bar fill past its outline;
+				# 2^20 steps resolve any bar height. The field keeps its
+				# middle colour and the bar one tick at the value (below).
+				if lo == hi
+					constant = lo
+					pad = 2.0^20 * eps(abs(lo))
+					lo, hi = max(lo - pad, -floatmax(Float64)), min(hi + pad, floatmax(Float64))
+					padded = (lo, hi)
+				end
 			end
 			cmin, cmax = lo, hi
 		end
@@ -699,11 +714,32 @@ function _mesh2d_colour(
 	if joined !== nothing && cmin !== nothing
 		cmin, cmax = min(cmin, joined[1]), max(cmax, joined[2])
 	end
+	if cmin !== nothing && !(abs(cmin) <= _PLOTLYJS_FP_SAFE && abs(cmax) <= _PLOTLYJS_FP_SAFE)
+		throw(ArgumentError(
+			"$(who): the colour limits [$(cmin), $(cmax)] lie beyond ±$(_PLOTLYJS_FP_SAFE), " *
+			"the largest colour value plotly.js draws (its colour bar is then drawn off " *
+			"the bar); scale the values (e.g. `values ./ 1e300`) or use `colornorm = :log`.",
+		))
+	end
 	stops = norm.stops isa AbstractString ? _colorscale_stops(norm.stops; who = who) : norm.stops
 	band_edges = nothing
 	if levels !== nothing
 		boundaries = Float64.(collect(levels))
 		band_edges = norm_kind === :log ? log10.(boundaries) : boundaries
+	end
+	# A constant field whose bar is only ulps wide (above): one tick at the
+	# value, not plotly's ticks of a 32-unit span ("0.9999999999999999×10¹⁷").
+	# Only on the build's own bar while it is that narrow: limits widened by
+	# the members of its colour axis, or a coloraxis bar that later members
+	# widen, take plotly's ticks. The carrier records the tick
+	# (`_COLOUR_CONST_TICK_META`), so `shared_colorbar!` drops it when the
+	# shared limits are wider.
+	constant_tick = nothing
+	if constant !== nothing && axis_id === nothing && (cmin, cmax) == padded &&
+			norm.tickvals === nothing && colorbar_ticks === nothing
+		constant_tick = Float64(constant)
+		norm = merge(norm, (tickvals = [constant], ticktext = colorbar_ticklabels === nothing ?
+			[_format_colorbar_number(Float64(norm_kind === :log ? exp10(constant) : constant))] : norm.ticktext))
 	end
 	ticktext = if colorbar_ticklabels !== nothing
 		# math as Unicode with <sup>/<sub>: plotly.js 2.35.2 never finishes
@@ -731,6 +767,7 @@ function _mesh2d_colour(
 		axis_id,
 		showscale === nothing ? true : showscale,
 		colorbar,
+		constant_tick,
 	)
 end
 
@@ -758,11 +795,19 @@ function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int)
 		return bins, colours
 	end
 	colours = _sample_colorscale(cm.stops, [(b - 0.5) / ncolors for b in 1:ncolors])
-	width = hi - lo
+	# errors-inputs-r2-01: a constant field of magnitude ≥ 2^53 (a uniform
+	# doping of 1e17) keeps `lo == hi` after the ±0.5 widening (one ulp of
+	# 1e17 is 16), and (v - lo) / 0 was NaN. Every entry then takes the
+	# middle colour, as a constant field of smaller magnitude does. The
+	# halves keep limits of opposite sign near floatmax (±1e308) from
+	# overflowing to Inf / Inf = NaN; halving is exact, so the bins are the
+	# same as with (v - lo) / (hi - lo) elsewhere.
+	half_width = hi / 2 - lo / 2
+	degenerate = !(half_width > 0)
 	for i in 1:n
 		v = cm.tvals[i]
 		isnan(v) && continue
-		t = clamp((v - lo) / width, 0.0, 1.0)
+		t = degenerate ? 0.5 : clamp((v / 2 - lo / 2) / half_width, 0.0, 1.0)
 		bins[i] = min(floor(Int, t * ncolors), ncolors - 1) + 1
 	end
 	return bins, colours
@@ -797,16 +842,19 @@ end
 function _mesh2d_carrier(cm::_Mesh2dColourMap, who::AbstractString)
 	cm.cmin === nothing && return nothing
 	if cm.coloraxis !== nothing
-		return _colorbar_carrier_trace(; cmin = cm.cmin, cmax = cm.cmax, coloraxis = cm.coloraxis, who = who)
+		return _colorbar_carrier_trace(; cmin = cm.cmin, cmax = cm.cmax, coloraxis = cm.coloraxis, log = cm.log, who = who)
 	end
-	return _colorbar_carrier_trace(;
+	carrier = _colorbar_carrier_trace(;
 		stops = cm.stops,
 		cmin = cm.cmin,
 		cmax = cm.cmax,
 		showscale = cm.showscale,
 		colorbar = cm.colorbar,
+		log = cm.log,
 		who = who,
 	)
+	cm.constant_tick === nothing || _colour_meta_put!(carrier, _COLOUR_CONST_TICK_META, cm.constant_tick)
+	return carrier
 end
 
 # Hover label of a colour value (raw data value, so log norms show data).
@@ -862,7 +910,11 @@ function _mesh2d_heatmap_trace(
 	end
 	# D10: the raster draws the field (sticky axis range unless `tight = false`).
 	_field2d_mark_field!(fields, tight)
-	return GenericTrace("heatmap", fields)
+	trace = GenericTrace("heatmap", fields)
+	# The single tick of a constant field is recorded as on a carrier.
+	cm.coloraxis === nothing && cm.constant_tick !== nothing &&
+		_colour_meta_put!(trace, _COLOUR_CONST_TICK_META, cm.constant_tick)
+	return trace
 end
 
 # ---------------------------------------------------------------------------
@@ -2128,6 +2180,17 @@ function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::I
 	return xc, yc, Z
 end
 
+# Flat colour of a triangle from its node values. Node values whose sum passes
+# floatmax (three values of 1e308) took Inf and the cell was silently dropped;
+# their thirds are summed then, clamped to the node values (the mean lies
+# between them; three thirds of floatmax round up to Inf). Other sums keep the
+# plain mean bit for bit.
+function _mesh2d_mean3(a::Float64, b::Float64, c::Float64)
+	s = a + b + c
+	(isfinite(s) || !(isfinite(a) && isfinite(b) && isfinite(c))) && return s / 3
+	return clamp(a / 3 + b / 3 + c / 3, min(a, b, c), max(a, b, c))
+end
+
 function _mesh2d_tripcolor_impl!(
 	fig,
 	target::_Mesh2dTarget,
@@ -2218,7 +2281,7 @@ function _mesh2d_tripcolor_impl!(
 		cell_values = if at === :nodes
 			nodev = Float64[_mesh2d_tvalue(v, who, i) for (i, v) in enumerate(values)]
 			Float64[
-				(nodev[tri.indices[3i - 2]] + nodev[tri.indices[3i - 1]] + nodev[tri.indices[3i]]) / 3
+				_mesh2d_mean3(nodev[tri.indices[3i - 2]], nodev[tri.indices[3i - 1]], nodev[tri.indices[3i]])
 				for i in 1:tri.ntri if _mesh2d_tri_drawn(tri, i)
 			]
 		else

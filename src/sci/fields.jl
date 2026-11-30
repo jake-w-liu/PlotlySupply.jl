@@ -232,7 +232,9 @@ function plot_matrix(
 	height::Real = 0,
 	fontsize::Real = 0,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_matrix", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_matrix_add!(
 		fig,
@@ -1327,7 +1329,9 @@ function plot_streamlines(
 	grid::Union{Nothing, Bool, Symbol} = true,
 	equalar::Bool = false,
 	show::Bool = false,
+	kwargs...,
 )
+	_reject_keywords("plot_streamlines", kwargs; accepted = nothing)
 	fig = _field2d_new_figure()
 	_streamlines_add!(
 		fig,
