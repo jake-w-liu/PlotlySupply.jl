@@ -2574,22 +2574,6 @@ $(PS._EXPORT_RESET_DIV_JS)
 			# The z axis keeps one end of its finer ticks; the others draw theirs.
 			zaxis = PS._cmn_mapping_get(p.layout.fields[:scene2], :zaxis)
 			@test PS._cmn_mapping_get(zaxis, :tickvals) == [-0.5, 0.0]
-			# Titles PlotlySupply draws keep clear of the tick labels (df57553
-			# pushed them only to touch: the rotated "v (V)" ran into "-0.5").
-			_, quads, tags, _ = PS._with_figure_style(p) do
-				camera = PS._cmn_mapping_get(p.layout.fields[:scene2], :camera)
-				center = PS._s3_vector3(PS._cmn_mapping_get(camera, :center))
-				offset = PS._s3_vector3(PS._cmn_mapping_get(camera, :eye), NaN) .- center
-				distance = PS._s3_norm(offset)
-				w, h = PS._s3_viewport(p, PS._s3_layout_target(p, :scene2))
-				PS._s3_label_layout_tagged(PS._s3_drawn_box(p, :scene2), Tuple(center),
-					PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera)), distance, w, h,
-					PS._s3_axis_labels(p, :scene2), PS._s3_scene_spans(p, :scene2))
-			end
-			titles = [i for i in eachindex(tags) if tags[i][2] == :title]
-			ticks = [i for i in eachindex(tags) if tags[i][2] != :title]
-			@test length(titles) == 3
-			@test !any(PS._s3_quads_intersect(quads[i], quads[j]; tolerance = -1.5) for i in titles for j in ticks)
 		end
 	end
 

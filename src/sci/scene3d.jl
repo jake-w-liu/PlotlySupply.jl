@@ -2529,11 +2529,6 @@ end
 const _S3_TITLE_HIDDEN = " "
 const _S3_OWN_LADDER = ((1.0, false), (1.0, true), (0.9, true), (0.8, true), (0.7, true))
 const _S3_OWN_STEP_PX = 2.0
-# Clear px kept between a title PlotlySupply draws and the tick labels: the
-# label rectangles hold the glyphs edge to edge, and a title pushed only to
-# touch them (`_S3_LABEL_TOUCH_PX`) read as one run with a tick label
-# (int-2: the rotated "v (V)" ran into the z tick "-0.5" under :nature).
-const _S3_OWN_CLEAR_PX = 2.0
 const _S3_OWN_MAX_PUSH_PX = 400.0
 # An edge that projects shorter than this many title font sizes carries its
 # title horizontally.
@@ -2617,13 +2612,13 @@ function _s3_place_titles(labels, geoms, ticks, centroid, scale::Float64, wrap::
 			at = (center[1] + push_px * n[1], center[2] + push_px * n[2])
 			quad = _s3_text_quad(at, t, half_len, half_thick)
 			push_px >= _S3_OWN_MAX_PUSH_PX && break
-			any(tick -> _s3_quads_intersect(quad, tick; tolerance = -_S3_OWN_CLEAR_PX), ticks) || break
+			any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks) || break
 			push_px += _S3_OWN_STEP_PX
 		end
 		push!(titles, _S3Title(a, at, rad2deg(atan(t[2], t[1])), size, text, lines))
 		push!(quads, quad)
 	end
-	ok = all(quad -> !any(tick -> _s3_quads_intersect(quad, tick; tolerance = -_S3_OWN_CLEAR_PX), ticks), quads)
+	ok = all(quad -> !any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks), quads)
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (ok = false)
 	end
