@@ -146,7 +146,7 @@ plot_scatter(x, y; title = "cost \$5")
 
 ```julia
 fig = plot_scatter(1:3, [1, 4, 9]; title = "cost \\\$5", xlabel = "time \$t\$ (s)")
-set_default_mathtext!(false)     # or: pass labels through unchanged, as in 1.x
+set_default_mathtext!(false)     # or: labels as written, as in 1.x (a newline still becomes <br>)
 fig2 = plot_scatter(1:3, [1, 4, 9]; title = "cost \$5")
 set_default_mathtext!()
 ```
@@ -174,7 +174,8 @@ The figure title is centred over the plot area (`title.x = 0.5`,
 bare string and left its place to the template: under the default
 `plotly_white` template it starts at 5 % of the figure width (`title.x =
 0.05`, left-aligned on the whole figure). To get the 1.x horizontal position
-back, or any other, set the title attributes; later calls keep them:
+back, or any other, set the title attributes. Later calls keep them, except
+`title!`, which places the title again (its `align` keyword chooses where):
 
 ```julia
 fig = plot_scatter(1:3, [1, 2, 3]; title = "Run 3", ylabel = "a long y label")
@@ -215,10 +216,6 @@ title!(fig, "Run 3"; align = :left)       # or: flush with the plot area's left 
   and `fill = "toself"` traces count as data. A legend placed with
   `set_legend!`/`relayout!` stays put, and any other default position turns the
   rule off.
-- `set_legend!(...; ncols = k)` lays columns out as legend groups sized by
-  their labels (not `entrywidth` fractions); a click toggles one entry, and
-  columns that do not fit are reduced with a warning. A cell legend above or
-  below its axes may reach over the gap to the next cell.
 - An unknown legend position name (`position = :nowhere`) raises an
   `ArgumentError` listing the valid names; 1.x warned and used `:topright`.
 
@@ -393,9 +390,6 @@ fig3 = plot_scatter(1:3, real.([1im, 2, 3]))
   matrices; `plot_image!` applies equal aspect by default.
 - Field mutators change only the primary axes.
 - Field traces carry `meta = "plotlysupply:field"`.
-- `plot_image(...; interpolation = :bilinear)` writes a PNG `source` with
-  smoothing instead of `z`/`colormodel`; hover shows the RGBA pixel and
-  non-finite pixels are transparent.
 - Axes that carry a field fit the field exactly, also under a `plot_quiver!`
   overlay: the arrows' anchor points count, not their length, and parts of
   arrows beyond the frame are clipped (1.x left the range to plotly's
@@ -428,7 +422,6 @@ fig2 = plot_heatmap(xs, ys, permutedims(Z))
   are skipped with a warning.
 - Inputs are validated before the figure changes (`ArgumentError` for bad
   ranges, opacity, sizes, colours, colormap names, shapes, complex data).
-- `plot_surface(...; color = "gray")` draws one colour without a colorbar.
 - Perspective scenes get an explicit camera at a distance that fits the box
   (`view!(...; distance = :auto)` computes it); 1.x left the camera unset.
 - Framed scenes draw their tick labels and axis titles closer to the box:
@@ -443,16 +436,10 @@ fig2 = plot_heatmap(xs, ys, permutedims(Z))
   rewritten, an unbalanced `\$` raises an `ArgumentError`).
 - A scene with an explicit range uses `aspectmode = "manual"` with the span
   ratios.
-- `annotate!(fig, x, y, z, text)` takes data values on log scene axes.
 - `plot_scatter3d` series with `mode = ""` draw lines.
 - 3-D line, edge, arrow and marker colours with an alpha channel (`rgba(...)`,
   `#RRGGBBAA`) are drawn opaque, blended over the scene background, as
   `opacity < 1` already was. Before they passed through unchanged.
-- `plot_scatter3d`: a `marker_color` face colour also gets a 1.5 px outline in
-  the series colour (matplotlib's `markerfacecolor`); `markevery` on a series
-  with lines or text adds a second trace for it; new keywords
-  `marker_line_color`, `marker_line_width`, `marker_color = "none"` and the
-  matplotlib marker codes `o . s D d + P x X`.
 - 3-D colour keyword errors read `` `<fn>: `<kw>`: invalid colour ...` `` and grey
   levels such as `"0.35"` are accepted.
 
@@ -488,12 +475,6 @@ fig2 = plot_quiver3d([0.0, 1], [0.0, 0], [0.0, 0], [1.0, 0], [0.0, 1], [0.0, 0];
   name with `showlegend = true` (1.x set plotly's trace `legend` id);
   `plot_choroplethmap(box)` with `legend` also sets `showlegend = true`.
   Scatter maps take `colorscale` with a numeric `color`.
-- `annotate!(...; coords = :figure)` now means fractions of the whole figure in
-  `[0, 1]` and may raise the bottom margin for captions. The old meaning,
-  plotly's paper coordinates, is `coords = :paper`. With `:figure`, `name`,
-  `xshift` and `yshift` are rejected and values outside `[0, 1]` raise.
-  `coords = :axes` with `showarrow = false` on 3-D, polar, map and domain cells
-  writes `xanchor`/`yanchor` from the cell position.
 - Errors of log-axis bar charts (`plot_funnel!`, `plot_waterfall!`,
   `plot_candlestick!`, `plot_ohlc!` on a `SubplotFigure`) read "the <axis> axis
   is logarithmic, but ... bars start at zero".
@@ -501,16 +482,12 @@ fig2 = plot_quiver3d([0.0, 1], [0.0, 0], [0.0, 0], [1.0, 0], [0.0, 1], [0.0, 0];
 ```julia
 # fragment: 1.x code
 plot_indicator(72)                 # number and a zero delta
-annotate!(fig, 0.5, 0.5, "x"; coords = :figure)   # plotly paper coordinates
 plot_scattergeo(lon, lat; hovertemplate = "%{lat}")
 ```
 
 ```julia
 fig = plot_indicator(72; reference = 65)
 fig.data[1][:mode]                 # "number+delta"
-fig2 = plot_scatter(1:3, [1, 2, 3])
-annotate!(fig2, 0.5, 0.5, "x"; coords = :paper, showarrow = false)    # the old :figure
-annotate!(fig2, 0.5, 0.02, "Source"; coords = :figure, showarrow = false)  # whole figure
 fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
 ```
 
@@ -519,9 +496,8 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
 - `savefig` without `width`/`height` uses the figure's `layout.width` and
   `layout.height`; 1.x always used 700 x 500 px.
 - Layout-only `update_*` verbs on a `SyncPlot` send `Plotly.relayout` with the
-  changed leaves instead of `Plotly.react` of the whole figure (same result);
-  in EPS export a translucent area fill is drawn below the other traces of its
-  layer; HTML and JSON documents have un-panned 3-D cameras.
+  changed leaves instead of `Plotly.react` of the whole figure (same result).
+- HTML and JSON documents have un-panned 3-D cameras.
 - Exports are deterministic by default (`deterministic = true`).
 - `redraw!` rebuilds the page from the Julia figure.
 - At Julia exit, the Electron processes PlotlySupply started are closed and
@@ -530,11 +506,6 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
   (STIX, Latin Modern) and Ghostscript is on `PATH`, all text of the page is
   converted to outlines and can no longer be selected. TrueType figures
   (Times New Roman, Arial) are unchanged.
-- Raster pixel counts are rounded, not truncated (6.35 cm at 300 dpi is 750 px,
-  was 749). PNG and JPEG exported with physical units and no `dpi` record
-  96 x `scale` dpi; pixel-unit exports record none, as in 1.x.
-- SVG exported with physical units has `width`/`height` with a unit suffix
-  (`88mm`); the `viewBox` is unchanged.
 - `.tif` and `.tiff` are a format now (they raised an `ErrorException`). An
   unsupported format (`.bmp`, `.webp`, ...) raises an `ArgumentError` that
   lists the supported ones (an `ErrorException` in 1.x).

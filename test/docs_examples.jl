@@ -1281,3 +1281,94 @@ end
 		end
 	end
 end
+
+# Bullets of the Breaking changes and of the migration page that described a
+# 1.x behaviour of a keyword, form or format 1.9.4 did not have (plot_image had
+# no `interpolation`, plot_contour no `levels`, plot_surface no `color`,
+# plot_scatter3d no `marker_color`, set_legend! no `ncols`, annotate! no
+# `coords` and no 3-D form, savefig no EPS and no physical units): they are
+# listed under Added instead.
+@testset "r2 docs: Breaking and migration cover only what 1.9.4 had (docs-truth-r2-02 leftovers)" begin
+	changelog = _docs_read("CHANGELOG.md")
+	cut(text, from, to) = text[first(findfirst(from, text)):first(findfirst(to, text))-1]
+	breaking = _docs_flat(cut(changelog, "### Breaking changes", "### Added"))
+	added = _docs_flat(cut(changelog, "### Added", "### Fixed"))
+	migration = _docs_flat_read("docs/src/migration.md")
+	stale = ("`plot_image(interpolation = :bilinear)` writes", "`plot_image(...; interpolation = :bilinear)` writes",
+		"contours with non-uniform levels are one trace per level", "`plot_surface(...; color = \"gray\")` draws",
+		"`plot_scatter3d(marker_color = ...)` adds", "a `marker_color` face colour also gets",
+		"`set_legend!(ncols = k)` lays", "`set_legend!(...; ncols = k)` lays", "`annotate!(coords = :figure)` now means",
+		"`annotate!(...; coords = :figure)` now means", "the old :figure", "also in 3-D scenes",
+		"takes data values on log scene axes", "in EPS export a translucent area fill", "was 749",
+		"SVG exported with physical units", "Static exports (PDF, SVG, EPS, PNG, JPEG, TIFF)")
+	for (rel, text) in (("CHANGELOG.md, Breaking changes", breaking), ("docs/src/migration.md", migration)), phrase in stale
+		@testset "$(rel): $(phrase)" begin
+			@test !occursin(phrase, text)
+		end
+	end
+	for phrase in ("`plot_image(interpolation = :bilinear)`", "non-uniform levels draw one contour trace per level",
+		"`color` for a one-colour `plot_surface`", "`marker_color` (a face colour with a 1.5 px outline",
+		"`set_legend!(...; ncols = k)`", "the 3-D form `annotate!(fig, x, y, z, text)`", "`:figure`: fractions of the whole figure")
+		@testset "Added: $(phrase)" begin
+			@test occursin(phrase, added)
+		end
+	end
+	# The 2.0 behaviour that Added now states.
+	z = [x * y for x in 1:5, y in 1:5]
+	@test length(plot_contour(1:5, 1:5, z; levels = [1, 2, 5, 10, 20]).data) == 5
+	img = plot_image(rand(4, 4, 3); interpolation = :bilinear)
+	@test haskey(img.data[1].fields, :source) && !haskey(img.data[1].fields, :z)
+	s = plot_surface(1:3, 1:3, [1.0 2 3; 2 3 4; 3 4 5]; color = "gray")
+	@test s.data[1][:colorscale] == [[0, "gray"], [1, "gray"]] && s.data[1][:showscale] == false
+	s3 = plot_scatter3d([1, 2], [1, 2], [1, 2]; marker_color = "red", mode = "markers")
+	@test s3.data[1][:marker][:color] == "red" && s3.data[1][:marker][:line][:width] == 1.5
+	@test all(fig -> !PlotlySupply._finalize_figure!(fig), (img, s, s3))
+end
+
+@testset "r2 docs: title! re-places a moved title; mathtext off keeps the newline rule" begin
+	fig = plot_scatter(1:3, [1, 2, 3]; title = "Run 3")
+	relayout!(fig; title_x = 0.05, title_xref = "container", title_xanchor = "left")
+	set_legend!(fig; position = :bottomright)
+	@test (fig.layout[:title][:x], fig.layout[:title][:xref]) == (0.05, "container")
+	title!(fig, "Run 4")
+	@test (fig.layout[:title][:x], fig.layout[:title][:xref]) == (0.5, "paper")
+	@test !PlotlySupply._finalize_figure!(fig)
+	@test _docs_has("docs/src/migration.md", "Later calls keep them, except `title!`, which places the title again")
+	@test !_docs_has("docs/src/migration.md", "later calls keep them:")
+	set_default_mathtext!(false)
+	m = try
+		plot_scatter(1:3, [1, 2, 3]; xlabel = "a\nb \$x\$")
+	finally
+		set_default_mathtext!()
+	end
+	@test m.layout[:xaxis][:title][:text] == "a<br>b \$x\$"
+	@test !_docs_has("docs/src/text.md", "except for the newline conversion (the 1.x behaviour)")
+	@test !_docs_has("src/sci/mathtext.jl", "except that newlines become `<br>` (the 1.x behaviour)")
+	@test _docs_has("docs/src/text.md", "except that a newline still becomes `<br>`")
+end
+
+@testset "r2 docs: what `deterministic` promises (savefig docstring)" begin
+	doc = _docs_flat_read("src/plotlyjs_compat.jl")
+	@test !occursin("PNG, JPEG and TIFF output is deterministic by nature", doc)
+	@test !occursin("make repeated exports of the same figure byte-identical", doc)
+	@test occursin("Repeated PDF, SVG, EPS, HTML and JSON exports of the same 2-D figure are then byte-identical", doc)
+	@test occursin("the WebGL bitmap of a 3-D scene in any format, show the same picture each time", doc)
+	# The byte-identical part, on a 2-D journal grid with a math colorbar title.
+	sf = with_style(:nature) do
+		g = subplots(1, 2; sync = false)
+		plot_scatter!(g, 1:10, sin.(1:10); row = 1, col = 1, legend = "a")
+		plot_heatmap!(g, 1:5, 1:5, [x + y for x in 1:5, y in 1:5]; row = 1, col = 2, colorbar_title = "\$\\phi\$ (V)")
+		panel_labels!(g)
+		g
+	end
+	mktempdir() do dir
+		for fmt in ("pdf", "svg", "html", "json")
+			paths = [joinpath(dir, "grid_$(k).$(fmt)") for k in 1:2]
+			foreach(p -> savefig(sf, p), paths)
+			@testset "$(fmt)" begin
+				@test read(paths[1]) == read(paths[2])
+			end
+		end
+	end
+	@test !PlotlySupply._finalize_figure!(sf)
+end

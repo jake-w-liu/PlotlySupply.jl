@@ -86,7 +86,7 @@ Labels and titles
   odd number of unescaped `$` raises an `ArgumentError`
   (`set_default_mathtext!(false)` turns this off).
 - Titles are stored as `title.text`, and empty titles are not written.
-- `annotate!` takes data values on logarithmic axes, also in 3-D scenes.
+- `annotate!` takes data values on logarithmic axes.
 
 Legends
 
@@ -105,8 +105,6 @@ Legends
   first free position when traces are appended, below the cell when none is
   free and its entries fit in one row (`set_legend!(sf; position = :topright)`
   restores the 1.x corner); a legend placed by you stays.
-- `set_legend!(ncols = k)` lays columns out as legend groups; a click toggles
-  one entry.
 
 Subplots
 
@@ -157,16 +155,13 @@ Plot functions
   `plot_image!` apply equal aspect by default.
 - `plot_bar` with one series: a `color` vector with one entry per bar sets
   each bar (1.x used the first entry only).
-- `plot_image(interpolation = :bilinear)` writes a PNG source; contours with
-  non-uniform levels are one trace per level.
 - Axes that carry a field fit it exactly, also under `plot_quiver!` arrows
   (their anchor points count, not their length).
 - 3-D colours with an alpha channel are drawn opaque, blended over the
-  background; `plot_scatter3d(marker_color = ...)` adds a 1.5 px outline.
+  background.
 - `plot_quiver3d` cones use `sizemode = "scaled"`: the largest cone is sized
   relative to the point spacing (a uniform rescaling of the field does not
   change the picture); each cone is still proportional to its vector's length.
-- `plot_surface(...; color = "gray")` draws one colour.
 - 3-D scenes get an explicit camera at a fitted distance, and tick labels and
   axis titles sit closer to the box (compact pads written to
   `layout.meta["plotlysupply:gl3d"]`, read by the patched plotly.js of the
@@ -199,8 +194,6 @@ Validation and errors
   keywords such as `hovertemplate` raise an `ArgumentError`.
 - `legend` of `plot_choropleth` and the density maps is the trace's legend
   name (with `showlegend = true`).
-- `annotate!(coords = :figure)` now means fractions of the whole figure in
-  `[0, 1]`; plotly's paper coordinates are `coords = :paper`.
 
 Styles and layout
 
@@ -257,9 +250,10 @@ Export, windows and templates
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT`, raises an `ArgumentError` (1.x:
   `ErrorException`). HTML export keeps the figure's `div` id, so the bytes are
   deterministic.
-- Static exports (PDF, SVG, EPS, PNG, JPEG, TIFF) draw every vertex of a line
-  (`line.simplify = false`); windows and HTML keep plotly.js' simplification,
-  and `simplify = true`/`false` on a scatter constructor sets it for a trace.
+- Static exports (PDF, SVG, PNG, JPEG, and the new EPS and TIFF) draw every
+  vertex of a line (`line.simplify = false`); windows and HTML keep plotly.js'
+  simplification, and `simplify = true`/`false` on a scatter constructor sets
+  it for a trace.
 - Polar and ternary figures keep a margin of at least one tick-label height.
 - An unknown legend position name raises an `ArgumentError` listing the valid
   names in every function that takes one (1.x warned and used `:topright`).
@@ -284,7 +278,9 @@ Plot keywords
 - Line plots: `markevery`, `marker_line_width`, open markers with
   `marker_color = "none"`, `line_shape`.
 - Bars: `hatch`, `text`, `textposition`. Histograms: `bins`.
-- Fields: `levels`, `cmid`, `colornorm = :log`, `text`, `origin`, `tight`.
+- Fields: `levels` (non-uniform levels draw one contour trace per level),
+  `cmid`, `colornorm = :log`, `text`, `origin`, `tight`;
+  `plot_image(interpolation = :bilinear)` (a smoothed PNG source).
   Fields fit their axes exactly and keep the colorbar as tall as the field
   under `equalar = true`.
   `plot_pcolormesh` keeps matplotlib's automatic aspect (`equalar = false`);
@@ -295,8 +291,10 @@ Plot keywords
   drawn part of their line, and the line is broken under each label.
 <!-- /PENDING -->
 - 3-D: `view`, `edges`, `lighting`, `style = :arrow` for `plot_quiver3d`;
-  `plot_scatter3d` `marker_line_color`, `marker_line_width`, `markevery`,
-  hollow markers and the matplotlib marker codes.
+  `color` for a one-colour `plot_surface` (no colorbar); `plot_scatter3d`
+  `marker_color` (a face colour with a 1.5 px outline in the series colour),
+  `marker_line_color`, `marker_line_width`, `markevery`, hollow markers and
+  the matplotlib marker codes.
 - `plot_quiver`: `style = :triangle`, `pivot`, `scale = :uniform`, `headwidth`,
   `colorby` (with the colour and colorbar keywords), `edgecolor`, `edgewidth`,
   `opacity`.
@@ -348,9 +346,11 @@ Annotations and shapes
 <!-- /PENDING -->
 - `slope_guide!`, `slope_triangle!`.
 - `circle!`, `ellipse!`, `rectangle!`, `polygon!`, `arc!`, `arrow!`.
-- `legend_entry!`.
-- `annotate!` with `coords` (`:data`, `:axes`, `:paper`, `:figure`), `offset`,
-  `anchor`, `background`, `fit`/`wrap` and `xytext`.
+- `legend_entry!`; `set_legend!(...; ncols = k)` (columns laid out as legend
+  groups sized by their labels; a click toggles one entry).
+- `annotate!` with `coords` (`:data`, `:axes`, `:paper`, `:figure`: fractions
+  of the whole figure), `offset`, `anchor`, `background`, `fit`/`wrap` and
+  `xytext`; the 3-D form `annotate!(fig, x, y, z, text)`.
 
 Text and colours
 

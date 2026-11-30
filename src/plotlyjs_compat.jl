@@ -2470,10 +2470,13 @@ What each file contains:
   eps: text is always outlines (no font in the file) unless `:embed`, which
   lets Ghostscript embed Type 3/Type 42 fonts. Outlined text prints the same
   but cannot be selected or searched.
-- `deterministic::Bool = true`: make repeated exports of the same figure
-  byte-identical: blank the PDF creation/modification dates and the EPS
-  creation date, and give SVG/PDF elements fixed ids (`uid`s are set on the
-  export copy only). PNG, JPEG and TIFF output is deterministic by nature.
+- `deterministic::Bool = true`: blank the PDF creation/modification dates and
+  the EPS creation date, and give SVG/PDF elements fixed ids (`uid`s are set
+  on the export copy only). Repeated PDF, SVG, EPS, HTML and JSON exports of
+  the same 2-D figure are then byte-identical. PNG, JPEG and TIFF output, and
+  the WebGL bitmap of a 3-D scene in any format, show the same picture each
+  time, but a few anti-aliased edge pixels can differ between exports of one
+  session, so their bytes are not guaranteed to match.
 - `background = nothing`: figure background. `nothing` keeps the figure's own
   colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`)
   sets the paper background; `:transparent` clears the paper, plot-area and
