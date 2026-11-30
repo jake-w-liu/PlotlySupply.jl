@@ -1093,10 +1093,20 @@ function _fin_title_push(mapping, font::Float64)
 	text = _fin_title_text(mapping)
 	isempty(text) && return 0.0
 	size = _fin_mapping_font_size(_cmn_mapping_get(mapping, :title), :font, round(1.2 * font))
-	# Every further line of a multi-line title adds one line height.
+	# Every further line of a multi-line title adds one line height, every
+	# further row of a math title `_FIN_MATH_ROW_EM` (what the patched
+	# plotly.js pushes for it, src/plotlyjs_compat_asset.jl `St`).
 	lines = 1 + count(_FIN_LINE_BREAK, text)
-	return _fin_title_base(mapping) + _FIN_TITLE_PER_PX * size + (lines - 1) * _FIN_LINE_EM * size
+	return _fin_title_base(mapping) + _FIN_TITLE_PER_PX * size + (lines - 1) * _FIN_LINE_EM * size +
+		_fin_math_title_rows(text) * _FIN_MATH_ROW_EM * size
 end
+
+# Extra rows (`\\`) of a `$…$` title, which the patched plotly.js gives
+# `_FIN_MATH_ROW_EM` title font sizes of room each (src/plotlyjs_compat_asset.jl,
+# `St`: the same test, the whole text between `$` signs); 0 for other text.
+const _FIN_MATH_ROW_EM = 1.6
+_fin_math_title_rows(text::AbstractString) =
+	(length(text) >= 2 && startswith(text, '$') && endswith(text, '$')) ? count("\\\\", text) : 0
 
 # D24: the measured base holds plotly_white's 15 px `title.standoff`; an
 # axis's own standoff (the title gap of a sized style, or the user's) moves
@@ -2709,7 +2719,7 @@ function _fin_wrap_holds(layout::Layout)
 	return out
 end
 
-_fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text))
+_fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text)) + _fin_math_title_rows(text)
 
 # The wrap record of `layout`: axis key => (title as written, as wrapped).
 function _fin_wrap_record(layout::Layout)
@@ -2831,6 +2841,159 @@ function _fin_wrap_title(text::AbstractString, max_chars::Int)
 	return String(take!(out))
 end
 
+# The index of the `}` closing the TeX group opened at `open` (a `{`) in `s`,
+# a backslash escaping the character after it; `nothing` when unbalanced.
+function _fin_tex_group_end(s::String, open::Int)
+	depth = 0
+	i = open
+	n = lastindex(s)
+	while i <= n
+		c = s[i]
+		if c == '\\'
+			i = nextind(s, i)
+			i > n && return nothing
+		elseif c == '{'
+			depth += 1
+		elseif c == '}'
+			depth -= 1
+			depth == 0 && return i
+		end
+		i = nextind(s, i)
+	end
+	return nothing
+end
+
+# A one-row `$…$` title as `mathtext` writes it (text in `\text{…}`, math
+# between the text runs, optionally all in one size switch such as
+# `\large{…}`) split into the words it may break between: `(prefix, words)`
+# with `prefix` the size switch (`""` for none) and each word a list of
+# pieces `(is_text, tex)`. A break lies at a space of a text run, so a math
+# run is never broken. `nothing` for a title that is not one such row
+# (`$$…$$`, rows already, an environment, a `$` inside, unbalanced braces).
+function _fin_math_title_words(text::AbstractString)
+	s = String(text)
+	(ncodeunits(s) >= 3 && startswith(s, '$') && endswith(s, '$') && !startswith(s, "\$\$")) || return nothing
+	body = s[nextind(s, 1):prevind(s, lastindex(s))]
+	(occursin('$', body) || occursin("\\\\", body) || occursin("\\begin", body)) && return nothing
+	prefix = ""
+	m = match(r"^\\([A-Za-z]+)\{", body)
+	if m !== nothing && m.captures[1] in _MATHTEXT_SIZES
+		close = _fin_tex_group_end(body, ncodeunits(m.match))
+		close === nothing && return nothing
+		if close == lastindex(body)
+			prefix = "\\" * m.captures[1]
+			body = body[nextind(body, ncodeunits(m.match)):prevind(body, close)]
+		end
+	end
+	items = Tuple{Bool, String}[]
+	run = IOBuffer()
+	flush_run!() = (r = String(take!(run)); isempty(r) || push!(items, (false, r)); nothing)
+	i, n = firstindex(body), lastindex(body)
+	while i <= n
+		c = body[i]
+		if c == '\\' && startswith(SubString(body, i), "\\text{")
+			flush_run!()
+			open = i + 5
+			close = _fin_tex_group_end(body, open)
+			close === nothing && return nothing
+			push!(items, (true, body[nextind(body, open):prevind(body, close)]))
+			i = nextind(body, close)
+		elseif c == '{'
+			close = _fin_tex_group_end(body, i)
+			close === nothing && return nothing
+			print(run, SubString(body, i, close))
+			i = nextind(body, close)
+		elseif c == '}'
+			return nothing
+		elseif c == '\\'
+			# A command (its letters) or an escaped character.
+			j = nextind(body, i)
+			j > n && return nothing
+			k = j
+			if isletter(body[j])
+				while k <= n && isletter(body[k])
+					k = nextind(body, k)
+				end
+			else
+				k = nextind(body, j)
+			end
+			print(run, SubString(body, i, prevind(body, k)))
+			i = k
+		else
+			print(run, c)
+			i = nextind(body, i)
+		end
+	end
+	flush_run!()
+	words = Vector{Vector{Tuple{Bool, String}}}()
+	current = Tuple{Bool, String}[]
+	for (is_text, piece) in items
+		if !is_text
+			push!(current, (false, piece))
+			continue
+		end
+		for (k, part) in enumerate(split(piece, ' '))
+			k > 1 && !isempty(current) && (push!(words, current); current = Tuple{Bool, String}[])
+			isempty(part) || push!(current, (true, String(part)))
+		end
+	end
+	isempty(current) || push!(words, current)
+	return (prefix, words)
+end
+
+# The TeX of `words` set on one row, a space between words (in a text run;
+# `\text{ }` between two math runs).
+function _fin_math_row_tex(words)
+	out = IOBuffer()
+	text = IOBuffer()
+	in_text = false
+	for (w, word) in enumerate(words)
+		w > 1 && (print(text, ' '); in_text = true)
+		for (is_text, piece) in word
+			if is_text
+				print(text, piece)
+				in_text = true
+			else
+				in_text && print(out, "\\text{", String(take!(text)), "}")
+				in_text = false
+				print(out, piece)
+			end
+		end
+	end
+	in_text && print(out, "\\text{", String(take!(text)), "}")
+	return String(take!(out))
+end
+
+# vm-xtitleoverlap, vm3-05: a one-row math title (`_fin_math_title_words`)
+# broken between its words into the fewest rows whose drawn width
+# (`_text_extent`, share `_FIN_WRAP_WIDTH_SHARE`) is at most `room` px at
+# font `size`, as the centred MathJax array `mathtext` writes for a label of
+# several lines (rows braced). A word wider than `room` keeps a row of its
+# own; a title that cannot break is returned as it is.
+function _fin_wrap_math_title(text::AbstractString, room::Float64, size::Real)
+	parsed = _fin_math_title_words(text)
+	parsed === nothing && return String(text)
+	prefix, words = parsed
+	length(words) <= 1 && return String(text)
+	sized(tex) = isempty(prefix) ? tex : prefix * "{" * tex * "}"
+	fits(ws) = _text_extent("\$" * sized(_fin_math_row_tex(ws)) * "\$", size)[1] * _FIN_WRAP_WIDTH_SHARE <= room
+	rows = Vector{Vector{Vector{Tuple{Bool, String}}}}()
+	current = Vector{Vector{Tuple{Bool, String}}}()
+	for word in words
+		candidate = vcat(current, [word])
+		if isempty(current) || fits(candidate)
+			current = candidate
+		else
+			push!(rows, current)
+			current = [word]
+		end
+	end
+	push!(rows, current)
+	length(rows) == 1 && return String(text)
+	body = "\\begin{array}{c}" * join(("{" * _fin_math_row_tex(r) * "}" for r in rows), "\\\\") * "\\end{array}"
+	return "\$" * sized(body) * "\$"
+end
+
 # The paper bounds (`lo`, `hi`, `nothing` for the figure edge) along its axis
 # within which the title of axis `key` stays clear of the titles of the
 # neighbouring cells: the middle of the gap to the nearest base axis of the
@@ -2871,8 +3034,9 @@ end
 # column, `_fin_wrap_cell_bounds`: vm-xtitleoverlap, the titles of a 1 x 3
 # row ran into each other and only the last one was wrapped at the figure
 # edge) is broken into lines between words; a title that fits again
-# (a larger export, a shorter text) is joined again. Math (`$…$`) and styled
-# titles are left as written.
+# (a larger export, a shorter text) is joined again. A one-row math title
+# breaks between the words of its text runs into the rows of a MathJax array
+# (`_fin_wrap_math_title`); other math and styled titles are left as written.
 function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	layout = ctx.p.layout
 	font = _fin_font_size(layout)
@@ -2906,10 +3070,15 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			continue
 		end
 		text = _fin_title_text(axis)
-		(isempty(text) || occursin('$', text) || occursin(_FIN_WRAP_MARKUP, text)) && continue
+		isempty(text) && continue
 		# The title as written while the axis shows our wrap; a title the user
 		# changed since is theirs, line breaks included.
 		plain = rec !== nothing && text == rec[2] ? rec[1] : text
+		# A math title breaks between the words of its text runs
+		# (`_fin_wrap_math_title`; one `mathtext` wrote as a single row),
+		# other `$` text and styled titles are left as written.
+		math = occursin('$', plain)
+		(math ? _fin_math_title_words(plain) === nothing : occursin(_FIN_WRAP_MARKUP, plain)) && continue
 		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
 		vertical = String(key)[1] == 'y'
 		d = vertical ? _cmn_y_axis_domain(layout, key) : _fin_domain(layout, key)
@@ -2935,7 +3104,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		# the large side (0.55 em against 0.46-0.5 drawn), so the width comes
 		# from the text-extent estimate (widest face measured, share 0.98).
 		wrapped = width <= room ? plain :
-			_fin_wrap_title(plain, max_chars)
+			math ? _fin_wrap_math_title(plain, room, size) : _fin_wrap_title(plain, max_chars)
 		# The room follows the plot areas, which follow the titles' lines: a
 		# join that gives the box the height (width) to move it back under
 		# its own title made the next pass wrap it again, and two titles

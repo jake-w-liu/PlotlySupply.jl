@@ -3935,3 +3935,62 @@ end
 		@test only(info["colorbars"])["labels_right"] <= W + 0.5
 	end
 end
+
+@testset "D24: a long math axis title wraps like a plain one (vm-xtitleoverlap, vm3-05)" begin
+	# The wrap skipped every title with a `$`: the math x titles of a 1 x 3
+	# :aps row ran into each other and off the page, and an :aps math y title
+	# above a bottom legend ran off the page top. A one-row math title now
+	# breaks between the words of its text runs into a MathJax array.
+	@test _SFN._fin_wrap_math_title("\$\\text{normalised position }\\xi\$", 55.0, 10) ==
+		"\$\\begin{array}{c}{\\text{normalised}}\\\\{\\text{position }\\xi}\\end{array}\$"
+	@test _SFN._fin_wrap_math_title("\$\\large{\\text{a b }x\\text{ c d e f}}\$", 30.0, 10) |>
+		t -> startswith(t, "\$\\large{\\begin{array}{c}") && endswith(t, "\\end{array}}\$")
+	# Nothing to break, rows of the user's, display math: left as written.
+	for t in ("\$\\frac{a}{b}\$", "\$\\begin{array}{c}{a}\\\\{b}\\end{array}\$", "\$\$\\text{a b c}\$\$", "\$\\text{a {b}\$")
+		@test _SFN._fin_wrap_math_title(t, 5.0, 10) == t
+	end
+	xx = collect(range(0, 1; length = 50))
+	for (st, ttl) in ((:aps, "normalised position \$\\xi\$"), (:ieee, "normalised position of the free end \$\\xi = x/L\$ (a.u.)"))
+		sf = with_style(st) do
+			sf = subplots(1, 3; sync = false, shared_yaxes = true)
+			for c in 1:3
+				plot_scatter!(sf, xx, sin.(c .* xx); row = 1, col = c)
+				xlabel!(sf, ttl; row = 1, col = c)
+			end
+			sf
+		end
+		@test _sfn_settled(sf)
+		@test all(k -> occursin("\\begin{array}", _SFN._fin_title_text(_sfn_axis(sf, k))), (:xaxis2, :xaxis3))
+		drawn = _sfn_export_boxes(sf)
+		boxes = [drawn["titles"][k] for k in ("xtitle", "x2title", "x3title")]
+		for b in boxes
+			@test b[1] >= -0.5 && b[3] <= drawn["W"] + 0.5 && b[4] <= drawn["H"] + 0.5
+		end
+		for i in 1:2
+			@test boxes[i][3] <= boxes[i + 1][1] + 0.5
+		end
+	end
+	k = collect(0:60)
+	res = [max.(10.0 .^ (-r .* k ./ 10) .* (1 .+ 0.3 .* sin.(k)), 1e-14) for r in (0.8, 1.3, 2.0, 2.9, 4.1)]
+	f = with_style(:aps) do
+		plot_scatter(k, res; yscale = "log", legend = ["Jacobi", "Gauss-Seidel", "SOR \$\\omega=1.5\$", "CG", "PCG (ILU)"],
+			xlabel = "Iteration \$k\$", ylabel = "Relative residual \$\\|r_k\\|_2/\\|r_0\\|_2\$")
+	end
+	@test _sfn_settled(f)
+	@test occursin("\\begin{array}", _SFN._fin_title_text(_sfn_axis(f, :yaxis)))
+	drawn = _sfn_export_boxes(f)
+	title = drawn["titles"]["ytitle"]
+	@test title[2] >= -0.5 && title[4] <= drawn["H"] + 0.5
+	# The rows have the room the patched plotly.js gives them; the title
+	# gap does not count them again (D24: counted twice, the left margin grew
+	# 16 px and the narrower plot folded the legend to one column, which took
+	# the plot's height: 83.7 px, 34 % of the page).
+	one = with_style(:aps) do
+		plot_scatter(k, res; yscale = "log", legend = ["Jacobi", "Gauss-Seidel", "SOR \$\\omega=1.5\$", "CG", "PCG (ILU)"],
+			xlabel = "Iteration \$k\$", ylabel = "\$r\$ (1)")
+	end
+	single = _sfn_export_boxes(one)
+	@test abs((drawn["axes"]["xaxis"][1] - title[3]) - (single["axes"]["xaxis"][1] - single["titles"]["ytitle"][3])) <= 3
+	@test drawn["titles"]["xtitle"][2] >= drawn["axes"]["yaxis"][1] + drawn["axes"]["yaxis"][2] + 10
+	@test drawn["axes"]["yaxis"][2] >= 0.35 * drawn["H"]
+end
