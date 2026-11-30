@@ -1,0 +1,414 @@
+using Test, PlotlySupply
+
+# Colour handling: colormaps and colour cycles, colour parsing, colour norms
+# (log, two-slope cmid, levels) and colour bars (colorbar!, shared_colorbar!).
+
+isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
+
+const _C = PlotlySupply
+_c_sd(x) = _C._symbol_dict(x)
+_c_json(f) = _C.PlotlyBase.JSON.json(_C._plot_obj(f))
+_c_err(f) = try
+	f()
+	nothing
+catch err
+	err
+end
+_c_msg(f) = (e = _c_err(f); e isa ArgumentError ? e.msg : string(typeof(e)))
+_c_rgb(h) = (parse(Int, h[2:3]; base = 16), parse(Int, h[4:5]; base = 16), parse(Int, h[6:7]; base = 16))
+_c_near(a, b; tol = 1) = maximum(abs.(_c_rgb(a) .- _c_rgb(b))) <= tol
+_c_layout(f) = _C._plot_obj(f).layout.fields
+_c_domain(f, key) = _c_sd(_c_layout(f)[key])[:domain]
+_c_bar(t) = _c_sd(t.fields[:colorbar])
+_c_axis_bar(f, id = :coloraxis) = _c_sd(_c_sd(_c_layout(f)[id])[:colorbar])
+_c_scale(f, k = 1) = _C._plot_obj(f).data[k].fields[:colorscale]
+
+function _c_heatmap_grid(rows, cols; scale = 1.0)
+	sf = subplots(rows, cols; sync = false)
+	values = Matrix{Float64}[]
+	for r in 1:rows, c in 1:cols
+		z = scale * ((r - 1) * cols + c) .+ rand(4, 4)
+		push!(values, z)
+		plot_heatmap!(sf, z; row = r, col = c)
+	end
+	return sf, values
+end
+
+@testset "named colormaps follow matplotlib" begin
+	# First/last colours of matplotlib's maps (cividis follows plotly.py).
+	ends = Dict(
+		"viridis" => ("#440154", "#FDE725"), "plasma" => ("#0D0887", "#F0F921"),
+		"inferno" => ("#000004", "#FCFFA4"), "magma" => ("#000004", "#FCFDBF"),
+		"turbo" => ("#30123B", "#7A0403"), "twilight" => ("#E2D9E2", "#E2D9E2"),
+		"coolwarm" => ("#3B4CC0", "#B40426"), "seismic" => ("#00004C", "#800000"),
+		"bwr" => ("#0000FF", "#FF0000"), "RdBu" => ("#67001F", "#053061"),
+		"PuOr" => ("#7F3B08", "#2D004B"), "RdYlBu" => ("#A50026", "#313695"),
+		"Spectral" => ("#9E0142", "#5E4FA2"), "PiYG" => ("#8E0152", "#276419"),
+		"PRGn" => ("#40004B", "#00441B"), "RdGy" => ("#67001F", "#1A1A1A"),
+		"BrBG" => ("#543005", "#003C30"), "Blues" => ("#F7FBFF", "#08306B"),
+		"Greys" => ("#FFFFFF", "#000000"), "Reds" => ("#FFF5F0", "#67000D"),
+		"Greens" => ("#F7FCF5", "#00441B"), "Oranges" => ("#FFF5EB", "#7F2704"),
+		"Purples" => ("#FCFBFD", "#3F007D"), "YlGnBu" => ("#FFFFD9", "#081D58"),
+		"YlOrRd" => ("#FFFFCC", "#800026"), "hot" => ("#0B0000", "#FFFFFF"),
+		"jet" => ("#000080", "#800000"), "rainbow" => ("#8000FF", "#FF0000"),
+		"gray" => ("#000000", "#FFFFFF"), "grey" => ("#000000", "#FFFFFF"),
+		"cividis" => ("#00204D", "#FFEA46"),
+	)
+	@test Set(keys(_C.COLORMAPS)) == Set(keys(ends))
+	for (name, (lo, hi)) in ends
+		stops = colormap(name)
+		@test stops[1] == (0.0, lo) && stops[end] == (1.0, hi)
+		@test issorted(first.(stops))
+	end
+	# Interior samples at 0.25 / 0.5 / 0.75, within 1/255.
+	for (name, expected) in ("viridis" => ("#3B528B", "#21908C", "#5DC963"),
+			"RdBu" => ("#E58268", "#F7F7F7", "#6AACD0"), "coolwarm" => ("#8DB0FE", "#DDDDDD", "#F49A7B"))
+		@test all(_c_near.(colormap_colors(name, 5)[2:4], collect(expected)))
+	end
+	# Names are case-insensitive, Symbols work, `_r` reverses.
+	@test colormap("MAGMA") == colormap(:magma) == colormap(" magma ")
+	for name in ("RdBu", "viridis", "twilight")
+		@test last.(colormap(name * "_r")) == reverse(last.(colormap(name)))
+		@test first.(colormap(name * "_r")) ≈ first.(colormap(name))
+	end
+	# The plotly.js-reversed names resolve in matplotlib's orientation.
+	@test colormap("Blues")[1][2] == "#F7FBFF" && colormap("RdBu")[1][2] == "#67001F"
+	# ColorSchemes.jl names and ColorScheme objects.
+	batlow = _C.ColorSchemes.colorschemes[:batlow]
+	@test length(colormap("batlow")) == length(batlow.colors)
+	@test colormap(_C.ColorSchemes.colorschemes[:viridis]) == colormap("viridis")
+end
+
+@testset "the colorscale keyword" begin
+	z = rand(3, 3)
+	@test _c_scale(plot_heatmap(z; colorscale = "RdBu_r"))[1] == Any[0.0, "#053061"]
+	# plotly.js-only names pass through by name; their `_r` is expanded.
+	@test _c_scale(plot_heatmap(z; colorscale = "picnic")) == "Picnic"
+	@test _c_scale(plot_heatmap(z; colorscale = "Picnic_r"))[1] == Any[0.0, "#FF0000"]
+	# Custom stops: tuples, pairs, plain colour lists; colormap() output round-trips.
+	expected = [Any[0.0, "#FF0000"], Any[0.5, "#008000"], Any[1.0, "#0000FF"]]
+	@test _c_scale(plot_heatmap(z; colorscale = [(0, "red"), (0.5, :green), (1, "#00f")])) == expected
+	@test _c_scale(plot_heatmap(z; colorscale = [0 => "red", 0.5 => "green", 1 => "blue"])) == expected
+	@test _c_scale(plot_heatmap(z; colorscale = ["red", "green", "blue"])) == expected
+	@test _c_scale(plot_heatmap(z; colorscale = colormap("viridis"))) == _c_scale(plot_heatmap(z; colorscale = "viridis"))
+	# Unset: the template's scale (no key written).
+	@test !haskey(plot_heatmap(z; colorscale = "").data[1].fields, :colorscale)
+	@test occursin("did you mean: magma", _c_msg(() -> plot_heatmap(z; colorscale = "magmma")))
+	@test occursin("Spring, spring", _c_msg(() -> colormap("SPRING")))   # ambiguous ColorSchemes name
+	for bad in ([(0.1, "red"), (1, "blue")], [(0, "red"), (0.6, "green"), (0.5, "blue"), (1, "black")],
+			[(0, "red"), (1, "notacolour")], [(0, "red")], [0.0, 1.0], 42)
+		@test _c_err(() -> plot_heatmap(z; colorscale = bad)) isa ArgumentError
+	end
+end
+
+@testset "colormap, colormap_colors, discrete_colormap, lighten" begin
+	five = colormap("RdBu"; n = 5)
+	@test first.(five) == [0.0, 0.25, 0.5, 0.75, 1.0] && last.(five)[3] == "#F7F7F7"
+	@test last.(colormap("RdBu"; reverse = true)) == last.(colormap("RdBu_r"))
+	@test colormap(["red", "blue"]; n = 3) == [(0.0, "#FF0000"), (0.5, "#800080"), (1.0, "#0000FF")]
+	@test colormap(:magma; n = 2) == [(0.0, "#000004"), (1.0, "#FCFDBF")]
+	for bad in (() -> colormap("viridis"; n = 1), () -> colormap(""), () -> colormap(nothing))
+		@test _c_err(bad) isa ArgumentError
+	end
+	@test startswith(_c_msg(() -> colormap("magmma")), "colormap: unknown colorscale")
+
+	@test colormap_colors("RdBu", 3) == ["#67001F", "#F7F7F7", "#053061"]
+	@test colormap_colors("viridis", 5; reverse = true) == reverse(colormap_colors("viridis", 5))
+	@test colormap_colors("viridis", 5; range = (1, 0)) == reverse(colormap_colors("viridis", 5))
+	@test colormap_colors("gray", 3; range = (0.5, 0.5)) == fill("#808080", 3)
+	@test colormap_colors("viridis", 1) == [colormap_colors("viridis", 3)[2]]
+	for bad in (() -> colormap_colors("viridis", 0), () -> colormap_colors("viridis", 3; range = (0, 1.5)),
+			() -> colormap_colors("viridis", 3; range = 0.5), () -> colormap_colors("viridis", 2^24 + 1))
+		@test _c_err(bad) isa ArgumentError
+	end
+
+	@test discrete_colormap(["red", "green", "blue"]) == [(0.0, "#FF0000"), (1 / 3, "#FF0000"),
+		(1 / 3, "#008000"), (2 / 3, "#008000"), (2 / 3, "#0000FF"), (1.0, "#0000FF")]
+	@test _c_scale(plot_heatmap(rand(2, 2); colorscale = discrete_colormap(["red", "blue"]))) ==
+		[Any[0.0, "#FF0000"], Any[0.5, "#FF0000"], Any[0.5, "#0000FF"], Any[1.0, "#0000FF"]]
+	@test _c_err(() -> discrete_colormap(String[])) isa ArgumentError
+	@test startswith(_c_msg(() -> discrete_colormap(["nope"])), "discrete_colormap: invalid colour")
+
+	@test lighten("#000000", 0.5) == "#808080" && lighten(:red, 0.25) == "#FF4040"
+	@test lighten("#1f77b4", 1) == "#FFFFFF"
+	@test lighten("rgba(0,0,0,0.5)", 0.5) == "rgba(128,128,128,0.5)"
+	for bad in (1.5, -0.5, NaN)
+		@test _c_err(() -> lighten("#000000", bad)) isa ArgumentError
+	end
+end
+
+@testset "colour parsing" begin
+	# lighten(c, 0) returns the colour as parsed.
+	parsed(c) = lighten(c, 0)
+	for (input, hex) in ("red" => "#FF0000", "Red" => "#FF0000", "#f00" => "#FF0000",
+			"rgb(31, 119, 180)" => "#1F77B4", "rgb(100%, 0%, 50%)" => "#FF0080", "hsl(120, 100%, 25%)" => "#008000",
+			"rgb(300, -5, 0)" => "#FF0000", "#ff000080" => "rgba(255,0,0,0.502)", "transparent" => "rgba(0,0,0,0)",
+			"0.35" => "#595959", _C.Colors.RGB(1, 0, 0) => "#FF0000", _C.Colors.Gray(0.5) => "#808080")
+		@test parsed(input) == hex
+	end
+	for bad in ("", "notacolour", "#12", "rgb(1,2)", "rgb(a,b,c)")
+		@test occursin("invalid colour", _c_msg(() -> parsed(bad)))
+	end
+	@test occursin("grey level", _c_msg(() -> parsed("1.5")))
+	# Colour keywords: grey levels and Colorants are converted, names pass through.
+	line_color(f) = _c_sd(f.data[1].fields[:line])[:color]
+	@test line_color(plot_scatter(1:3, 1:3; color = "0.35")) == "#595959"
+	@test line_color(plot_scatter(1:3, 1:3; color = "red")) == "red"
+	@test line_color(plot_scatter(1:3, 1:3; color = _C.Colors.RGB(1, 0, 0))) == "#FF0000"
+	@test startswith(_c_msg(() -> plot_scatter(1:3, 1:3; color = "nope")), "plot_scatter: `color`: invalid colour")
+	@test subplots(1, 1; sync = false, legend_bgcolor = "0.9").legend_bgcolor == "#E6E6E6"
+end
+
+@testset "COLOR_CYCLES and the COLORMAPS registry" begin
+	@test Set(keys(_C.COLOR_CYCLES)) == Set([:okabe_ito, :tol_bright, :tol_vibrant, :tol_muted, :tol_high_contrast])
+	# The published palettes (ColorSchemes.jl copies) in a line-safe order:
+	# the documented number of leading colours have contrast >= 3 on white.
+	lin(u) = u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055)^2.4
+	contrast(h) = (rgb = _c_rgb(h) ./ 255; 1.05 / (0.2126 * lin(rgb[1]) + 0.7152 * lin(rgb[2]) + 0.0722 * lin(rgb[3]) + 0.05))
+	sources = Dict(:okabe_ito => :okabe_ito, :tol_bright => :tol_bright, :tol_vibrant => :tol_vibrant,
+		:tol_muted => :tol_muted, :tol_high_contrast => :tol_highcontrast)
+	line_safe = Dict(:okabe_ito => 5, :tol_bright => 4, :tol_vibrant => 4, :tol_muted => 6, :tol_high_contrast => 2)
+	for (name, colours) in _C.COLOR_CYCLES
+		@test Set(colours) == Set(lighten(c, 0) for c in _C.ColorSchemes.colorschemes[sources[name]].colors)
+		k = line_safe[name]
+		@test all(>=(3), contrast.(colours[1:k])) && all(<(3), contrast.(colours[(k + 1):end]))
+	end
+	@test PlotStyle(; colorway = :tol_vibrant).colorway == _C.COLOR_CYCLES[:tol_vibrant]
+	@test PlotStyle(; colorway = :tab10).colorway[1] == "#1F77B4"     # a ColorScheme keeps its order
+	@test occursin(":tol_high_contrast", _c_msg(() -> PlotStyle(; colorway = :no_such_cycle)))
+	# User entries are validated when used.
+	_C.COLOR_CYCLES[:c_test] = ["#000000", "0.5"]
+	_C.COLORMAPS["CTestIce"] = ["#000033", "#3366cc", "#ffffff"]
+	try
+		@test PlotStyle(; colorway = :c_test).colorway == ["#000000", "#808080"]
+		_C.COLOR_CYCLES[:c_test] = ["#000000", "nope"]
+		@test occursin("colorway[2]", _c_msg(() -> PlotStyle(; colorway = :c_test)))
+		@test colormap("ctestice") == [(0.0, "#000033"), (0.5, "#3366CC"), (1.0, "#FFFFFF")]
+		@test colormap("ctestice_r")[1] == (0.0, "#FFFFFF")
+		_C.COLORMAPS["CTestIce"] = ["#000033", "not a colour"]
+		@test _c_err(() -> colormap("CTestIce")) isa ArgumentError
+	finally
+		delete!(_C.COLOR_CYCLES, :c_test)
+		delete!(_C.COLORMAPS, "CTestIce")
+	end
+end
+
+@testset "colour norms: crange, cmid, log, levels" begin
+	z = [0.0 1.0; 2.0 3.0]
+	f = plot_heatmap(z; crange = (0, 2))
+	@test (f.data[1][:zmin], f.data[1][:zmax]) == (0.0, 2.0)
+	@test plot_heatmap(z; cmid = 0.3).data[1][:zmid] == 0.3
+	# cmid inside an explicit crange: the scale is remapped (two-slope), its
+	# middle colour moving to cmid's position; a centred cmid changes nothing.
+	two = plot_heatmap(z; crange = (-1, 3), cmid = 0, colorscale = "RdBu")
+	@test (two.data[1][:zmin], two.data[1][:zmax]) == (-1.0, 3.0)
+	@test Any[0.25, "#F7F7F7"] in _c_scale(two)
+	@test _c_scale(two)[1] == Any[0.0, "#67001F"] && _c_scale(two)[end] == Any[1.0, "#053061"]
+	@test _c_scale(plot_heatmap(z; crange = (-2, 2), cmid = 0, colorscale = "RdBu")) ==
+		_c_scale(plot_heatmap(z; colorscale = "RdBu"))
+	# Log norm: log10 values, the raw values for hover, decade colour-bar labels.
+	raw = [1e-3 1e2; 1.0 10.0]
+	lg = plot_heatmap(raw; colornorm = :log)
+	@test lg.data[1][:z] == [-3.0 0.0; 2.0 1.0]
+	@test lg.data[1][:customdata] == raw
+	@test _c_bar(lg.data[1])[:tickvals] == [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0]
+	@test _c_bar(lg.data[1])[:ticktext][[1, 4, 6]] == ["10<sup>−3</sup>", "1", "10<sup>2</sup>"]
+	@test _c_bar(plot_heatmap([2.0 8.0]; colornorm = :log).data[1])[:ticktext] == ["2", "5"]
+	# An explicit log crange: limits in decades, non-positive values floored.
+	clipped = plot_heatmap([1e-3 1e2; 1.0 0.0]; colornorm = :log, crange = (1e-2, 1e2))
+	@test (clipped.data[1][:zmin], clipped.data[1][:zmax]) == (-2.0, 2.0) && clipped.data[1][:z][2, 2] == -2.0
+	# Levels: one flat colour per interval, ticks at the boundaries.
+	lv = plot_heatmap(rand(3, 3); levels = [0, 0.25, 0.5, 0.75, 1.0], colorscale = "viridis")
+	@test first.(_c_scale(lv)) == [0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0]
+	@test last.(_c_scale(lv))[1] == last.(_c_scale(lv))[2]
+	@test (lv.data[1][:zmin], lv.data[1][:zmax]) == (0.0, 1.0)
+	@test _c_bar(lv.data[1])[:tickvals] == [0.0, 0.25, 0.5, 0.75, 1.0]
+	lvlog = plot_heatmap([5.0 50.0]; levels = [1, 10, 100, 1000], colornorm = :log, colorscale = "magma")
+	@test _c_bar(lvlog.data[1])[:ticktext] == ["1", "10", "10<sup>2</sup>", "10<sup>3</sup>"]
+	# User colour-bar ticks are data values on a log bar.
+	for make in (plot_heatmap, plot_contour)
+		g = make([10.0^(a + b / 10) for a in 0:3, b in 0:3]; colornorm = :log)
+		colorbar!(g; ticks = [1, 10, 100])
+		@test _c_bar(g.data[1])[:tickvals] == [0.0, 1.0, 2.0]
+		@test _c_bar(g.data[1])[:ticktext] == ["1", "10", "10<sup>2</sup>"]
+	end
+	for bad in ((crange = (3, 1),), (crange = (-1, 3), cmid = 5), (crange = (-1, 3), cmid = 3), (cmid = NaN,),
+			(colornorm = :symlog,), (levels = [1, 0],), (levels = [0.5],), (levels = [0, 1], cmid = 0.5),
+			(levels = [0, 1], crange = (0, 1)), (colornorm = :log, cmid = 1), (colornorm = :log, crange = (0, 10)))
+		@test _c_err(() -> plot_heatmap(z .+ 1; bad...)) isa ArgumentError
+	end
+	@test occursin("positive", _c_msg(() -> plot_heatmap([0.0 -1.0]; colornorm = :log)))
+end
+
+@testset "colour bars of subplot cells" begin
+	sf = subplots(1, 2; sync = false)
+	plot_heatmap!(sf, rand(5, 5); row = 1, col = 1)
+	plot_heatmap!(sf, 1000 .* rand(5, 5); row = 1, col = 2)
+	b1, b2 = _c_bar(sf.plot.data[1]), _c_bar(sf.plot.data[2])
+	# Each bar sits right of its own cell and spans its height.
+	@test _c_domain(sf, :xaxis)[2] < b1[:x] < _c_domain(sf, :xaxis2)[1]
+	@test b2[:x] > _c_domain(sf, :xaxis2)[2]
+	@test b1[:len] ≈ 1.0 && b1[:y] ≈ 0.5 && b1[:xanchor] == "left"
+	col = subplots(2, 1; sync = false)
+	plot_contour!(col, rand(5, 5); row = 1, col = 1)
+	plot_heatmap!(col, rand(5, 5); row = 2, col = 1)
+	for (k, key) in ((1, :yaxis), (2, :yaxis2))
+		d = _c_domain(col, key)
+		@test _c_bar(col.plot.data[k])[:y] ≈ (d[1] + d[2]) / 2 && _c_bar(col.plot.data[k])[:len] ≈ d[2] - d[1]
+	end
+	# Scene cells use the scene domain; traces without a colour scale get no bar.
+	scenes = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+	plot_surface!(scenes, rand(3, 3); row = 1, col = 1)
+	@test _c_bar(scenes.plot.data[1])[:x] > _c_sd(_c_sd(_c_layout(scenes)[:scene])[:domain])[:x][2]
+	plain = subplots(1, 1; sync = false)
+	plot_scatter!(plain, [1.0, 2.0], [1.0, 2.0])
+	@test !haskey(plain.plot.data[1].fields, :colorbar)
+	# A short bar (wide equal-aspect strip) still shows two labelled ticks.
+	xw = collect(range(-12, 126; length = 70)); yw = collect(range(0, 15.8; length = 12))
+	zw = [sin(0.12 * a) * cos(0.3 * b) for a in xw, b in yw]
+	short = _c_bar(plot_heatmap(xw, yw, zw; equalar = true, width = 700, height = 450).data[1])
+	@test length(short[:tickvals]) >= 2 && all(v -> minimum(zw) <= v <= maximum(zw), short[:tickvals])
+	# A cell bar is never longer than its fitted plot box nor reaches the next row.
+	g = subplots(3, 1; sync = false, width = 700, height = 600)
+	plot_pcolormesh!(g, 0:3, 0:2, [0.28 0.08; 1.23 -1.19; -1.11 -0.45]; row = 1, col = 1, equalar = true)
+	foreach(r -> plot_scatter!(g, 1:5, [1.0, 3, 2, 5, 4]; row = r, col = 1), 2:3)
+	colorbar!(g; row = 1, col = 1, len = 0.5)
+	bar, yd = _c_bar(g.plot.data[1]), _c_domain(g, :yaxis)
+	@test bar[:len] <= yd[2] - yd[1] + 1e-9 && bar[:y] - bar[:len] / 2 >= _c_domain(g, :yaxis2)[2]
+end
+
+@testset "colorbar!" begin
+	sf, _ = _c_heatmap_grid(1, 2)
+	subplot!(sf, 1, 1)
+	@test colorbar!(sf; row = 1, col = 2, title = "Power", title_side = :right) === sf
+	@test (sf.current_row, sf.current_col) == (1, 2)
+	b2 = _c_bar(sf.plot.data[2])
+	@test _c_sd(b2[:title])[:text] == "Power" && _c_sd(b2[:title])[:side] == "right"
+	@test !haskey(_c_bar(sf.plot.data[1]), :title)
+	colorbar!(sf; row = 1, col = 1, side = :bottom, ticks = [0, 0.5, 1], ticklabels = ["lo", "mid", "hi"],
+		thickness = 8, len = 0.3, tickformat = ".1f", exponentformat = "power", outlinewidth = 0)
+	b1 = _c_bar(sf.plot.data[1])
+	@test b1[:orientation] == "h" && b1[:yanchor] == "top" && b1[:y] < _c_domain(sf, :yaxis)[1]
+	@test (b1[:tickmode], b1[:tickvals], b1[:ticktext]) == ("array", [0.0, 0.5, 1.0], ["lo", "mid", "hi"])
+	@test (b1[:thickness], b1[:len], b1[:tickformat], b1[:exponentformat], b1[:outlinewidth]) == (8, 0.3, ".1f", "power", 0.0)
+	colorbar!(sf; row = 1, col = 1, x = 0.2, y = 0.9)          # x/y place it, settings stay
+	b1 = _c_bar(sf.plot.data[1])
+	@test (b1[:x], b1[:y], b1[:orientation], b1[:tickvals]) == (0.2, 0.9, "v", [0.0, 0.5, 1.0])
+	# A math title is drawn as an annotation beside the bar; a plain one goes back on it.
+	math_notes(f) = [a for a in _c_sd.(get(_c_layout(f), :annotations, Any[])) if a[:text] == "\$|E|^2\$"]
+	colorbar!(sf; row = 1, col = 2, title = "\$|E|^2\$", title_side = :right)
+	@test length(math_notes(sf)) == 1 && !haskey(_c_bar(sf.plot.data[2]), :title)
+	colorbar!(sf; row = 1, col = 2, title = "plain")
+	@test isempty(math_notes(sf)) && _c_sd(_c_bar(sf.plot.data[2])[:title])[:text] == "plain"
+	colorbar!(sf; row = 1, col = 2, thickness = 10)             # no title: kept
+	@test _c_sd(_c_bar(sf.plot.data[2])[:title])[:text] == "plain"
+	# offset: one ×10^k on the last label.
+	p = plot_heatmap(3e-5 .+ 1e-5 .* rand(6, 6))
+	@test colorbar!(p; offset = :auto) === nothing
+	@test (_c_bar(p.data[1])[:exponentformat], _c_bar(p.data[1])[:showexponent]) == ("power", "last")
+	colorbar!(p; offset = :none)
+	@test !haskey(_c_bar(p.data[1]), :showexponent)
+	# User errors: ArgumentError naming the function, raised before any change.
+	before = _c_json(sf)
+	for (kw, needle) in (((side = :left,), "`side`"), ((title_side = :left,), "`title_side`"),
+			((ticks = [1, 2], ticklabels = ["a"]), "ticklabels"), ((ticks = [1, NaN],), "ticks"),
+			((exponentformat = "bogus",), "exponentformat"), ((len = -1,), "len"), ((col = 3,), "`col`"),
+			((col = nothing,), "together"), ((coloraxis = :shared,), "no trace uses coloraxis"),
+			((offset = :sometimes,), "`offset`"), ((offset = :auto, tickformat = ".1f"), "tickformat"),
+			((show = true,), "show"), ((inset = 1,), "inset"))
+		msg = _c_msg(() -> colorbar!(sf; merge((row = 1, col = 1), kw)...))
+		@test startswith(msg, "colorbar!") && occursin(needle, msg)
+	end
+	@test _c_json(sf) == before
+	@test occursin("omit them", _c_msg(() -> colorbar!(plot_heatmap(rand(3, 3)); row = 1, col = 1)))
+	@test occursin("no coloured trace", _c_msg(() -> colorbar!(plot_scatter(1:3, 1:3))))
+end
+
+@testset "shared_colorbar!" begin
+	sf, values = _c_heatmap_grid(1, 3; scale = 5.0)
+	@test shared_colorbar!(sf; title = "I", colorscale = "viridis") === sf
+	@test all(t -> t.fields[:coloraxis] == "coloraxis" && !haskey(t.fields, :colorbar), sf.plot.data)
+	axis = _c_sd(_c_layout(sf)[:coloraxis])
+	@test (axis[:cmin], axis[:cmax]) == (minimum(minimum.(values)), maximum(maximum.(values)))
+	@test axis[:colorscale] == _c_scale(plot_heatmap(rand(2, 2); colorscale = "viridis"))
+	bar = _c_axis_bar(sf)
+	@test bar[:x] > _c_domain(sf, :xaxis3)[2] && _c_sd(bar[:title])[:text] == "I"
+	# A subset of cells; the others keep their own bars.
+	grid, _ = _c_heatmap_grid(2, 2)
+	shared_colorbar!(grid; cells = [(1, 1), (1, 2)], crange = [0, 3], side = :bottom, len = 0.5)
+	@test [get(t.fields, :coloraxis, nothing) for t in grid.plot.data] == ["coloraxis", "coloraxis", nothing, nothing]
+	@test haskey(grid.plot.data[3].fields, :colorbar)
+	bar = _c_axis_bar(grid)
+	@test bar[:orientation] == "h" && bar[:len] ≈ 0.5
+	@test _c_domain(grid, :yaxis3)[2] < bar[:y] < _c_domain(grid, :yaxis)[1]   # between the rows
+	# cmid: automatic limits centred on it; crange + cmid: a two-slope scale.
+	centred, _ = _c_heatmap_grid(1, 2)
+	shared_colorbar!(centred; cmid = 0)
+	@test _c_sd(_c_layout(centred)[:coloraxis])[:cmid] == 0.0
+	ts, _ = _c_heatmap_grid(1, 2)
+	shared_colorbar!(ts; crange = [-1, 3], cmid = 0, colorscale = "RdBu")
+	@test Any[0.25, "#F7F7F7"] in _c_sd(_c_layout(ts)[:coloraxis])[:colorscale]
+	# Without a scale the traces keep the template's (not plotly's autocolorscale);
+	# a scale a trace set wins.
+	named = subplots(1, 2; sync = false)
+	plot_heatmap!(named, rand(2, 2); row = 1, col = 1, colorscale = "viridis")
+	plot_heatmap!(named, rand(2, 2); row = 1, col = 2)
+	shared_colorbar!(named)
+	@test _c_sd(_c_layout(named)[:coloraxis])[:colorscale] == named.plot.data[1].fields[:colorscale]
+	# ticks / ticklabels; the caller's vector is not changed.
+	ticks = [2.0, 4.0, 6.0]
+	shared_colorbar!(named; ticks = ticks, ticklabels = ["low", "mid", "high"])
+	@test _c_axis_bar(named)[:tickvals] == ticks && _c_axis_bar(named)[:ticktext] == ["low", "mid", "high"]
+	# Filled contours keep their own scale settings, equal to the shared ones.
+	mixed = subplots(1, 2; sync = false)
+	plot_heatmap!(mixed, rand(4, 4); row = 1, col = 1)
+	plot_contour!(mixed, 2 .+ rand(4, 4); row = 1, col = 2)
+	shared_colorbar!(mixed; colorscale = "viridis")
+	filled = mixed.plot.data[2].fields
+	axis = _c_sd(_c_layout(mixed)[:coloraxis])
+	@test !haskey(filled, :coloraxis) && filled[:showscale] == false
+	@test (filled[:zmin], filled[:zmax], filled[:colorscale]) == (axis[:cmin], axis[:cmax], axis[:colorscale])
+	# A pcolormesh drawn for 0 .. 5 beside a heatmap of 0 .. 10 is recoloured for 0 .. 10.
+	x = collect(range(0, 4; length = 21)); y = collect(range(0, 2; length = 11))
+	U = [2.5 * a for a in x, b in y]
+	r = range(1, 2; length = 5); th = range(0, pi; length = 9)
+	X = [ri * cos(t) for ri in r, t in th]; Y = [ri * sin(t) for ri in r, t in th]
+	C = [5.0 * (i - 1) / 3 for i in 1:4, j in 1:8]
+	mesh = subplots(1, 2; sync = false)
+	plot_heatmap!(mesh, x, y, U; row = 1, col = 1)
+	plot_pcolormesh!(mesh, X, Y, C; row = 1, col = 2)
+	shared_colorbar!(mesh)
+	@test (_c_sd(_c_layout(mesh)[:coloraxis])[:cmin], _c_sd(_c_layout(mesh)[:coloraxis])[:cmax]) == (0.0, 10.0)
+	# The Plot form.
+	p = plot_heatmap(rand(3, 3))
+	plot_heatmap!(p, 2 .+ rand(3, 3))
+	@test shared_colorbar!(p; crange = [0, 3]) === nothing
+	@test all(t -> t.fields[:coloraxis] == "coloraxis", p.data)
+	# Refusals (nothing changes): bad arguments, a log panel beside a linear one,
+	# a levels panel beside a continuous one, a mesh whose crange clamps its values.
+	check, _ = _c_heatmap_grid(1, 2)
+	refused = Any[(check, kw) for kw in ((crange = [1, 0],), (crange = [0, 1], cmid = 1.0), (len = 0,),
+		(side = :left,), (colorscale = "no-such-scale",), (coloraxis = "axis",), (cells = [(3, 1)],),
+		(cells = Tuple{Int, Int}[],), (ticks = [1.0, NaN],), (row = 1, col = 2), (show = false,))]
+	for a in ((colornorm = :log,), (levels = [0, 1, 2, 5, 12],))
+		s = subplots(1, 2; sync = false)
+		plot_heatmap!(s, x, y, U .+ 1; row = 1, col = 1, a...)
+		plot_heatmap!(s, x, y, 2 .* U .+ 1; row = 1, col = 2)
+		push!(refused, (s, NamedTuple()))
+	end
+	clamp = subplots(1, 2; sync = false)
+	plot_heatmap!(clamp, x, y, U; row = 1, col = 1)
+	plot_pcolormesh!(clamp, X, Y, C; row = 1, col = 2, crange = (1, 4))
+	push!(refused, (clamp, NamedTuple()))
+	for (fig, kw) in refused
+		before = _c_json(fig)
+		@test startswith(_c_msg(() -> shared_colorbar!(fig; kw...)), "shared_colorbar!")
+		@test _c_json(fig) == before
+	end
+	@test occursin("no coloured trace", _c_msg(() -> shared_colorbar!(plot_scatter(1:3, 1:3))))
+	# The same norm on every panel is accepted.
+	both_log = subplots(1, 2; sync = false)
+	foreach(c -> plot_heatmap!(both_log, x, y, c .* U .+ 1; row = 1, col = c, colornorm = :log), 1:2)
+	shared_colorbar!(both_log)
+	@test haskey(_c_layout(both_log), :coloraxis)
+end

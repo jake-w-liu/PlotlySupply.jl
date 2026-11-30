@@ -1,0 +1,78 @@
+using Test, PlotlySupply
+
+isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
+
+# The page every renderer loads: the bundled plotly.js with its MathJax
+# compatibility patch, and the MathJax configuration. Nothing is rendered here.
+
+@testset "MathJax renderer page" begin
+	PS = PlotlySupply
+	raw = PS._plotlyjs_asset_path()
+	source = read(raw, String)
+	license = read(joinpath(dirname(raw), "LICENSE"), String)
+	patched = PS._patch_plotlyjs_math_fonts(source)
+
+	@testset "the compatibility patch applies to the bundled plotly.js only" begin
+		@test patched != source
+		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, patched) && !occursin(PS._PLOTLYJS_MATH_FONT_SEAM, patched)
+		# a source without its seams, or with one twice, or already patched, is refused
+		seam = PS._PLOTLYJS_MATH_FONT_SEAM
+		for bad in (replace(source, seam => ""), source * seam, patched)
+			@test_throws ErrorException PS._patch_plotlyjs_math_fonts(bad)
+		end
+		@test read(raw, String) == source                               # the artifact is never changed
+	end
+
+	@testset "the render asset is published once and removed on cleanup" begin
+		mktempdir() do parent
+			state = PS._PlotlyJSCompatAssetState()
+			path = PS._plotlyjs_render_asset_path(; state, cache_parent = parent)
+			@test read(path, String) == patched
+			@test read(joinpath(dirname(path), "LICENSE"), String) == license
+			@test PS._plotlyjs_render_asset_path(; state, cache_parent = parent) == path
+			@test length(readdir(parent)) == 1
+			# a published file changed behind its back is refused, not served
+			write(path, "changed")
+			@test_throws ErrorException PS._plotlyjs_render_asset_path(; state, cache_parent = parent)
+			PS._cleanup_plotlyjs_compat_asset!(state)
+			@test isempty(readdir(parent)) && isfile(raw)
+			# an unexpected plotly.js source is refused and nothing is published
+			input = mkpath(joinpath(parent, "input"))
+			write(joinpath(input, "plotly.min.js"), source * " ")
+			write(joinpath(input, "LICENSE"), license)
+			@test_throws ErrorException PS._plotlyjs_render_asset_path(; state,
+				source_path = joinpath(input, "plotly.min.js"), cache_parent = parent)
+			@test readdir(parent) == ["input"]
+		end
+	end
+
+	@testset "the export window and the live window load the patched asset" begin
+		uri = PS._plotlyjs_render_asset_uri()
+		@test uri != PS._plotlyjs_asset_uri()
+		@test occursin(uri, PS._export_window_html("font-export"))
+		@test occursin(uri, PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
+	end
+
+	@testset "HTML export carries the patched plotly.js and the MathJax settings" begin
+		p = plot_scatter(0:2, 0:2; legend = raw"$\mathit{Field}$", fontsize = 18)
+		before = savefig(p; format = "json")
+		html = String(savefig(p; format = "html"))
+		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, html) && occursin(license, html)
+		@test !occursin("<script src=\"$(PS._PLOTLY_CDN_URL)\"></script>", html)   # standalone, no CDN plotly.js
+		@test occursin("SVG: {font: \"Latin-Modern\"}", html)
+		@test occursin("-tex-caligraphic", html)                        # \mathcal drawn as script letters
+		@test savefig(p; format = "json") == before                     # exporting does not change the figure
+		try
+			set_default_mathtext!(; font = "TeX")
+			@test occursin("SVG: {font: \"TeX\"}", String(savefig(p; format = "html")))
+		finally
+			set_default_mathtext!()
+		end
+	end
+
+	@testset "update! restyles a trace" begin
+		p = plot_scatter([0.0, 1.0], [1.0, 2.0])
+		update!(p, 1, Dict(:opacity => 0.25))
+		@test p.data[1][:opacity] == 0.25 && p.data[1][:y] == [1.0, 2.0]
+	end
+end

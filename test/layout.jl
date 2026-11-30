@@ -1,0 +1,1464 @@
+using Test, PlotlySupply, Dates
+using PlotlySupply.PlotlyBase
+import PlotlySupply.PlotlyBase.JSON
+
+# Layout group: subplots grids and their per-cell verbs, shared axes, insets,
+# cell legends and colorbars, the layout the finalizer settles (tight field
+# ranges, equal aspect, room for bars and titles, margins), and partial layout
+# merges that keep the user's styling.
+
+const _LY = PlotlySupply
+
+_lf(v) = v isa PlotlyBase.PlotlyAttribute ? v.fields : v
+_lplot(fig) = fig isa SubplotFigure ? fig.plot : fig
+_lay(fig) = _lplot(fig).layout.fields
+_ax(fig, key) = _lf(_lay(fig)[key])
+_axget(fig, key, name) = get(_lf(get(_lay(fig), key, Dict{Symbol,Any}())), name, nothing)
+_dom(fig, key) = Float64.(collect(_ax(fig, key)[:domain]))
+_span(d) = d[2] - d[1]
+_bar(trace) = _lf(get(trace.fields, :colorbar, nothing))
+_margin(fig, side) = get(_lf(get(_lay(fig), :margin, Dict{Symbol,Any}())), side, nothing)
+_json(fig) = JSON.json(_lplot(fig))
+_settled(fig) = _LY._finalize_figure!(fig) === false
+_err(f) = try f(); nothing catch e; e end
+_names(fig) = [string(get(_lf(a), :name, "")) for a in get(_lay(fig), :annotations, Any[])]
+_annotation(fig, name) = _lf(only(a for a in _lay(fig)[:annotations] if get(_lf(a), :name, "") == name))
+
+function _title_text(axis)
+    t = get(_lf(axis), :title, nothing)
+    t isa AbstractString && return t
+    t === nothing && return nothing
+    return get(_lf(t), :text, nothing)
+end
+
+# The autorange clamp (clipmin, clipmax) plotly applies to an axis, or nothing.
+function _clip(fig, key)
+    o = _axget(fig, key, :autorangeoptions)
+    o === nothing && return nothing
+    o = _lf(o)
+    (haskey(o, :clipmin) && haskey(o, :clipmax)) || return nothing
+    return (Float64(o[:clipmin]), Float64(o[:clipmax]))
+end
+
+const _HX = collect(0.0:0.5:4.0)          # heatmap centres; cell edges at -0.25 and 4.25
+const _HY = collect(0.0:0.5:2.0)          # cell edges at -0.25 and 2.25
+const _HZ = [sin(a) * cos(b) for a in _HX, b in _HY]
+
+@testset "layout" begin
+
+# ---------------------------------------------------------------------------
+# subplots(): grid options
+# ---------------------------------------------------------------------------
+
+@testset "subplots: title, size, spacing, ratios and validation" begin
+    sf = subplots(1, 2; sync = false)
+    @test !any(haskey(_lay(sf), k) for k in (:title, :width, :height))
+    t = subplots(2, 1; sync = false, title = "Overview", width = 700, height = 500, window_title = "W")
+    @test _lf(_lay(t)[:title])[:text] == "Overview"
+    @test (_lay(t)[:width], _lay(t)[:height]) == (700, 500)
+
+    spaced = subplots(1, 3; sync = false, horizontal_spacing = 0.1)
+    @test _dom(spaced, :xaxis2)[1] - _dom(spaced, :xaxis)[2] ≈ 0.1
+
+    tall = subplots(2, 1; sync = false, height_ratios = [3, 1])
+    @test _dom(tall, :yaxis)[1] > _dom(tall, :yaxis2)[2]
+    @test _span(_dom(tall, :yaxis)) ≈ 3 * _span(_dom(tall, :yaxis2))
+    wide = subplots(1, 2; sync = false, width_ratios = [1, 2])
+    @test _span(_dom(wide, :xaxis2)) ≈ 2 * _span(_dom(wide, :xaxis))
+    bl = subplots(2, 1; sync = false, start_cell = "bottom-left", height_ratios = [1, 1])
+    @test _span(_dom(bl, :yaxis)) ≈ _span(_dom(bl, :yaxis2))
+
+    for key in (:xaxis, :yaxis2)
+        @test _ax(tall, key)[:linecolor] == "#000000" && _ax(tall, key)[:mirror] == true &&
+            _ax(tall, key)[:showline] == true
+    end
+
+    bad = Any[
+        () -> subplots(1, 1; sync = false, width = -1),
+        () -> subplots(1, 1; sync = false, height = Inf),
+        () -> subplots(true, 1; sync = false),
+        () -> subplots(1, 1; sync = false, rows = 2),
+        () -> subplots(1, 1; sync = false, legend_inset = (NaN, 0.1)),
+        () -> subplots(1, 1; sync = false, legend_borderwidth = -1),
+        () -> subplots(1, 1; sync = false, legend_bgcolor = "notacolour"),
+        () -> subplots(1, 3; sync = false, horizontal_spacing = 0.5),   # 2 gaps fill the row
+        () -> subplots(1, 3; sync = false, horizontal_spacing = -0.1),
+        () -> subplots(3, 1; sync = false, vertical_spacing = 0.6),
+        () -> subplots(1, 2; sync = false, shared_xaxes = "bogus"),
+        () -> subplots(1, 2; sync = false, column_titles = ["a", "b", "c"]),
+        () -> subplots(2, 1; sync = false, start_cell = "middle"),
+        () -> subplots(2, 1; sync = false, start_cell = "bottom-left", height_ratios = [3, 1]),
+        () -> subplots(2, 1; sync = false, height_ratios = [1, 2, 3]),
+        () -> subplots(2, 1; sync = false, height_ratios = [1, 0]),
+        () -> subplots(2, 1; sync = false, height_ratios = [1, 2], row_heights = [0.5, 0.5]),
+        () -> subplots(1, 2; sync = false, width_ratios = [1, 2], column_widths = [0.5, 0.5]),
+    ]
+    for f in bad
+        @test _err(f) isa ArgumentError
+    end
+    e = _err(() -> subplots(1, 3; sync = false, horizontal_spacing = 1.5))
+    @test e isa ArgumentError && occursin("horizontal_spacing", e.msg)
+
+    # Legend box colours: normalised, defaults from the active template.
+    styled = subplots(1, 1; sync = false, legend_bgcolor = "white", legend_bordercolor = "0.5")
+    @test (styled.legend_bgcolor, styled.legend_bordercolor, styled.legend_borderwidth) == ("#FFFFFF", "#808080", 1.0)
+    named = subplots(1, 1; sync = false, legend_bgcolor = :red, legend_bordercolor = SubString("blue", 1))
+    @test (named.legend_bgcolor, named.legend_bordercolor) == ("#FF0000", "#0000FF")
+    light = subplots(1, 1; sync = false)
+    @test (light.legend_bgcolor, light.legend_bordercolor) == ("rgba(255,255,255,0.72)", "rgba(0,0,0,0.15)")
+    dark = with_style(() -> subplots(1, 1; sync = false); template = :plotly_dark)
+    @test (dark.legend_bgcolor, dark.legend_bordercolor) == ("rgba(17,17,17,0.72)", "rgba(255,255,255,0.25)")
+end
+
+@testset "grid titles: mathtext, names, fonts, title! and validation" begin
+    sf = subplots(2, 2; sync = false, subplot_titles = ["Panel \$a\$" "b"; "c\nd" missing],
+        column_titles = ["col \$x\$", "c2"], row_titles = ["r1", "row \$\\alpha\$"],
+        x_title = "X \$t\$ (s)", y_title = "Y \$v\$")
+    texts = [_lf(a)[:text] for a in _lay(sf)[:annotations]]
+    @test texts == ["\$\\text{Panel }a\$", "b", "c<br>d", "\$\\text{col }x\$", "c2",
+        "r1", "\$\\text{row }\\alpha\$", "\$\\text{X }t\\text{ (s)}\$", "\$\\text{Y }v\$"]
+    @test _names(sf) == ["plotlysupply:title:1:1", "plotlysupply:title:1:2", "plotlysupply:title:2:1",
+        "plotlysupply:title!:1:1:column", "plotlysupply:title!:1:2:column",
+        "plotlysupply:title!:1:2:row", "plotlysupply:title!:2:2:row",
+        "plotlysupply:x_title", "plotlysupply:y_title"]
+    # A flat list is read row-major over the occupied cells.
+    flat = subplots(2, 2; sync = false, specs = [Spec() Spec(); Spec(colspan = 2) missing], subplot_titles = ["p", "q", "r"])
+    @test [_lf(a)[:text] for a in _lay(flat)[:annotations]] == ["p", "q", "r"]
+    for f in (() -> subplots(1, 2; sync = false, subplot_titles = ["\$a", "b"]),
+              () -> subplots(1, 2; sync = false, subplot_titles = [1, 2]),
+              () -> subplots(1, 2; sync = false, subplot_titles = "AB"),
+              () -> subplots(1, 2; sync = false, column_titles = ["a"]),
+              () -> subplots(2, 1; sync = false, row_titles = ["a", 1]),
+              () -> subplots(1, 2; sync = false, x_title = 3),
+              () -> subplots(1, 2; sync = false, y_title = "\$x"))
+        @test _err(f) isa ArgumentError
+    end
+
+    # Sizes: plotly's 16 by default, the style's title size under a journal
+    # style; set_fonts! (figure or one cell) restyles them.
+    sizes(f) = [_lf(_lf(a)[:font])[:size] for a in _lay(f)[:annotations]]
+    plain = subplots(1, 2; sync = false, subplot_titles = ["a" "b"])
+    @test all(==(16), sizes(plain))
+    ieee = with_style(:ieee) do
+        subplots(2, 2; sync = false, subplot_titles = ["a" "b"; "c" "d"], x_title = "X", y_title = "Y")
+    end
+    jsize = with_style(() -> _LY._active_style().title_fontsize, :ieee)
+    @test all(s -> s ≈ jsize, sizes(ieee))
+    set_fonts!(ieee; title = 20)
+    set_fonts!(ieee; row = 1, col = 2, title = 9)
+    @test sizes(ieee) == [20, 9, 20, 20, 20, 20]
+    # title! replaces the cell's grid title.
+    title!(ieee, "new b"; row = 1, col = 2)
+    texts = [_lf(a)[:text] for a in _lay(ieee)[:annotations]]
+    @test count(==("new b"), texts) == 1 && !("b" in texts)
+
+    # x_title / y_title sit past the outer tick labels, with margin for them.
+    g = subplots(2, 2; sync = false, x_title = "Shared x title", y_title = "Shared y title (units)")
+    for r in 1:2, c in 1:2
+        plot_scatter!(g, 1:10, 1000 .* (1:10); row = r, col = c)
+    end
+    yt = _annotation(g, "plotlysupply:y_title")
+    xt = _annotation(g, "plotlysupply:x_title")
+    @test yt[:xanchor] == "right" && yt[:xshift] < -20
+    @test xt[:yanchor] == "top" && xt[:yshift] < -15
+    @test _margin(g, :l) > -yt[:xshift] && _margin(g, :b) > -xt[:yshift]
+end
+
+# ---------------------------------------------------------------------------
+# Per-cell verbs and the error contract
+# ---------------------------------------------------------------------------
+
+@testset "update_*! verbs address one cell, or every cell without row/col" begin
+    sf = subplots(1, 2; sync = false)
+    domain = _dom(sf, :xaxis2)
+    @test update_xaxes!(sf; row = 1, col = 2, showgrid = false, title_text = "t2") === sf
+    @test _ax(sf, :xaxis2)[:showgrid] == false && _title_text(_ax(sf, :xaxis2)) == "t2"
+    @test _dom(sf, :xaxis2) == domain && get(_ax(sf, :xaxis), :showgrid, true) != false
+    @test (sf.current_row, sf.current_col) == (1, 2)
+    update_yaxes!(sf; row = 1, col = 1, type = "log")
+    @test _ax(sf, :yaxis)[:type] == "log" && !haskey(_ax(sf, :yaxis2), :type)
+    update_xaxes!(sf; zeroline = true)
+    @test _ax(sf, :xaxis)[:zeroline] == true && _ax(sf, :xaxis2)[:zeroline] == true
+    for f in (() -> update_xaxes!(sf; row = 1, showgrid = true),
+              () -> update_xaxes!(sf; row = 3, col = 1, showgrid = true),
+              () -> update_yaxes!(sf; row = 1, col = 1, secondary_y = true, type = "log"))
+        @test _err(f) isa ArgumentError
+    end
+
+    sec = subplots(1, 1; sync = false, specs = fill(Spec(secondary_y = true), 1, 1))
+    plot_scatter!(sec, [1.0, 2.0], [3.0, 4.0]; secondary_y = true)
+    update_yaxes!(sec; row = 1, col = 1, secondary_y = true, type = "log")
+    @test _ax(sec, :yaxis2)[:type] == "log" && !haskey(_ax(sec, :yaxis), :type)
+
+    # Annotations and shapes on a cell's axes (paper ones are left alone).
+    relayout!(sf; annotations = [attr(text = "a", x = 0, y = 0, xref = "x", yref = "y"),
+            attr(text = "b", x = 0, y = 0, xref = "x2", yref = "y2"),
+            attr(text = "c", x = 0.5, y = 0.5, xref = "x2 domain", yref = "y2 domain"),
+            attr(text = "p", x = 0.5, y = 1, xref = "paper", yref = "paper")],
+        shapes = [attr(type = "line", x0 = 0, x1 = 1, y0 = 0, y1 = 1, xref = "x", yref = "y"),
+            attr(type = "line", x0 = 0, x1 = 1, y0 = 0, y1 = 1, xref = "x2", yref = "y2")])
+    update_annotations!(sf; row = 1, col = 2, font_color = "red")
+    @test [get(_lf(get(_lf(a), :font, attr())), :color, nothing) for a in _lay(sf)[:annotations]] ==
+        [nothing, "red", "red", nothing]
+    update_shapes!(sf; row = 1, col = 1, line_width = 3)
+    @test [get(_lf(get(_lf(s), :line, attr())), :width, nothing) for s in _lay(sf)[:shapes]] == [3, nothing]
+    update_annotations!(sf; opacity = 0.5)
+    @test all(_lf(a)[:opacity] == 0.5 for a in _lay(sf)[:annotations])
+
+    images = subplots(1, 2; sync = false)
+    relayout!(images; images = [attr(source = "a.png", xref = "x", yref = "y", x = 0, y = 0, sizex = 1, sizey = 1),
+        attr(source = "b.png", xref = "x2 domain", yref = "y2 domain", x = 0, y = 0, sizex = 1, sizey = 1)])
+    update_images!(images; row = 1, col = 2, opacity = 0.4)
+    @test [get(_lf(i), :opacity, nothing) for i in _lay(images)[:images]] == [nothing, 0.4]
+
+    # Non-Cartesian cells: their own verbs; the wrong family is an ArgumentError.
+    scenes = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+    update_scenes!(scenes; row = 1, col = 2, aspectmode = "cube")
+    @test _ax(scenes, :scene2)[:aspectmode] == "cube" && !haskey(_ax(scenes, :scene), :aspectmode)
+    update_scenes!(scenes; dragmode = "orbit")
+    @test _ax(scenes, :scene)[:dragmode] == "orbit" && _ax(scenes, :scene2)[:dragmode] == "orbit"
+    mixed = subplots(1, 3; sync = false, specs = [Spec(kind = "polar") Spec(kind = "ternary") Spec()])
+    update_polars!(mixed; row = 1, col = 1, bgcolor = "#eeeeee")
+    @test _ax(mixed, :polar)[:bgcolor] == "#eeeeee"
+    update_ternaries!(mixed; row = 1, col = 2, sum = 100)
+    @test _ax(mixed, :ternary)[:sum] == 100
+    for f in (() -> update_polars!(mixed; row = 1, col = 3, bgcolor = "#eeeeee"),
+              () -> update_xaxes!(mixed; row = 1, col = 1, showgrid = false),
+              () -> update_scenes!(mixed; row = 1, col = 2, aspectmode = "cube"),
+              () -> update_annotations!(mixed; row = 1, col = 1, opacity = 1),
+              () -> update_annotations!(mixed; row = 1, opacity = 1))
+        @test _err(f) isa ArgumentError
+    end
+
+    maps = subplots(1, 3; sync = false, specs = [Spec(kind = "geo") Spec(kind = "mapbox") Spec(kind = "map")])
+    snapshot = _json(maps)
+    @test _err(() -> update_geos!(maps; row = 1, col = 2, showland = true)).msg ==
+        "update_geos!: subplot cell (1, 2) is a 'mapbox' cell, not a 'geo' cell."
+    @test _err(() -> update_maps!(maps; row = 99, col = 3, zoom = 2)).msg == "update_maps!: `row` must be in 1:1; got 99."
+    @test _err(() -> update_maps!(maps; row = 1, col = nothing, zoom = 2)).msg ==
+        "update_maps!: `row` and `col` must be provided together."
+    @test startswith(_err(() -> update_mapboxes!(maps; row = 1, col = 2, zoom = Inf)).msg, "update_mapboxes!: mapbox: zoom")
+    @test startswith(_err(() -> plot_scattermap!(maps, [0.0, 1.0], [0.0, 1.0]; row = 1, col = 2)).msg, "plot_scattermap!: ")
+    @test _json(maps) == snapshot
+    update_maps!(maps; row = 1, col = 3, zoom = 3)
+    map_key = only(first(maps.plot.layout.subplots.grid_ref[1, 3]).layout_keys)
+    @test _ax(maps, map_key)[:zoom] == 3
+    update_geos!(maps; row = 1, col = 1, showland = true)
+    @test _ax(maps, :geo)[:showland] === true
+end
+
+@testset "cell errors name the public function and change nothing" begin
+    sf = subplots(1, 2; sync = false, specs = [Spec(kind = "polar") Spec(kind = "xy")])
+    for (call, who) in (
+        (() -> add_trace!(sf, scatter(x = [1], y = [1]); row = 1, col = 1), "add_trace!"),
+        (() -> plot_scatter!(sf, [1.0], [1.0]; row = 1, col = 1), "plot_scatter!"),
+        (() -> plot_scatter!(sf, [1.0], [1.0]; row = true, col = 1), "plot_scatter!"),
+        (() -> plot_scatter!(sf, [1.0], [1.0]; show = true), "plot_scatter!"),
+        (() -> plot_heatmap!(sf, rand(2, 2); row = 3, col = 1), "plot_heatmap!"),
+        (() -> plot!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 2, secondary_y = true), "plot!"),
+        (() -> subplot!(sf, 5), "subplot!"),
+        (() -> subplot!(sf, 1, 3), "subplot!"),
+    )
+        e = _err(call)
+        @test e isa ArgumentError && startswith(e.msg, who * ":")
+    end
+    e = _err(() -> xlabel!(sf, "x"; row = 1, col = 1))
+    @test e isa ArgumentError && occursin("this cell is :polar", e.msg)
+    e = _err(() -> plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 2, secondary_y = true))
+    @test occursin("secondary y-axis", e.msg)
+    @test isempty(sf.plot.data) && (sf.current_row, sf.current_col) == (1, 1)
+end
+
+@testset "every exported mutator reaches cell (2, 2); an out-of-grid cell is an ArgumentError" begin
+    image = attr(source = "data:image/png;base64,iVBORw0KGgo=", x = 0, y = 1, sizex = 0.2, sizey = 0.2)
+    geojson = Dict("type" => "FeatureCollection", "features" => [Dict("type" => "Feature", "id" => "A",
+        "properties" => Dict(), "geometry" => Dict("type" => "Polygon",
+        "coordinates" => [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]))])
+    grid3(f) = [f(i, j, k) for i in 0.0:1, j in 0.0:1, k in 0.0:1]
+    none = sf -> nothing
+    xy! = sf -> plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 2, col = 2)
+    dates! = sf -> plot_scatter!(sf, [Date(2008, 1, 1) + Month(i) for i in 0:24], collect(1.0:25.0); row = 2, col = 2)
+    heat! = sf -> plot_heatmap!(sf, [1.0 2.0; 3.0 4.0]; row = 2, col = 2)
+    pts3! = sf -> plot_scatter3d!(sf, [0.0, 1], [0.0, 1], [0.0, 1]; row = 2, col = 2)
+    calls = Any[
+        ("add_hline!", "xy", none, (sf, rc) -> add_hline!(sf, 0.5; rc...)),
+        ("add_hrect!", "xy", none, (sf, rc) -> add_hrect!(sf, 0.2, 0.4; rc...)),
+        ("add_vline!", "xy", none, (sf, rc) -> add_vline!(sf, 1.5; rc...)),
+        ("add_vrect!", "xy", none, (sf, rc) -> add_vrect!(sf, 1, 2; rc...)),
+        ("add_shape!", "xy", none, (sf, rc) -> add_shape!(sf, rect(1, 2, 0.1, 0.2); rc...)),
+        ("add_layout_image!", "xy", none, (sf, rc) -> add_layout_image!(sf, image; rc...)),
+        ("add_recession_bands!", "xy", dates!, (sf, rc) -> add_recession_bands!(sf; rc...)),
+        ("add_trace!", "xy", none, (sf, rc) -> add_trace!(sf, scatter(x = [1, 2], y = [1, 2]); rc...)),
+        ("addtraces!", "xy", none, (sf, rc) -> addtraces!(sf, scatter(x = [1, 2], y = [1, 2]); rc...)),
+        ("annotate!", "xy", none, (sf, rc) -> annotate!(sf, 1, 1, "a"; rc...)),
+        ("annotate!", "scene", pts3!, (sf, rc) -> annotate!(sf, 0, 0, 0, "a"; rc...)),
+        ("arc!", "xy", none, (sf, rc) -> arc!(sf, 0, 0, 1, 0, 90; rc...)),
+        ("arrow!", "xy", none, (sf, rc) -> arrow!(sf, 0, 0, 1, 1; rc...)),
+        ("axis_equal!", "xy", xy!, (sf, rc) -> axis_equal!(sf; rc...)),
+        ("axis_off!", "xy", none, (sf, rc) -> axis_off!(sf; rc...)),
+        ("circle!", "xy", none, (sf, rc) -> circle!(sf, 0, 0, 1; rc...)),
+        ("colorbar!", "xy", heat!, (sf, rc) -> colorbar!(sf; rc..., title = "c")),
+        ("deletetraces!", "xy", none, (sf, rc) -> deletetraces!(sf, 1; rc...)),
+        ("ellipse!", "xy", none, (sf, rc) -> ellipse!(sf, 0, 0, 1, 0.5; rc...)),
+        ("extendtraces!", "xy", none, (sf, rc) -> extendtraces!(sf, Dict(:y => [[1.0]]), [1]; rc...)),
+        ("figsize!", "xy", none, (sf, rc) -> figsize!(sf, 600, 400; rc...)),
+        ("grid!", "xy", none, (sf, rc) -> grid!(sf; rc...)),
+        ("hline!", "xy", none, (sf, rc) -> hline!(sf, 0.5; rc...)),
+        ("hspan!", "xy", none, (sf, rc) -> hspan!(sf, 0.2, 0.4; rc...)),
+        ("inset!", "xy", none, (sf, rc) -> inset!(sf, (0.6, 0.6, 0.3, 0.3); rc...)),
+        ("legend_entry!", "xy", none, (sf, rc) -> legend_entry!(sf, "lbl"; rc...)),
+        ("movetraces!", "xy", none, (sf, rc) -> movetraces!(sf, 1, 1; rc...)),
+        ("panel_labels!", "xy", none, (sf, rc) -> panel_labels!(sf; rc...)),
+        ("plot!", "xy", none, (sf, rc) -> plot!(sf, [1.0, 2, 3], [1.0, 2, 3]; rc...)),
+        ("plot_area!", "xy", none, (sf, rc) -> plot_area!(sf, [1.0, 2, 3], [1.0, 2, 3]; rc...)),
+        ("plot_band!", "xy", none, (sf, rc) -> plot_band!(sf, [1.0, 2, 3], [0.0, 0, 0], [1.0, 1, 1]; rc...)),
+        ("plot_bar!", "xy", none, (sf, rc) -> plot_bar!(sf, ["a", "b"], [1, 2]; rc...)),
+        ("plot_box!", "xy", none, (sf, rc) -> plot_box!(sf, [1.0, 2, 3]; rc...)),
+        ("plot_candlestick!", "xy", none, (sf, rc) -> plot_candlestick!(sf, 1:2, [2, 3], [3, 4], [1.5, 2.5], [2.8, 2.6]; rc...)),
+        ("plot_choropleth!", "geo", none, (sf, rc) -> plot_choropleth!(sf, ["Italy"], [2.0]; rc...)),
+        ("plot_choroplethmap!", "map", none, (sf, rc) -> plot_choroplethmap!(sf, geojson, ["A"], [1.0]; rc...)),
+        ("plot_choroplethmapbox!", "mapbox", none, (sf, rc) -> plot_choroplethmapbox!(sf, geojson, ["A"], [1.0]; rc...)),
+        ("plot_complex!", "xy", none, (sf, rc) -> plot_complex!(sf, [1 + 1im, 2 + 0.5im]; rc...)),
+        ("plot_contour!", "xy", none, (sf, rc) -> plot_contour!(sf, [1.0 2.0; 3.0 4.0]; rc...)),
+        ("plot_densitymap!", "map", none, (sf, rc) -> plot_densitymap!(sf, [0.0, 1], [0.0, 1]; rc...)),
+        ("plot_densitymapbox!", "mapbox", none, (sf, rc) -> plot_densitymapbox!(sf, [0.0, 1], [0.0, 1], [1.0, 2]; rc...)),
+        ("plot_ecdf!", "xy", none, (sf, rc) -> plot_ecdf!(sf, [1.0, 2, 3]; rc...)),
+        ("plot_funnel!", "xy", none, (sf, rc) -> plot_funnel!(sf, [90, 70, 40], ["A", "B", "C"]; rc...)),
+        ("plot_funnelarea!", "domain", none, (sf, rc) -> plot_funnelarea!(sf, [3, 2, 1]; rc...)),
+        ("plot_heatmap!", "xy", none, (sf, rc) -> plot_heatmap!(sf, [1.0 2.0; 3.0 4.0]; rc...)),
+        ("plot_histogram!", "xy", none, (sf, rc) -> plot_histogram!(sf, [1.0, 2, 2, 3]; rc...)),
+        ("plot_histogram2d!", "xy", none, (sf, rc) -> plot_histogram2d!(sf, [1.0, 2, 3], [1.0, 2, 3]; rc...)),
+        ("plot_hlines!", "xy", none, (sf, rc) -> plot_hlines!(sf, [1.0, 2], 0, 1; rc...)),
+        ("plot_image!", "xy", none, (sf, rc) -> plot_image!(sf, fill(UInt8(200), 2, 2, 3); rc...)),
+        ("plot_indicator!", "domain", none, (sf, rc) -> plot_indicator!(sf, 5; rc...)),
+        ("plot_isosurface!", "scene", none, (sf, rc) -> plot_isosurface!(sf, grid3((i, j, k) -> i), grid3((i, j, k) -> j),
+            grid3((i, j, k) -> k), grid3((i, j, k) -> i + j + k); rc...)),
+        ("plot_kde!", "xy", none, (sf, rc) -> plot_kde!(sf, [1.0, 2, 2.5, 3, 4]; rc...)),
+        ("plot_matrix!", "xy", none, (sf, rc) -> plot_matrix!(sf, [1.0 2.0; 3.0 4.0]; rc...)),
+        ("plot_mesh3d!", "scene", none, (sf, rc) -> plot_mesh3d!(sf, [0.0, 1, 0, 0], [0.0, 0, 1, 0], [0.0, 0, 0, 1]; rc...)),
+        ("plot_ohlc!", "xy", none, (sf, rc) -> plot_ohlc!(sf, 1:2, [2, 3], [3, 4], [1.5, 2.5], [2.8, 2.6]; rc...)),
+        ("plot_parcoords!", "domain", none, (sf, rc) -> plot_parcoords!(sf, ["a" => [1, 2, 3], "b" => [3, 1, 2]]; rc...)),
+        ("plot_pcolormesh!", "xy", none, (sf, rc) -> plot_pcolormesh!(sf, 0.0:2, 0.0:2, [1.0 2.0; 3.0 4.0]; rc...)),
+        ("plot_pie!", "domain", none, (sf, rc) -> plot_pie!(sf, [1, 2]; rc...)),
+        ("plot_polygons!", "xy", none, (sf, rc) -> plot_polygons!(sf, [[0.0, 1.0, 1.0]], [[0.0, 0.0, 1.0]]; rc...)),
+        ("plot_polygons3d!", "scene", none, (sf, rc) -> plot_polygons3d!(sf, [[0.0 0 2; 1 0 2; 1 1 2; 0 1 2]]; rc...)),
+        ("plot_quiver!", "xy", none, (sf, rc) -> plot_quiver!(sf, [0.0, 1], [0.0, 1], [1.0, 1], [1.0, 1]; rc...)),
+        ("plot_quiver3d!", "scene", none, (sf, rc) -> plot_quiver3d!(sf, [0.0, 1], [0.0, 1], [0.0, 1], [1.0, 1], [1.0, 1], [1.0, 1]; rc...)),
+        ("plot_sankey!", "domain", none, (sf, rc) -> plot_sankey!(sf, [0, 1], [1, 2], [5, 3]; rc...)),
+        ("plot_scatter!", "xy", none, (sf, rc) -> plot_scatter!(sf, [1.0, 2], [1.0, 2]; rc...)),
+        ("plot_scatter3d!", "scene", none, (sf, rc) -> plot_scatter3d!(sf, [0.0, 1], [0.0, 1], [0.0, 1]; rc...)),
+        ("plot_scattergeo!", "geo", none, (sf, rc) -> plot_scattergeo!(sf, [0.0, 10], [0.0, 10]; rc...)),
+        ("plot_scattermap!", "map", none, (sf, rc) -> plot_scattermap!(sf, [0.0, 10], [0.0, 10]; rc...)),
+        ("plot_scattermapbox!", "mapbox", none, (sf, rc) -> plot_scattermapbox!(sf, [0.0, 10], [0.0, 10]; rc...)),
+        ("plot_scatterpolar!", "polar", none, (sf, rc) -> plot_scatterpolar!(sf, [1.0, 2], [0.0, 90]; rc...)),
+        ("plot_segments!", "xy", none, (sf, rc) -> plot_segments!(sf, [0.0], [0.0], [1.0], [1.0]; rc...)),
+        ("plot_segments3d!", "scene", none, (sf, rc) -> plot_segments3d!(sf, [0.0], [0.0], [0.0], [1.0], [1.0], [1.0]; rc...)),
+        ("plot_stem!", "xy", none, (sf, rc) -> plot_stem!(sf, [1.0, 2], [1.0, 2]; rc...)),
+        ("plot_streamlines!", "xy", none, (sf, rc) -> plot_streamlines!(sf, [0.0, 1, 2], [0.0, 1, 2], ones(3, 3), fill(0.5, 3, 3); rc...)),
+        ("plot_streamtube!", "scene", none, (sf, rc) -> plot_streamtube!(sf, grid3((i, j, k) -> i), grid3((i, j, k) -> j),
+            grid3((i, j, k) -> k), grid3((i, j, k) -> 1.0), grid3((i, j, k) -> 0.0), grid3((i, j, k) -> 0.0); rc...)),
+        ("plot_sunburst!", "domain", none, (sf, rc) -> plot_sunburst!(sf, ["root", "a", "b"], ["", "root", "root"]; values = [0, 2, 1], rc...)),
+        ("plot_surface!", "scene", none, (sf, rc) -> plot_surface!(sf, [1.0 2.0; 3.0 4.0]; rc...)),
+        ("plot_ternary!", "ternary", none, (sf, rc) -> plot_ternary!(sf, [0.2, 0.3], [0.3, 0.3], [0.5, 0.4]; rc...)),
+        ("plot_treemap!", "domain", none, (sf, rc) -> plot_treemap!(sf, ["root", "a", "b"], ["", "root", "root"]; values = [0, 2, 1], rc...)),
+        ("plot_tricontour!", "xy", none, (sf, rc) -> plot_tricontour!(sf, [0.0, 1, 0, 1], [0.0, 0, 1, 1], [1 2 3; 2 4 3], [0.0, 1, 2, 3]; rc...)),
+        ("plot_tripcolor!", "xy", none, (sf, rc) -> plot_tripcolor!(sf, [0.0, 1, 0, 1], [0.0, 0, 1, 1], [1 2 3; 2 4 3], [0.0, 1, 2, 3]; rc...)),
+        ("plot_triplot!", "xy", none, (sf, rc) -> plot_triplot!(sf, [0.0, 1, 0, 1], [0.0, 0, 1, 1], [1 2 3; 2 4 3]; rc...)),
+        ("plot_violin!", "xy", none, (sf, rc) -> plot_violin!(sf, [1.0, 2, 3, 4]; rc...)),
+        ("plot_vlines!", "xy", none, (sf, rc) -> plot_vlines!(sf, [1.0, 2], 0, 1; rc...)),
+        ("plot_volume!", "scene", none, (sf, rc) -> plot_volume!(sf, grid3((i, j, k) -> i), grid3((i, j, k) -> j),
+            grid3((i, j, k) -> k), grid3((i, j, k) -> i + j + k); rc...)),
+        ("plot_waterfall!", "xy", none, (sf, rc) -> plot_waterfall!(sf, ["a", "b"], [1, -1]; rc...)),
+        ("plot_wireframe!", "scene", none, (sf, rc) -> plot_wireframe!(sf, [0.0 1; 0 1], [0.0 0; 1 1], [1.0 2.0; 3.0 4.0]; rc...)),
+        ("polygon!", "xy", none, (sf, rc) -> polygon!(sf, [0.0, 1, 1], [0.0, 0, 1]; rc...)),
+        ("prependtraces!", "xy", none, (sf, rc) -> prependtraces!(sf, Dict(:y => [[1.0]]), [1]; rc...)),
+        ("purge!", "xy", none, (sf, rc) -> purge!(sf; rc...)),
+        ("react!", "xy", none, (sf, rc) -> react!(sf, sf.plot.data, sf.plot.layout; rc...)),
+        ("rectangle!", "xy", none, (sf, rc) -> rectangle!(sf, 0, 0, 1, 1; rc...)),
+        ("redraw!", "xy", none, (sf, rc) -> redraw!(sf; rc...)),
+        ("relayout!", "xy", none, (sf, rc) -> relayout!(sf; rc..., title_text = "t")),
+        ("remove_inset!", "xy", sf -> inset!(sf, (0.6, 0.6, 0.3, 0.3); row = 2, col = 2), (sf, rc) -> remove_inset!(sf, 1; rc...)),
+        ("restyle!", "xy", none, (sf, rc) -> restyle!(sf, 1; rc..., opacity = 0.5)),
+        ("scene!", "scene", pts3!, (sf, rc) -> scene!(sf; rc..., aspectmode = "cube")),
+        ("secondary_xaxis!", "xy", xy!, (sf, rc) -> secondary_xaxis!(sf, x -> 2x, x -> x / 2; rc...)),
+        ("set_fonts!", "xy", none, (sf, rc) -> set_fonts!(sf; rc..., size = 14)),
+        ("set_legend!", "xy", xy!, (sf, rc) -> set_legend!(sf; rc..., position = :topleft)),
+        ("set_template!", "xy", none, (sf, rc) -> set_template!(sf, "plotly_white"; rc...)),
+        ("shared_colorbar!", "xy", heat!, (sf, rc) -> shared_colorbar!(sf; rc...)),
+        ("slope_guide!", "xy", xy!, (sf, rc) -> slope_guide!(sf, 1; x = (1.0, 2.0), through = (1.0, 1.0), rc...)),
+        ("slope_triangle!", "xy", xy!, (sf, rc) -> slope_triangle!(sf, 1.0, 1.0, 1; rc...)),
+        ("spines!", "xy", none, (sf, rc) -> spines!(sf; rc..., style = :open)),
+        ("subplot!", "xy", none, (sf, rc) -> subplot!(sf, rc.row, rc.col)),
+        ("subplot_legends!", "xy", none, (sf, rc) -> subplot_legends!(sf; rc...)),
+        ("tight_layout!", "xy", none, (sf, rc) -> tight_layout!(sf; rc...)),
+        ("title!", "xy", none, (sf, rc) -> title!(sf, "T"; rc...)),
+        ("update!", "xy", none, (sf, rc) -> update!(sf; rc..., title_text = "t")),
+        ("update_annotations!", "xy", sf -> annotate!(sf, 1, 1, "a"; row = 2, col = 2), (sf, rc) -> update_annotations!(sf; rc..., opacity = 0.5)),
+        ("update_geos!", "geo", none, (sf, rc) -> update_geos!(sf; rc..., showland = true)),
+        ("update_images!", "xy", sf -> add_layout_image!(sf, image; row = 2, col = 2), (sf, rc) -> update_images!(sf; rc..., opacity = 0.5)),
+        ("update_mapboxes!", "mapbox", none, (sf, rc) -> update_mapboxes!(sf; rc..., zoom = 2)),
+        ("update_maps!", "map", none, (sf, rc) -> update_maps!(sf; rc..., zoom = 2)),
+        ("update_polars!", "polar", none, (sf, rc) -> update_polars!(sf; rc..., hole = 0.1)),
+        ("update_scenes!", "scene", none, (sf, rc) -> update_scenes!(sf; rc..., aspectmode = "cube")),
+        ("update_shapes!", "xy", sf -> add_hline!(sf, 0.5; row = 2, col = 2), (sf, rc) -> update_shapes!(sf; rc..., opacity = 0.5)),
+        ("update_ternaries!", "ternary", none, (sf, rc) -> update_ternaries!(sf; rc..., sum = 1)),
+        ("update_xaxes!", "xy", none, (sf, rc) -> update_xaxes!(sf; rc..., title_text = "t")),
+        ("update_yaxes!", "xy", none, (sf, rc) -> update_yaxes!(sf; rc..., title_text = "t")),
+        ("view!", "scene", pts3!, (sf, rc) -> view!(sf; rc..., elev = 20, azim = 30)),
+        ("vline!", "xy", none, (sf, rc) -> vline!(sf, 0.5; rc...)),
+        ("vspan!", "xy", none, (sf, rc) -> vspan!(sf, 0.2, 0.4; rc...)),
+        ("xlabel!", "xy", none, (sf, rc) -> xlabel!(sf, "x"; rc...)),
+        ("xrange!", "xy", none, (sf, rc) -> xrange!(sf, [0, 1]; rc...)),
+        ("xticks!", "xy", none, (sf, rc) -> xticks!(sf, [0.0, 1.0]; rc...)),
+        ("ylabel!", "xy", none, (sf, rc) -> ylabel!(sf, "y"; rc...)),
+        ("yrange!", "xy", none, (sf, rc) -> yrange!(sf, [0, 1]; rc...)),
+        ("yticks!", "xy", none, (sf, rc) -> yticks!(sf, [0.0, 1.0]; rc...)),
+        ("zlabel!", "scene", pts3!, (sf, rc) -> zlabel!(sf, "z"; rc...)),
+        ("zrange!", "scene", pts3!, (sf, rc) -> zrange!(sf, [0, 1]; rc...)),
+    ]
+    # A 2 x 2 grid whose cell (2, 2) is of `kind`, with a trace in cell (1, 1).
+    function grid(kind)
+        specs = kind == "xy" ? [Spec() Spec(); Spec() Spec()] : [Spec() Spec(); Spec() Spec(kind = kind)]
+        sf = subplots(2, 2; sync = false, specs = specs)
+        plot_scatter!(sf, [1.0, 2.0, 3.0], [1.0, 4.0, 9.0]; row = 1, col = 1)
+        subplot!(sf, 1, 1)
+        return sf
+    end
+    for (name, kind, setup, call) in calls
+        @testset "$name on a $kind cell" begin
+            sf = grid(kind)
+            setup(sf)
+            first_trace = JSON.json(sf.plot.data[1])
+            before = _json(sf)
+            e = _err(() -> call(sf, (row = 2, col = 2)))
+            if e === nothing
+                # Cell (1, 1)'s trace is not touched (purge! clears every cell).
+                name == "purge!" || @test JSON.json(sf.plot.data[1]) == first_trace
+                name == "subplot!" ? (@test (sf.current_row, sf.current_col) == (2, 2)) : (@test _json(sf) != before)
+            else
+                # Figure-wide verbs reject a cell: the error names them.
+                @test e isa ArgumentError && startswith(e.msg, name * ":")
+            end
+            fresh = grid(kind)
+            setup(fresh)
+            snapshot = _json(fresh)
+            bad = _err(() -> call(fresh, (row = 99, col = 2)))
+            @test bad isa ArgumentError && startswith(bad.msg, name * ":")
+            @test _json(fresh) == snapshot
+        end
+    end
+end
+
+@testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
+    sf = subplots(1, 2; sync = false)
+    plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)
+    plot_scatter!(sf, [1.0, 2.0], [3.0, 4.0]; row = 1, col = 2)
+    plot_scatter!(sf, [1.0, 2.0], [5.0, 6.0]; row = 1, col = 2)
+    first_y = sf.plot.data[1][:y]
+    @test movetraces!(sf, 1) === sf && sf.plot.data[3][:y] == first_y
+    @test deletetraces!(sf, 3) === sf && length(sf.plot.data) == 2
+    extendtraces!(sf, Dict(:y => Vector[[9.0]]), [1], -1)
+    @test sf.plot.data[1][:y][end] == 9.0
+    prependtraces!(sf, Dict(:y => Vector[[0.0]]), [2], -1)
+    @test sf.plot.data[2][:y][1] == 0.0
+    update!(sf, [1], Dict(:opacity => 0.3)); restyle!(sf, 2; opacity = 0.6)
+    @test (sf.plot.data[1][:opacity], sf.plot.data[2][:opacity]) == (0.3, 0.6)
+    @test relayout!(sf; hovermode = "x") === sf && _lay(sf)[:hovermode] == "x"
+    @test redraw!(sf) === sf
+
+    # addtraces! at an index, into a cell.
+    ins = subplots(1, 2; sync = false)
+    plot_scatter!(ins, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)
+    plot_scatter!(ins, [1.0, 2.0], [3.0, 4.0]; row = 1, col = 1)
+    @test addtraces!(ins, 2, scatter(x = [1, 2], y = [0, 0], name = "inserted"); row = 1, col = 2) === ins
+    @test ins.plot.data[2][:name] == "inserted" && ins.plot.data[2][:xaxis] == "x2"
+    @test_throws ArgumentError("addtraces!: insertion index must be in 1:4; got 5.") addtraces!(ins, 5, scatter(y = [1]); row = 1, col = 1)
+    @test length(ins.plot.data) == 3
+
+    # purge! drops traces and layout settings, keeps the grid.
+    p = subplots(2, 1; sync = false, height_ratios = [3, 1], title = "T")
+    domain = _dom(p, :yaxis)
+    plot_scatter!(p, [1.0, 2.0], [1.0, 2.0]; row = 2, col = 1)
+    relayout!(p; hovermode = "x")
+    @test purge!(p) === p
+    @test isempty(p.plot.data) && !haskey(_lay(p), :hovermode) && !haskey(_lay(p), :title)
+    @test _dom(p, :yaxis) == domain && (p.current_row, p.current_col) == (1, 1)
+    plot_scatter!(p, [1.0, 2.0], [1.0, 2.0]; row = 2, col = 1)
+    @test p.plot.data[1][:yaxis] == "y2"
+
+    # A figure without a window.
+    w = subplots(1, 1; sync = false)
+    @test isopen(w) == false && close(w) === nothing
+    @test_throws ArgumentError to_image(w)
+    @test_throws ArgumentError download_image(w)
+
+    # Axis helpers act on the active cell; row/col reach another one.
+    r = subplots(2, 2; sync = false)
+    plot!(r, 1:100, cumsum(ones(100)); legend = "run A")
+    xlabel!(r, "time"); xrange!(r, [0, 100])
+    subplot!(r, 2, 2)
+    plot_heatmap!(r, rand(30, 30))
+    xlabel!(r, "seconds"; row = 1, col = 1)
+    @test _title_text(_ax(r, :xaxis)) == "seconds" && _ax(r, :xaxis)[:range] == [0, 100]
+    @test !haskey(_ax(r, :xaxis4), :range)
+    @test _err(() -> xrange!(plot_scatter(1:3, 1:3), [0, 1, 2])) isa ArgumentError
+end
+
+@testset "figure-wide modes: barmode and boxmode stay per cell unless asked" begin
+    sf = subplots(1, 2; sync = false)
+    plot_bar!(sf, ["Q1", "Q2"], [[1.0, 2.0], [3.0, 4.0]]; row = 1, col = 1)
+    plot_histogram!(sf, [randn(50), randn(50)]; row = 1, col = 2)
+    @test get(_lay(sf), :barmode, "group") != "overlay"
+    # The histograms overlay inside their cell through one offset group.
+    @test sf.plot.data[3][:offsetgroup] == sf.plot.data[4][:offsetgroup]
+    @test !haskey(sf.plot.data[1].fields, :offsetgroup)
+    # An explicit mode is figure-wide, with a warning when it changes another cell.
+    ex = subplots(1, 2; sync = false)
+    plot_bar!(ex, ["Q1"], [[1.0], [2.0]]; barmode = "group", row = 1, col = 1)
+    @test_logs (:warn, r"WHOLE figure") plot_bar!(ex, ["Q1"], [[1.0], [2.0]]; barmode = "stack", row = 1, col = 2)
+    @test _lay(ex)[:barmode] == "stack"
+    @test_logs plot_bar!(ex, ["Q1"], [[1.0], [2.0]]; barmode = "stack", row = 1, col = 1)
+    # Automatic box mode only fills an unset value.
+    bx = subplots(1, 2; sync = false)
+    plot_box!(bx, [randn(10), randn(10)]; row = 1, col = 2)
+    @test _lay(bx)[:boxmode] == "group"
+    relayout!(bx; boxmode = "overlay")
+    plot_box!(bx, [randn(10), randn(10)]; row = 1, col = 1)
+    @test _lay(bx)[:boxmode] == "overlay"
+    # Bar gaps are figure-wide; an invalid one changes nothing.
+    gp = subplots(1, 2; sync = false)
+    plot_histogram!(gp, [1.0, 2, 2, 3]; row = 1, col = 1)
+    @test !haskey(_lay(gp), :bargap)
+    plot_bar!(gp, ["a", "b"], [1, 2]; row = 1, col = 2, bargap = 0.25, bargroupgap = 0.05)
+    @test (_lay(gp)[:bargap], _lay(gp)[:bargroupgap]) == (0.25, 0.05)
+    snap = _json(gp)
+    @test_throws ArgumentError plot_bar!(gp, ["a"], [1]; row = 1, col = 1, bargap = 2.0)
+    @test _json(gp) == snap
+end
+
+@testset "cells keep their own axis type, colour axes and style cycle" begin
+    # A log cell: ranges are data units, validated, and a histogram is binned in log space.
+    sf = subplots(1, 2; sync = false)
+    update_xaxes!(sf; row = 1, col = 2, type = "log")
+    plot_scatter!(sf, [1.0, 10.0, 100.0], [1.0, 2.0, 3.0]; row = 1, col = 2, xrange = [1, 100])
+    @test _ax(sf, :xaxis2)[:range] ≈ [0.0, 2.0]
+    e = _err(() -> plot_scatter!(sf, [1.0, 10.0], [1.0, 2.0]; row = 1, col = 2, xrange = [-1, 100]))
+    @test e isa ArgumentError && startswith(e.msg, "plot_scatter!:") && occursin("logarithmic", e.msg)
+    @test length(sf.plot.data) == 1 && !haskey(_ax(sf, :xaxis), :type)
+    plot_histogram!(sf, exp10.(range(0, 3; length = 200)); row = 1, col = 2)
+    @test sf.plot.data[end][:type] == "bar" && sf.plot.data[end][:xaxis] == "x2"
+    lin = subplots(1, 2; sync = false)
+    plot_histogram!(lin, exp10.(range(0, 3; length = 200)); row = 1, col = 2)
+    @test lin.plot.data[end][:type] == "histogram"
+    sec = subplots(1, 1; sync = false, specs = fill(Spec(secondary_y = true), 1, 1))
+    plot_scatter!(sec, [1.0, 2.0], [1.0, 2.0])
+    update_yaxes!(sec; row = 1, col = 1, secondary_y = true, type = "log")
+    plot_scatter!(sec, [1.0, 2.0], [1.0, 1000.0]; secondary_y = true, yrange = [1, 1000])
+    @test _ax(sec, :yaxis2)[:range] ≈ [0.0, 3.0] && _ax(sec, :yaxis2)[:overlaying] == "y"
+
+    # A numbered colour axis reaches the figure; its bar goes next to the cell.
+    c = subplots(1, 2; sync = false)
+    plot_pcolormesh!(c, [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], [1.0 2.0; 3.0 4.0]; row = 1, col = 2, coloraxis = "coloraxis3")
+    ca = _ax(c, :coloraxis3)
+    @test (ca[:cmin], ca[:cmax]) == (1.0, 4.0) && only(c.plot.data)[:coloraxis] == "coloraxis3"
+    @test _lf(ca[:colorbar])[:x] > _dom(c, :xaxis2)[2] && !haskey(_lay(c), :coloraxis)
+
+    # Equal aspect anchors each cell's y axis to its own x axis.
+    eq = subplots(2, 2; sync = false)
+    plot_heatmap!(eq, collect(1.0:3), collect(1.0:3), rand(3, 3); row = 2, col = 1, equalar = true)
+    plot_quiver!(eq, [0.0, 1], [0.0, 1], [0.5, 0.5], [0.2, 0.2]; row = 2, col = 2)
+    @test (_ax(eq, :yaxis3)[:scaleanchor], _ax(eq, :yaxis4)[:scaleanchor]) == ("x3", "x4")
+    @test !haskey(_ax(eq, :xaxis), :scaleanchor)
+
+    # Each cell starts its own dash cycle (as each matplotlib Axes does); a
+    # field family takes no cycle position.
+    cyc = subplots(1, 2; sync = false)
+    with_style(; cycle = :dash) do
+        plot_scatter!(cyc, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)
+        plot_contour!(cyc, [1.0 2.0; 3.0 4.0]; row = 1, col = 2)
+        plot_scatter!(cyc, [1.0, 2.0], [2.0, 2.0]; row = 1, col = 2)
+        plot_scatter!(cyc, [1.0, 2.0], [3.0, 2.0]; row = 1, col = 1)
+    end
+    dash(t) = haskey(t.fields, :line) ? get(_lf(t[:line]), :dash, nothing) : nothing
+    @test [dash(t) for t in cyc.plot.data] == ["solid", nothing, "solid", "dash"]
+
+    # shared_coloraxis = true links the surfaces already drawn: one bar, one scale.
+    s3 = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+    plot_surface!(s3, rand(3, 3); row = 1, col = 1, colorscale = "Viridis", shared_coloraxis = true)
+    plot_surface!(s3, 5 .+ rand(3, 3); row = 1, col = 2, shared_coloraxis = true)
+    @test all(get(t.fields, :coloraxis, nothing) == "coloraxis" for t in s3.plot.data)
+    @test _ax(s3, :coloraxis)[:colorscale] == [Any[t, c] for (t, c) in colormap("Viridis")]
+    @test _lf(_ax(s3, :coloraxis)[:colorbar])[:x] > 1.0
+    plain = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+    plot_surface!(plain, rand(3, 3); row = 1, col = 1)
+    plot_surface!(plain, rand(3, 3); row = 1, col = 2)
+    @test all(!haskey(t.fields, :coloraxis) for t in plain.plot.data)
+end
+
+# ---------------------------------------------------------------------------
+# Insets and legends
+# ---------------------------------------------------------------------------
+
+@testset "insets: registration, routing, own axes, removal and validation" begin
+    sf = subplots(1, 2; sync = false, insets = [PlotlyBase.Inset(cell = (1, 2), l = 0.5, w = 0.4, b = 0.5, h = 0.4)])
+    rec = only(sf.insets)
+    hx, hy = _dom(sf, :xaxis2), _dom(sf, :yaxis2)
+    @test (rec.row, rec.col, rec.xref, rec.yref) == (1, 2, "x3", "y3")
+    @test collect(rec.xdomain) ≈ [hx[1] + 0.5 * _span(hx), hx[1] + 0.9 * _span(hx)]
+    @test collect(rec.ydomain) ≈ [hy[1] + 0.5 * _span(hy), hy[1] + 0.9 * _span(hy)]
+    @test _ax(sf, :xaxis3)[:automargin] == false
+
+    # Inset traces use the host cell's legend.
+    plot_scatter!(sf, 1:3, [1.0, 2.0, 3.0]; legend = "host", row = 1, col = 2)
+    plot_scatter!(sf, 1:3, [3.0, 2.0, 1.0]; legend = "inset", row = 1, col = 2, inset = 1)
+    @test (sf.plot.data[2][:xaxis], sf.plot.data[2][:yaxis]) == ("x3", "y3")
+    @test sf.plot.data[1][:legend] == sf.plot.data[2][:legend]
+    @test inset!(sf, (0.1, 0.1, 0.3, 0.3); row = 1, col = 1) == 2
+    subplot!(sf, 1, 1)
+    @test update_xaxes!(sf; inset = 1, type = "log") === sf
+    @test _ax(sf, :xaxis3)[:type] == "log" && !haskey(_ax(sf, :xaxis2), :type)
+    @test (sf.current_row, sf.current_col) == (1, 2)
+    snap = _json(sf)
+    for (call, fragment) in ((() -> update_xaxes!(sf; inset = 3, type = "log"), "unknown inset id 3"),
+            (() -> update_xaxes!(sf; row = 1, col = 1, inset = 1, type = "log"), "belongs to cell (1, 2)"),
+            (() -> update_xaxes!(sf; row = 1, inset = 1, type = "log"), "together"),
+            (() -> plot_scatter!(sf, [1.0], [1.0]; row = 1, col = 2, inset = 5), "inset"))
+        e = _err(call)
+        @test e isa ArgumentError && occursin(fragment, e.msg)
+    end
+    @test _json(sf) == snap
+    # purge! keeps the grid's insets and drops inset!'s.
+    purge!(sf)
+    @test length(sf.insets) == 1 && sf.insets[1].xkey == :xaxis3
+
+    for (insets, fragment) in (([PlotlyBase.Inset(cell = (2, 2))], "outside the 1 × 2 grid"),
+            ([PlotlyBase.Inset(cell = (1, 2), colspan = 2)], "colspan/rowspan"),
+            ([PlotlyBase.Inset(cell = (1, 2), l = 0.7, w = 0.5)], "reaches outside its cell"),
+            ([PlotlyBase.Inset(cell = (1, 2), b = NaN)], "`insets[1].b`"),
+            ([PlotlyBase.Inset(cell = (1, 2), h = "half")], "`insets[1].h`"),
+            (true, "vector of `Inset"))
+        e = _err(() -> subplots(1, 2; sync = false, insets = insets))
+        @test e isa ArgumentError && startswith(e.msg, "subplots:") && occursin(fragment, e.msg)
+    end
+    e = _err(() -> subplots(1, 2; sync = false, specs = [Spec(kind = "polar") Spec()], insets = [PlotlyBase.Inset(cell = (1, 1))]))
+    @test e isa ArgumentError && occursin("not a Cartesian", e.msg)
+
+    # Every family routes into an inset of a non-(1, 1) cell, host untouched.
+    r = subplots(1, 2; sync = false)
+    k = inset!(r, (0.55, 0.55, 0.4, 0.4); row = 1, col = 2)
+    plot_scatter!(r, 1:3, [1.0, 2.0, 3.0]; legend = "s", row = 1, col = 2, inset = k)
+    plot_heatmap!(r, rand(3, 4); row = 1, col = 2, inset = k)
+    plot_bar!(r, ["a", "b"], [1.0, 2.0]; row = 1, col = 2, inset = k)
+    @test all(t[:xaxis] == r.insets[k].xref && t[:yaxis] == r.insets[k].yref for t in r.plot.data)
+    @test !haskey(_ax(r, :xaxis2), :range)
+    # The inset's colorbar is right of the host cell, level with the inset.
+    bar = _bar(r.plot.data[2])
+    @test bar[:x] >= _dom(r, :xaxis2)[2]
+    iy = _dom(r, r.insets[k].ykey)
+    @test bar[:y] ≈ (iy[1] + iy[2]) / 2 && bar[:len] ≈ _span(iy)
+
+    # equalar on an inset constrains the inset's axes inside its rectangle.
+    q = subplots(1, 1; sync = false)
+    plot_scatter!(q, _HX, sin.(_HX))
+    k = inset!(q, (0.5, 0.5, 0.45, 0.45))
+    plot_heatmap!(q, _HX, _HY, _HZ; inset = k, equalar = true)
+    ik = q.insets[k]
+    @test _axget(q, ik.ykey, :scaleanchor) == ik.xref && _axget(q, :yaxis, :scaleanchor) === nothing
+    xd, yd = _dom(q, ik.xkey), _dom(q, ik.ykey)
+    @test ik.xdomain[1] - 1e-9 <= xd[1] && xd[2] <= ik.xdomain[2] + 1e-9
+    @test ik.ydomain[1] - 1e-9 <= yd[1] && yd[2] <= ik.ydomain[2] + 1e-9
+
+    # remove_inset! takes the inset's colorbar title with it.
+    m = subplots(1, 1; sync = false)
+    plot_scatter!(m, 1:3, [1.0, 2, 3]; legend = "main")
+    k = inset!(m, (0.55, 0.55, 0.4, 0.4))
+    plot_heatmap!(m, 1:15, 1:12, rand(15, 12); inset = k, colorbar_title = "\$u\$ (V)")
+    @test count(n -> occursin("colorbar_title", n), _names(m)) == 1
+    remove_inset!(m, k)
+    @test count(n -> occursin("colorbar_title", n), _names(m)) == 0
+end
+
+@testset "legends: figure legend options, cell legends inside their cell" begin
+    sf = subplots(1, 2; sync = false, per_subplot_legends = false, legend_position = :bottomleft,
+        legend_bgcolor = "#123456", legend_bordercolor = "#654321", legend_borderwidth = 2)
+    plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 2, legend = "a")
+    lg = _ax(sf, :legend)
+    @test (lg[:bgcolor], lg[:bordercolor], lg[:borderwidth], lg[:xanchor], lg[:yanchor]) ==
+        ("#123456", "#654321", 2, "left", "bottom")
+    # A legend the user placed is kept by later mutators.
+    relayout!(sf; legend = attr(x = 0.5, y = 0.5, xanchor = "center", yanchor = "middle"))
+    plot_scatter!(sf, [1.0, 2.0], [2.0, 3.0]; row = 1, col = 1, legend = "b")
+    @test _ax(sf, :legend)[:x] == 0.5
+    out = subplots(1, 2; sync = false, per_subplot_legends = false, legend_position = :outside_bottom)
+    plot_scatter!(out, 1:3, [1.0, 2.0, 3.0]; legend = "only", row = 1, col = 2)
+    @test _ax(out, :legend)[:yref] == "container" && _lay(out)[:showlegend] == true
+
+    # Per-subplot legends (the default): one per cell, inside it; insets and
+    # secondary axes use the host's; added and inserted traces join theirs.
+    cells = subplots(1, 2; sync = false)
+    add_trace!(cells, scatter(x = [1, 2], y = [1, 2], name = "a"); row = 1, col = 1)
+    add_trace!(cells, scatter(x = [1, 2], y = [1, 2], name = "b"); row = 1, col = 2)
+    @test [t[:legend] for t in cells.plot.data] == ["legend", "legend2"]
+    addtraces!(cells, 1, scatter(x = [1, 2], y = [2, 3], name = "c"); row = 1, col = 2)
+    @test cells.plot.data[1][:legend] == cells.plot.data[3][:legend] != cells.plot.data[2][:legend]
+    for (i, xkey) in ((1, :xaxis2), (2, :xaxis))
+        box = _ax(cells, Symbol(cells.plot.data[i][:legend]))
+        @test _dom(cells, xkey)[1] <= box[:x] <= _dom(cells, xkey)[2]
+    end
+    sec = subplots(2, 1; sync = false, specs = fill(Spec(secondary_y = true), 2, 1))
+    plot_scatter!(sec, 1:3, [1.0, 2.0, 3.0]; legend = "a", row = 1, col = 1)
+    plot_scatter!(sec, 1:3, [1.0, 2.0, 3.0]; legend = "b", row = 2, col = 1)
+    plot_scatter!(sec, 1:3, [3.0, 2.0, 1.0]; legend = "c", row = 2, col = 1, secondary_y = true)
+    @test [t[:legend] for t in sec.plot.data] == ["legend", "legend2", "legend2"]
+
+    # The legend stays clear of the cell's colorbar, whatever the position.
+    for position in (:topright, :right, :bottomright, :top, :bottomleft)
+        placed = subplots(1, 1; sync = false, legend_position = position)
+        plot_heatmap!(placed, rand(3, 3))
+        plot_scatter!(placed, 1:3, [1.0, 2.0, 3.0]; legend = "s")
+        box = _ax(placed, :legend)
+        @test _dom(placed, :xaxis)[1] <= box[:x] <= _dom(placed, :xaxis)[2] < _bar(placed.plot.data[1])[:x]
+    end
+
+    # Cell legends take the style's legend font; a font the user set is kept.
+    with_style(:publication) do
+        f = subplots(1, 2; sync = false)
+        plot_scatter!(f, 1:3, [1.0, 2.0, 3.0]; legend = "a", row = 1, col = 1)
+        plot_scatter!(f, 1:3, [1.0, 2.0, 3.0]; legend = "b", row = 1, col = 2)
+        @test _lf(_ax(f, :legend2)[:font])[:size] == _LY._active_style().legend_fontsize
+        relayout!(f; legend2 = attr(font = attr(size = 20, color = "red")))
+        plot_scatter!(f, 1:3, [3.0, 2.0, 1.0]; legend = "c", row = 1, col = 2)
+        @test _lf(_ax(f, :legend2)[:font])[:size] == 20
+    end
+
+    # Rule-placed cell legends of a row do not reach the next cell.
+    x = collect(range(0.0, 1.0; length = 30))
+    row = with_style(:nature) do
+        s = subplots(1, 3; sync = false)
+        for c in 1:3
+            plot_scatter!(s, x, x .^ c; row = 1, col = c, legend = ["model $c"], xlabel = "x", ylabel = "y")
+        end
+        figsize!(s, :nature; columns = 2)
+        s
+    end
+    for (c, id) in enumerate((:legend, :legend2))
+        lg = _ax(row, id)
+        haskey(lg, :x) || continue
+        @test lg[:x] < _dom(row, Symbol(:xaxis, c + 1))[1]
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Shared axes
+# ---------------------------------------------------------------------------
+
+# Shared-axis groups of `sf` read from `matches`: root => members.
+function _match_groups(sf)
+    fields = _lay(sf)
+    groups = Dict{Symbol, Vector{Symbol}}()
+    for (key, axis) in fields
+        occursin(r"^[xy]axis\d*$", String(key)) || continue
+        a = _lf(axis)
+        (haskey(a, :overlaying) || !haskey(a, :matches)) && continue
+        root = Symbol(String(key)[1], "axis", String(a[:matches])[2:end])
+        haskey(fields, root) && push!(get!(() -> Symbol[root], groups, root), key)
+    end
+    return groups
+end
+
+# Group invariants: tick settings and one-sided limits equal on every member,
+# range/autorange on the root only, no title on a member with hidden labels.
+function _group_problems(sf)
+    problems = String[]
+    inset_keys = Set(k for i in sf.insets for k in (i.xkey, i.ykey))
+    for (root, members) in _match_groups(sf)
+        axes = Dict(m => _ax(sf, m) for m in members)
+        for name in (:type, :tickvals, :ticktext, :tickformat, :dtick, :tickfont, :tickangle)
+            considered = name in (:tickfont, :tickangle) ? filter(!in(inset_keys), members) : members
+            length(unique(JSON.json(get(axes[m], name, nothing)) for m in considered)) <= 1 ||
+                push!(problems, "$root: $name differs")
+        end
+        length(unique(JSON.json(get(_lf(get(axes[m], :autorangeoptions, attr())), :minallowed, nothing))
+            for m in members)) <= 1 || push!(problems, "$root: limits differ")
+        for m in members
+            m !== root && (haskey(axes[m], :range) || haskey(axes[m], :autorange)) &&
+                push!(problems, "$m states a range")
+            t = _title_text(axes[m])
+            get(axes[m], :showticklabels, true) === false && t isa AbstractString && !isempty(t) &&
+                push!(problems, "$m (hidden labels) has a title")
+        end
+    end
+    return problems
+end
+
+@testset "shared axes: one group per sharing mode, types and ranges on the root" begin
+    cells = ((1, 1), (1, 2), (2, 1), (2, 2))
+    key(sf, letter, (r, c)) = (t = _LY._cell_target(sf; row = r, col = c); letter === :x ? t.xkey : t.ykey)
+    for letter in (:x, :y), mode in (true, "rows", "columns", "all"), scale in (:log, :reversed)
+        sf = subplots(2, 2; sync = false, (letter === :x ? (shared_xaxes = mode,) : (shared_yaxes = mode,))...)
+        for (i, cell) in enumerate(cells)
+            base = Float64[2i + j for j in 1:5]
+            x, y = letter === :x ? (base, [1.0, 3, 2, 5, 4]) : ([1.0, 3, 2, 5, 4], base)
+            skw = cell == (1, 1) && scale === :log ? (letter === :x ? (xscale = "log",) : (yscale = "log",)) : NamedTuple()
+            plot_scatter!(sf, x, y; row = cell[1], col = cell[2], skw...)
+        end
+        scale === :reversed && (letter === :x ? update_xaxes!(sf; row = 1, col = 1, autorange = "reversed") :
+            update_yaxes!(sf; row = 1, col = 1, autorange = "reversed"))
+        (letter === :x ? xrange! : yrange!)(sf, [4.0, 9.0]; row = 1, col = 2)
+        @test isempty(_group_problems(sf))
+        groups = _match_groups(sf)
+        g11 = only(r for (r, m) in groups if key(sf, letter, (1, 1)) in m)
+        g12 = only(r for (r, m) in groups if key(sf, letter, (1, 2)) in m)
+        # The scale set on (1, 1) is the whole group's; the range set on
+        # (1, 2) is stated on its group's root.
+        scale === :log && @test all(m -> _axget(sf, m, :type) == "log", groups[g11])
+        @test _axget(sf, g12, :autorange) === false
+        want = scale === :log && g12 == g11 ? log10.([4.0, 9.0]) : [4.0, 9.0]
+        @test Float64.(_axget(sf, g12, :range)) ≈ want
+        scale === :reversed && g12 != g11 && @test _axget(sf, g11, :autorange) == "reversed"
+        # Tick labels show on the bottom row (x) / first column (y) only.
+        hidden = letter === :x ? key(sf, :x, (1, 1)) : key(sf, :y, (1, 2))
+        mode in (true, "all", letter === :x ? "columns" : "rows") &&
+            @test _axget(sf, hidden, :showticklabels) === false
+    end
+    # Unshared grids get no groups and no autorange entries.
+    plain = subplots(2, 2; sync = false)
+    @test isempty(_match_groups(plain))
+    @test all(_lf(a) isa AbstractDict && !haskey(_lf(a), :autorange) for (k, a) in _lay(plain) if occursin(r"^[xy]axis", String(k)))
+    # Shared roots autorange explicitly; a fixed range on one group leaves the others autoranging.
+    sh = subplots(2, 2; sync = false, shared_xaxes = true, shared_yaxes = true)
+    plot_scatter!(sh, 1:3, [1, 2, 3]; row = 2, col = 1, xrange = (0, 5))
+    roots = collect(keys(_match_groups(sh)))
+    fixed = [r for r in roots if _axget(sh, r, :range) !== nothing]
+    @test length(fixed) == 1
+    @test all(_axget(sh, r, :autorange) === true for r in setdiff(roots, fixed))
+end
+
+@testset "shared axes: helpers, keywords and relayout! act on the group" begin
+    # Ticks and range set through one cell reach every member; the title sits
+    # on the member that shows tick labels.
+    sf = subplots(2, 1; sync = false, shared_xaxes = true)
+    plot_scatter!(sf, 1:10, collect(1.0:10.0); row = 1, col = 1, xrange = [2, 5])
+    @test !haskey(_ax(sf, :xaxis), :range) && _ax(sf, :xaxis2)[:range] == [2, 5]
+    xticks!(sf, [4.0, 6.0], ["a", "b"]; row = 1, col = 1)
+    @test _ax(sf, :xaxis)[:ticktext] == _ax(sf, :xaxis2)[:ticktext] == ["a", "b"]
+    xlabel!(sf, "quantity"; row = 1, col = 1)
+    @test _title_text(_ax(sf, :xaxis2)) == "quantity" && _title_text(_ax(sf, :xaxis)) === nothing
+    # An x scale on one member types the group.
+    plot_scatter!(sf, [1.0, 10.0, 100.0], [1.0, 2.0, 3.0]; row = 2, col = 1, xscale = "log")
+    @test _ax(sf, :xaxis)[:type] == _ax(sf, :xaxis2)[:type] == "log"
+    # update_xaxes!/relayout! ranges on a follower move to the root; clearing restores autorange.
+    u = subplots(2, 1; sync = false, shared_xaxes = true)
+    plot_scatter!(u, 1:10, collect(1.0:10.0); row = 2, col = 1)
+    update_xaxes!(u; row = 1, col = 1, range = [1, 4])
+    @test _ax(u, :xaxis2)[:range] == [1, 4] && _ax(u, :xaxis2)[:autorange] === false && !haskey(_ax(u, :xaxis), :range)
+    relayout!(u; xaxis_range = [0, 5])
+    @test _ax(u, :xaxis2)[:range] == [0, 5]
+    xrange!(u, nothing; row = 1, col = 1)
+    @test !haskey(_ax(u, :xaxis2), :range) && _ax(u, :xaxis2)[:autorange] !== false
+    for call in (s -> relayout!(s; yaxis2_type = "log"), s -> relayout!(s; yaxis2 = attr(type = "log")),
+                 s -> update!(s; layout = Layout(yaxis2_type = "log")))
+        s = subplots(1, 2; sync = false, shared_yaxes = true)
+        @test call(s) === s
+        @test (_axget(s, :yaxis, :type), _axget(s, :yaxis2, :type)) == ("log", "log")
+    end
+    s = subplots(1, 2; sync = false)
+    relayout!(s; yaxis2_type = "log")
+    @test _axget(s, :yaxis, :type) === nothing
+    @test_throws ArgumentError relayout!(subplots(1, 2; sync = false, shared_yaxes = true); row = 1, yaxis2_type = "linear")
+
+    # One-sided limits reach every member and replace the earlier one.
+    lim(s, k) = Dict(_lf(_axget(s, k, :autorangeoptions)))
+    l = subplots(2, 1; sync = false, shared_xaxes = true)
+    plot_scatter!(l, 1:10, collect(1.0:10); row = 2, col = 1, xrange = (nothing, 20))
+    @test lim(l, :xaxis) == lim(l, :xaxis2) == Dict(:maxallowed => 20)
+    plot_scatter!(l, 1:10, collect(1.0:10); row = 1, col = 1, xrange = (-5, nothing))
+    @test lim(l, :xaxis) == lim(l, :xaxis2) == Dict(:minallowed => -5)
+
+    # A secondary y axis is not a member of the y group.
+    sy = subplots(1, 2; sync = false, shared_yaxes = true, specs = [Spec(secondary_y = true) Spec()])
+    plot_scatter!(sy, 1:3, [1.0, 2.0, 3.0]; row = 1, col = 1)
+    plot_scatter!(sy, 1:3, [10.0, 20.0, 30.0]; row = 1, col = 1, secondary_y = true, yscale = "log")
+    seckey = Symbol("yaxis", sy.plot.data[2][:yaxis][2:end])
+    @test _axget(sy, seckey, :type) == "log" && _axget(sy, :yaxis, :type) != "log"
+
+    # Styling the hidden-label axes keeps the shown title's text.
+    col = subplots(3, 1; sync = false, shared_xaxes = true)
+    for r in 1:3
+        plot_scatter!(col, 1:3, [1.0, 2.0, 3.0]; row = r, col = 1)
+    end
+    xlabel!(col, "position"; row = 3, col = 1)
+    set_fonts!(col; label = 8, units = :pt)
+    update_xaxes!(col; title_font_size = 11)
+    @test _title_text(_ax(col, :xaxis3)) == "position" && _lf(_lf(_ax(col, :xaxis3)[:title])[:font])[:size] == 11
+
+    # An inset sharing x keeps its own tick font and angle, takes the group's ticks.
+    ins = subplots(2, 1; sync = false, shared_xaxes = true)
+    plot_scatter!(ins, 1:10, collect(1.0:10); row = 1, col = 1)
+    plot_scatter!(ins, 1:10, collect(1.0:10); row = 2, col = 1)
+    k = inset!(ins, (0.6, 0.6, 0.3, 0.3); row = 1, col = 1, sharex = true)
+    ik = ins.insets[k].xkey
+    font = _lf(_axget(ins, ik, :tickfont))[:size]
+    set_fonts!(ins; row = 2, col = 1, tick = 7)
+    xticks!(ins; angle = 30, inset = k)
+    @test _lf(_axget(ins, :xaxis, :tickfont))[:size] == 7 && _lf(_axget(ins, ik, :tickfont))[:size] == font
+    @test _axget(ins, ik, :tickangle) == 30 && _axget(ins, :xaxis, :tickangle) === nothing
+    xticks!(ins, [2.0, 4.0]; inset = k)
+    @test _axget(ins, :xaxis, :tickvals) == _axget(ins, ik, :tickvals) == [2.0, 4.0]
+end
+
+@testset "shared axes: styling and layout calls keep the group invariants" begin
+    function build(mode)
+        kw = mode === :x ? (shared_xaxes = true,) : (shared_xaxes = "all", shared_yaxes = "all")
+        sf = subplots(2, 2; sync = false, specs = [Spec() Spec(); Spec() Spec(secondary_y = true)],
+            subplot_titles = ["a" "b"; "c" "d"], kw...)
+        for r in 1:2, c in 1:2
+            plot_scatter!(sf, [1.0, 2.0, 4.0], [1.0, 3.0, 2.0] .* (r + c); row = r, col = c)
+        end
+        plot_scatter!(sf, [1.0, 2.0, 4.0], [10.0, 20.0, 15.0]; row = 2, col = 2, secondary_y = true)
+        inset!(sf, (0.55, 0.55, 0.4, 0.4); row = 1, col = 1, sharex = true, sharey = true)
+        xlabel!(sf, "x of (1,1)"; row = 1, col = 1)
+        return sf
+    end
+    calls = [
+        sf -> set_fonts!(sf; tick = 9, label = 10, title = 12),
+        sf -> set_template!(sf, "plotly_dark"),
+        sf -> tight_layout!(sf),
+        sf -> xticks!(sf; angle = 20, inset = 1),
+        sf -> spines!(sf; style = :open),
+        sf -> xticks!(sf, [1.0, 2.0, 4.0]; row = 1, col = 2),
+        sf -> xrange!(sf, (0, nothing); row = 1, col = 1),
+        sf -> relayout!(sf; xaxis4 = attr(tickprefix = "~"), xaxis_range = [0, 5]),
+        sf -> update_xaxes!(sf; row = 1, col = 2, autorangeoptions = attr(minallowed = 0)),
+        sf -> with_style(() -> plot_scatter!(sf, [1.0, 10.0, 1e3, 1e5], [1.0, 10.0, 1e3, 1e5]; row = 2, col = 1,
+            xscale = "log", yscale = "log"), :ieee),
+        sf -> xlabel!(sf, "A very long shared axis title that runs well past the width of its column "^2; row = 1, col = 2),
+        sf -> plot_heatmap!(sf, [1.0 2 3; 4 5 6]; row = 1, col = 2),
+        sf -> panel_labels!(sf),
+        sf -> figsize!(sf, :ieee),
+        sf -> remove_inset!(sf, 1),
+    ]
+    for mode in (:x, :all), call in calls
+        sf = build(mode)
+        call(sf)
+        @test isempty(_group_problems(sf))
+        @test _settled(sf)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# What the finalizer settles: field ranges, equal aspect, room, margins
+# ---------------------------------------------------------------------------
+
+@testset "a settled figure is not changed by a second finalize" begin
+    # Constructors and mutators leave figures settled (one representative per
+    # layout feature: titles, log colour, polar legend, scene, map, grid with
+    # bars and legends, equal aspect with overlays, figure annotation).
+    x = collect(range(0.1, 3.0; length = 40))
+    θ = collect(range(0, 2π; length = 91))
+    function grid_fig()
+        with_style(:ieee) do
+            sf = subplots(1, 2; sync = false)
+            plot_scatter!(sf, x, x .^ 2; row = 1, col = 1, legend = "model", xlabel = "x", ylabel = "y")
+            plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 2, colorbar_title = "E")
+            sf
+        end
+    end
+    function overlay_fig()
+        f = plot_heatmap(_HX, _HY, _HZ; equalar = true)
+        plot_quiver!(f, [1.0, 2.0], [1.0, 1.0], [0.2, 0.2], [0.1, 0.1]; legend = "v")
+        xlabel!(f, "x (mm)")
+        f
+    end
+    function caption_fig()
+        f = plot_scatter(1:5, [1.0, 3, 2, 5, 4]; legend = "a")
+        set_legend!(f; position = :outside_bottom)
+        annotate!(f, 0.5, 0.01, "Source: simulation"; coords = :figure, showarrow = false, anchor = :bottom)
+        f
+    end
+    figs = Any[
+        () -> plot_scatter(x, sin.(x); title = "\$t\$ (s)", xlabel = repeat("a long axis title ", 6)),
+        () -> plot_histogram2d(randn(60), randn(60); colornorm = :log, colorbar_title = "count"),
+        () -> plot_scatterpolar(θ, [abs.(cos.(2 .* θ)), 0.5 .+ 0.3 .* cos.(θ)]; thetaunit = "radians", legend = ["a", "b"]),
+        () -> plot_surface(1:5, 1:4, rand(5, 4); colorbar_title = "\$\\Phi\$ (V)"),
+        () -> plot_choropleth(["USA", "CAN"], [1.0, 2.0]),
+        grid_fig, overlay_fig, caption_fig,
+    ]
+    for build in figs
+        fig = build()
+        before = _json(fig)
+        @test _settled(fig)
+        @test _json(fig) == before
+    end
+end
+
+@testset "field axes are tight on the cell edges; overlays outside widen them" begin
+    p = plot_heatmap(_HX, _HY, _HZ)
+    @test _clip(p, :xaxis) == (-0.25, 4.25) && _clip(p, :yaxis) == (-0.25, 2.25)
+    @test _axget(p, :xaxis, :range) === nothing        # the axis still autoranges
+    # Markers inside the field change nothing; data outside widens that side only.
+    plot_scatter!(p, [1.0, 2.0], [1.0, 1.5]; mode = "markers")
+    @test _clip(p, :xaxis) == (-0.25, 4.25)
+    plot_scatter!(p, [5.5], [-1.0]; mode = "markers")
+    lo, hi = _clip(p, :xaxis)
+    @test lo == -0.25 && hi > 5.5
+    ylo, yhi = _clip(p, :yaxis)
+    @test ylo < -1.0 && yhi == 2.25
+    # Error bars (an extent not computed) turn the clamp off on that axis.
+    e = plot_heatmap(_HX, _HY, _HZ)
+    plot_scatter!(e, [1.0], [1.0]; error_y = [0.5])
+    @test _clip(e, :yaxis) === nothing && _clip(e, :xaxis) == (-0.25, 4.25)
+    @test _clip(plot_scatter([1.0, 2.0], [1.0, 2.0]), :xaxis) === nothing
+    # Log axis: data units; origin = :upper reverses y; images span their pixels.
+    lg = plot_heatmap([1, 10, 100], [0, 1], zeros(3, 2); xscale = "log")
+    @test all(_clip(lg, :xaxis) .≈ (10^-0.5, 10^2.5))
+    up = plot_heatmap(_HX, _HY, _HZ; origin = :upper)
+    @test _axget(up, :yaxis, :autorange) == "reversed" && _clip(up, :yaxis) == (-0.25, 2.25)
+    img = plot_image(rand(UInt8, 4, 6, 3))
+    @test _clip(img, :xaxis) == (-0.5, 5.5) && _clip(img, :yaxis) == (-0.5, 3.5)
+    # Shared axes: the union over the group.
+    sf = subplots(1, 2; sync = false, shared_yaxes = true)
+    plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 1)
+    plot_heatmap!(sf, _HX, 2 .* _HY, _HZ; row = 1, col = 2)
+    @test _clip(sf, :yaxis) == _clip(sf, :yaxis2) == (-0.5, 4.5)
+    # Quiver alone is padded on both sides; over a field it is tight on the field.
+    q = plot_quiver([0.0, 1.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]; equalar = false)
+    lo, hi = extrema(filter(!isnothing, q.data[1][:x]))
+    clo, chi = _clip(q, :xaxis)
+    @test clo < lo && chi > hi
+    over = plot_heatmap(_HX, _HY, _HZ)
+    plot_quiver!(over, [0.0, 1.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0])
+    @test _clip(over, :xaxis) == (-0.25, 4.25)
+
+    # A user range wins; clearing it brings the edges back; user limits are kept.
+    u = plot_heatmap(_HX, _HY, _HZ)
+    xrange!(u, (1, 2))
+    @test _axget(u, :xaxis, :range) == [1, 2] && _axget(u, :xaxis, :autorange) === false
+    xrange!(u, nothing)
+    @test _axget(u, :xaxis, :range) === nothing && _clip(u, :xaxis) == (-0.25, 4.25)
+    own = Plot([heatmap(x = _HX, y = _HY, z = permutedims(_HZ))], Layout(xaxis = attr(autorangeoptions = attr(clipmin = 1))))
+    _LY._finalize_figure!(own)
+    @test Dict(_lf(_axget(own, :xaxis, :autorangeoptions))) == Dict(:clipmin => 1)
+    @test _clip(own, :yaxis) == (-0.25, 2.25)
+end
+
+@testset "equal aspect: pinned ranges, fitted size, bar beside the box" begin
+    g = plot_heatmap(_HX, _HY, _HZ; equalar = true)
+    @test _axget(g, :yaxis, :scaleanchor) == "x"
+    @test _axget(g, :xaxis, :range) == [-0.25, 4.25] && _axget(g, :yaxis, :range) == [-0.25, 2.25]
+    # No size given: a wide field keeps the width and drops blank height.
+    @test _lay(g)[:width] == 700 && _lay(g)[:height] < 500
+    xd, yd = _dom(g, :xaxis), _dom(g, :yaxis)
+    bar = _bar(g.data[1])
+    @test bar[:x] > xd[2] && bar[:len] ≈ _span(yd) && bar[:y] ≈ (yd[1] + yd[2]) / 2
+    # A tall field keeps the height and derives the width.
+    ty = collect(0.0:0.5:10.0)
+    tall = plot_heatmap(_HX, ty, [sin(a) + b for a in _HX, b in ty]; equalar = true)
+    @test _lay(tall)[:height] == 500 && _lay(tall)[:width] < 700
+    # An explicit size is never changed; a journal width is kept.
+    s = plot_heatmap(_HX, _HY, _HZ)
+    figsize!(s, 400, 300)
+    plot_heatmap!(s, _HX, _HY, _HZ; equalar = true)
+    @test (_lay(s)[:width], _lay(s)[:height]) == (400, 300)
+    for st in (:ieee, :nature)
+        j = with_style(() -> plot_heatmap(_HX, _HY, _HZ; equalar = true, colorbar_title = "f"), st)
+        @test _lay(j)[:width] == journal_width(st; columns = 1, units = :px)
+    end
+    p = plot_quiver(0:0.5:3, 0:0.5:3, [cos(b) for a in 0:0.5:3, b in 0:0.5:3], [sin(a) for a in 0:0.5:3, b in 0:0.5:3])
+    figsize!(p, :ieee; columns = 1)
+    @test (_lay(p)[:width], _lay(p)[:height]) == (336, 252)
+    # Dropping the constraint unpins the range; the clamp stays.
+    relayout!(g; yaxis_scaleanchor = nothing)
+    _LY._finalize_figure!(g)
+    @test _axget(g, :xaxis, :range) === nothing && _clip(g, :xaxis) == (-0.25, 4.25)
+    # A one-sided linked limit is resolved to a full range.
+    f = plot_heatmap(collect(0:9), collect(0:4), rand(10, 5))
+    xrange!(f, (2, nothing))
+    plot_heatmap!(f, collect(0:9), collect(0:4), rand(10, 5); equalar = true)
+    r = _axget(f, :xaxis, :range)
+    @test r[1] == 2 && 9 < r[2] <= 9.5 + 1e-9
+
+    # Grid cells are fitted inside their own grid cell, square-unit cells of a
+    # row keep one size, and compress = false keeps the page.
+    Z = [sin(0.4i) * cos(0.3j) for i in 1:12, j in 1:12]
+    pair(; kw...) = (sf = subplots(1, 2; sync = false, kw...);
+        foreach(c -> plot_heatmap!(sf, Z; row = 1, col = c, equalar = true, xlabel = "x", ylabel = "y"), 1:2); sf)
+    sf = pair()
+    @test _lay(sf)[:width] == 700 && _lay(sf)[:height] < 480
+    @test _span(_dom(sf, :xaxis)) ≈ _span(_dom(sf, :xaxis2)) && _span(_dom(sf, :yaxis)) ≈ _span(_dom(sf, :yaxis2))
+    @test _dom(sf, :xaxis)[2] < _dom(sf, :xaxis2)[1]
+    @test get(_lay(pair(; compress = false)), :height, 500) == 500
+    u = pair(); figsize!(u, 640, 480)
+    @test (_lay(u)[:width], _lay(u)[:height]) == (640, 480)
+    # A shared bottom bar keeps its length through later finalizes.
+    shared_colorbar!(sf; side = :bottom, title = "u")
+    len = _lf(_ax(sf, :coloraxis)[:colorbar])[:len]
+    @test _settled(sf) && _lf(_ax(sf, :coloraxis)[:colorbar])[:len] == len
+
+    # Insets follow the plot box plotly draws for an equal-aspect host: its
+    # x domain narrowed (constrain = "domain", toward the right) to the
+    # width the square units take at the y axis's pixel scale.
+    h = subplots(1, 1; sync = false)
+    figsize!(h, 700, 400)
+    plot_heatmap!(h, [sin(0.4i) * cos(0.3j) for i in 1:9, j in 1:13]; equalar = true)
+    inset!(h, (0.6, 0.6, 0.35, 0.35))
+    plot_scatter!(h, 1:3, 1:3; inset = 1)
+    hx, hy = _dom(h, :xaxis), _dom(h, :yaxis)
+    @test _axget(h, :xaxis, :constrain) == "domain" && _axget(h, :xaxis, :constraintoward) == "right"
+    pw = 700 - _margin(h, :l) - _margin(h, :r)
+    ph = 400 - _margin(h, :t) - _margin(h, :b)
+    px_per_unit = _span(hy) * ph / _span(_axget(h, :yaxis, :range))
+    drawn = min(_span(hx), _span(_axget(h, :xaxis, :range)) * px_per_unit / pw)
+    hx = [hx[2] - drawn, hx[2]]
+    @test collect(_dom(h, h.insets[1].xkey)) ≈ [hx[1] + 0.6 * _span(hx), hx[1] + 0.95 * _span(hx)] atol = 1e-6
+    @test collect(_dom(h, h.insets[1].ykey)) ≈ [hy[1] + 0.6 * _span(hy), hy[1] + 0.95 * _span(hy)] atol = 1e-6
+end
+
+@testset "colorbars: side by side, beside their cell, below on side = :bottom" begin
+    one = plot_heatmap(_HX, _HY, _HZ)
+    @test _bar(one.data[1]) === nothing || get(_bar(one.data[1]), :x, nothing) === nothing   # plotly's place
+    two = plot_heatmap(_HX, _HY, _HZ)
+    plot_contour!(two, _HX, _HY, 2 .* _HZ)
+    a, b = _bar(two.data[1]), _bar(two.data[2])
+    @test a[:x] > 1 && b[:x] > a[:x] && a[:xanchor] == "left"
+    # A bar the user placed stays; colorbar! with a position releases ours.
+    u = Plot([heatmap(x = _HX, y = _HY, z = permutedims(_HZ)),
+        contour(x = _HX, y = _HY, z = permutedims(_HZ), colorbar = attr(x = 0.3))], Layout())
+    _LY._finalize_figure!(u)
+    @test _bar(u.data[2])[:x] == 0.3
+    e = plot_heatmap(_HX, _HY, _HZ; equalar = true)
+    colorbar!(e; title = "kept")
+    @test _bar(e.data[1])[:x] > _dom(e, :xaxis)[2]
+    colorbar!(e; x = 1.2)
+    @test _bar(e.data[1])[:x] == 1.2
+
+    # An inner cell gives up the width its bars need: they end before the next cell.
+    sf = subplots(1, 2; sync = false)
+    plot_heatmap!(sf, _HX, _HY, 1e4 .* _HZ; row = 1, col = 1)
+    plot_contour!(sf, _HX, _HY, 2 .* _HZ; row = 1, col = 1)
+    plot_scatter!(sf, _HX, sin.(_HX); row = 1, col = 2)
+    plain = subplots(1, 2; sync = false)
+    xd, gd = _dom(sf, :xaxis), _dom(plain, :xaxis)
+    @test xd[1] == gd[1] && xd[2] < gd[2]
+    a, b = _bar(sf.plot.data[1]), _bar(sf.plot.data[2])
+    @test xd[2] < a[:x] < b[:x] < _dom(sf, :xaxis2)[1]
+    @test a[:len] ≈ _span(_dom(sf, :yaxis))
+    # The columns stay equal, and the cell below stays aligned.
+    g = subplots(2, 3; sync = false)
+    plot_heatmap!(g, _HX, _HY, 1e4 .* _HZ; row = 1, col = 1)
+    plot_scatter!(g, _HX, sin.(_HX); row = 1, col = 2)
+    @test _dom(g, :xaxis4) ≈ _dom(g, :xaxis) && _span(_dom(g, :xaxis2)) ≈ _span(_dom(g, :xaxis))
+    # A user domain is kept; the bar follows it.
+    relayout!(g; xaxis_domain = [0.0, 0.2], xaxis4_domain = [0.0, 0.2])
+    _LY._finalize_figure!(g)
+    @test _dom(g, :xaxis) == [0.0, 0.2] && 0.2 < _bar(g.plot.data[1])[:x] < 0.3
+    # Without the bar (shared colour axis, showscale = false) the cell widens again.
+    st = subplots(1, 2; sync = false)
+    plot_heatmap!(st, _HX, _HY, 1e4 .* _HZ; row = 1, col = 1)
+    plot_heatmap!(st, _HX, _HY, _HZ; row = 1, col = 2)
+    @test _dom(st, :xaxis)[2] < gd[2]
+    shared_colorbar!(st; cells = [(1, 1), (1, 2)])
+    @test _dom(st, :xaxis)[2] ≈ gd[2]
+    sw = subplots(1, 2; sync = false)
+    plot_heatmap!(sw, _HX, _HY, 1e4 .* _HZ; row = 1, col = 1, showscale = false)
+    @test _dom(sw, :xaxis)[2] ≈ gd[2]
+    # A cell in the last column keeps its width; the margin holds the bars.
+    last = subplots(1, 2; sync = false)
+    plot_heatmap!(last, _HX, _HY, _HZ; row = 1, col = 2)
+    @test _dom(last, :xaxis2)[2] == 1.0
+
+    # side = :bottom: a horizontal bar below the x title; moving it back to
+    # the right restores a vertical bar.
+    h = plot_heatmap(_HX, _HY, _HZ)
+    xlabel!(h, "x label")
+    colorbar!(h; side = :bottom, title = "Amplitude")
+    bar = _bar(h.data[1])
+    # (plotly's own automargin makes room for a lone bar; no margin is written.)
+    @test bar[:orientation] == "h" && bar[:yanchor] == "top" && bar[:y] < -0.1 && bar[:len] ≈ 1.0
+    colorbar!(h; side = :right)
+    @test _bar(h.data[1])[:orientation] == "v"
+    # In an upper grid row the bottom bar stays out of the row below.
+    rows = subplots(2, 2; sync = false, vertical_spacing = 0.2)
+    for r in 1:2, c in 1:2
+        plot_heatmap!(rows, _HX, _HY, _HZ; row = r, col = c)
+        xlabel!(rows, "x label"; row = r, col = c)
+    end
+    colorbar!(rows; row = 1, col = 1, side = :bottom, title = "bottom")
+    bar = _bar(rows.plot.data[1])
+    @test bar[:y] < _dom(rows, :yaxis)[1] && bar[:y] - bar[:thickness] / 400 > _dom(rows, :yaxis3)[2]
+    @test _dom(rows, :yaxis2) ≈ _dom(rows, :yaxis) && _span(_dom(rows, :yaxis3)) ≈ _span(_dom(rows, :yaxis))
+    # A shared bottom bar of a row goes below the x titles.
+    row = subplots(1, 3; sync = false)
+    for c in 1:3
+        plot_heatmap!(row, _HX, _HY, c .* _HZ; row = 1, col = c)
+        xlabel!(row, "x title"; row = 1, col = c)
+    end
+    shared_colorbar!(row; side = :bottom, title = "shared")
+    sb = _lf(_ax(row, :coloraxis)[:colorbar])
+    @test sb[:orientation] == "h" && sb[:y] < -0.1 && sb[:len] ≈ 0.75
+    # Shared scene colour axis between grid cells: the scenes give up equal room.
+    xs = collect(range(-2, 2; length = 20))
+    S = [exp(-(x^2 + y^2)) for y in xs, x in xs]
+    sc = subplots(1, 3; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene") Spec()])
+    for c in 1:2
+        plot_surface!(sc, xs, xs, S .* c; row = 1, col = c, shared_coloraxis = true, crange = (-2, 2))
+    end
+    plot_scatter!(sc, xs, S[10, :]; row = 1, col = 3)
+    d1, d2 = _ax(sc, :scene)[:domain], _ax(sc, :scene2)[:domain]
+    w(d) = _span(_lf(d)[:x])
+    @test w(d1) ≈ w(d2) atol = 1e-9
+    @test _lf(d2)[:x][2] < _lf(_ax(sc, :coloraxis)[:colorbar])[:x] < _dom(sc, :xaxis)[1]
+end
+
+@testset "room for titles, labels and decorations" begin
+    # A math colorbar title beside or above the bar gets margin.
+    f = plot_heatmap(_HX, _HY, _HZ)
+    colorbar!(f; title = raw"$|E|^2$", title_side = :right)
+    @test _margin(f, :r) > 50 && any(n -> endswith(n, ":right"), _names(f))
+    t = with_style(() -> plot_heatmap(_HX, _HY, _HZ; colorbar_title = raw"$|E|$ (V/m)"), :ieee)
+    @test _margin(t, :t) > with_style(() -> _margin(plot_heatmap(_HX, _HY, _HZ; colorbar_title = "plain"), :t), :ieee)
+    # The math title of a removed field goes with it.
+    r = plot_heatmap(1:15, 1:12, rand(15, 12); colorbar_title = "\$\\phi\$ (V)")
+    @test count(n -> occursin("colorbar_title", n), _names(r)) == 1
+    deletetraces!(r, 1)
+    plot_scatter!(r, 1:15, sin.(1:15); legend = "line")
+    @test count(n -> occursin("colorbar_title", n), _names(r)) == 0
+
+    # An axis title longer than its room is wrapped, re-joined when the figure
+    # grows; the user's breaks and math titles are kept as written.
+    long = "Normalised transmitted power through the split infrared channel"
+    sf = subplots(1, 2; sync = false)
+    plot_scatter!(sf, 1:10, collect(1.0:10.0); row = 1, col = 1)
+    plot_scatter!(sf, 1:10, collect(1.0:10.0); row = 1, col = 2)
+    ylabel!(sf, long; row = 1, col = 1)
+    figsize!(sf, 336, 200)
+    text = _title_text(_ax(sf, :yaxis))
+    @test count("<br>", text) >= 2 && replace(text, "<br>" => " ") == long && !occursin('​', text)
+    figsize!(sf, 1400, 900)
+    @test _title_text(_ax(sf, :yaxis)) == long
+    figsize!(sf, 336, 200)
+    ylabel!(sf, "first<br>" * long; row = 1, col = 1)
+    @test startswith(_title_text(_ax(sf, :yaxis)), "first<br>")
+    ylabel!(sf, "\$\\alpha\$ a math title that is much too long for this small figure to show"; row = 1, col = 1)
+    @test !occursin("<br>", _title_text(_ax(sf, :yaxis)))
+    # x titles of a row wrap within their own cells; short ones stay on one line.
+    xx = collect(range(0, 1; length = 50))
+    row = with_style(:aps) do
+        s = subplots(1, 3; sync = false, shared_yaxes = true)
+        for c in 1:3
+            plot_scatter!(s, xx, sin.(c .* xx); row = 1, col = c, xlabel = "normalised position xi (a.u.)")
+        end
+        s
+    end
+    for k in (:xaxis, :xaxis2, :xaxis3)
+        @test occursin("<br>", _title_text(_ax(row, k)))
+    end
+    @test _title_text(_ax(plot_scatter(xx, xx; xlabel = "x (m)"), :xaxis)) == "x (m)"
+
+    # A y title in the gap between cells takes room from both columns alike;
+    # figsize! re-solves that room for the new size.
+    build() = with_style(:ieee) do
+        s = subplots(1, 2; sync = false)
+        plot_scatter!(s, 1:10, rand(10); row = 1, col = 1, xlabel = "x", ylabel = "left y")
+        plot_scatter!(s, 1:10, 1000 .* rand(10); row = 1, col = 2, xlabel = "x", ylabel = "Amplitude (a.u.)")
+        s
+    end
+    yg = build()
+    d1, d2 = _dom(yg, :xaxis), _dom(yg, :xaxis2)
+    @test d2[1] > 0.55 + 0.02 && _span(d1) ≈ _span(d2)
+    figsize!(yg, :ieee; columns = 2, aspect = 0.38)
+    @test _dom(yg, :xaxis2)[1] ≈ 0.55 atol = 1e-9
+    figsize!(yg, :ieee; columns = 1, aspect = 0.75)
+    @test _dom(yg, :xaxis2) ≈ d2 atol = 1e-6
+    # A domain the user set survives a resize.
+    ud = build()
+    relayout!(ud.plot; xaxis2_domain = [0.8, 1.0])
+    figsize!(ud, :ieee; columns = 2, aspect = 0.38)
+    @test _dom(ud, :xaxis2) ≈ [0.8, 1.0]
+
+    # Margins the layout raised are given back when the reason goes; a user
+    # margin is never lowered.
+    lg = subplots(1, 2; sync = false)
+    plot_scatter!(lg, 1:5, [1.0, 3, 2, 5, 4]; row = 1, col = 1, legend = "data")
+    plot_scatter!(lg, 1:5, [2.0, 1, 4, 3, 5]; row = 1, col = 2, legend = "model")
+    m0 = _margin(lg, :r)
+    set_legend!(lg; position = :outside_right)
+    @test _margin(lg, :r) > something(m0, 0)
+    set_legend!(lg; position = :topleft)
+    @test _margin(lg, :r) == m0
+    um = subplots(1, 1; sync = false)
+    plot_heatmap!(um, [1.0 2 3; 4 5 6])
+    relayout!(um.plot; margin_r = 120)
+    colorbar!(um; side = :bottom)
+    @test _margin(um, :r) == 120
+
+    # Decorations plotly does not push margins for get theirs.
+    with_style(:ieee) do
+        th = collect(0:10:350)
+        pol = plot_scatterpolar(th, 1 .+ 0.3 .* cos.(deg2rad.(3 .* th)))
+        m = _margin(pol, :t)
+        title!(pol, "A polar pattern with a long title")
+        @test _margin(pol, :t) > m && _margin(pol, :l) == _margin(pol, :r)
+        title!(pol, "T")
+        @test _margin(pol, :t) > m                       # margins only grow
+        tern = plot_ternary([0.2, 0.3], [0.3, 0.3], [0.5, 0.4])
+        @test _margin(tern, :b) > 20 && _margin(tern, :t) > 20 && _margin(tern, :r) > 20
+        pc = plot_parcoords(["mass (kg)" => [1.2, 3.4, 2.2], "speed" => [10.0, 30.0, 20.0]])
+        @test _margin(pc, :t) > 20 && _margin(pc, :b) > 10 && _margin(pc, :l) > 10
+        ind = plot_indicator(72; reference = 65, gauge_range = (0, 100), number_suffix = "%", title = "Availability")
+        @test _margin(ind, :l) == _margin(ind, :r) > 12
+        # A y offset label gets room above its axis; without one the style's margin stays.
+        off = plot_scatter(collect(1.0:10), collect(1.0:10) .* 3e7; xlabel = "x", ylabel = "y")
+        yticks!(off; offset = :auto)
+        @test _margin(off, :t) > 4
+        @test _margin(plot_scatter(collect(1.0:10), collect(1.0:10); xlabel = "x", ylabel = "y"), :t) == 4
+        # A math x title clipped by the style's tight margin gets room; a plain one does not.
+        @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency f (Hz)"), :b) == 4
+        @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency \$f\$ (Hz)"), :b) > 4
+    end
+    # Decorations taller than a small figure still leave a usable plot height.
+    big = with_style(:nature) do
+        p = plot_scatter(1:5, [1.0, 2, 3, 2, 1]; legend = "a", ylabel = repeat("long left title ", 3),
+            xlabel = repeat("a wrapped long x title ", 8))
+        plot_scatter!(p, 1:5, [2.0, 1, 2, 3, 2]; legend = "b")
+        set_legend!(p; position = :outside_bottom)
+        p
+    end
+    H = _lay(big)[:height]
+    @test H - _margin(big, :t) - _margin(big, :b) >= min(64, H / 2) - 1
+
+    # tight_layout!: the last x tick label at the right end keeps its room.
+    at_end = plot_scatter(collect(range(0, 10; length = 11)), collect(1.0:11.0); xrange = (0, 10))
+    tight_layout!(at_end)
+    @test _margin(at_end, :r) > 4
+    inside = plot_heatmap(collect(0.0:0.5:10.0), collect(0.0:0.5:4.0), rand(21, 9))
+    tight_layout!(inside)
+    @test _margin(inside, :r) == 4
+
+    # Panel labels sit on the top of their cell, inside the top margin.
+    pl = subplots(2, 1; sync = false)
+    plot_scatter!(pl, [0.5, 1.5], [0.25, 0.75]; row = 1, col = 1)
+    plot_scatter!(pl, [0.5, 1.5], [0.25, 0.75]; row = 2, col = 1)
+    panel_labels!(pl)
+    label = _annotation(pl, "plotlysupply:panel_label:1:1")
+    @test label[:yref] == "paper" && label[:yanchor] == "bottom" && isapprox(label[:y], _dom(pl, :yaxis)[2]; atol = 1e-6)
+end
+
+@testset "error contract: invalid input is an ArgumentError raised before any change" begin
+    e = _err(() -> plot_area([1.0, 2, 3, 4, 5], [1.0, 2, Inf, 2, 1]))
+    @test e isa ArgumentError && startswith(e.msg, "plot_area:") && occursin("Inf", e.msg)
+    f = plot_scatter(1:3, [1.0, 2, 3])
+    before = _json(f)
+    @test_throws ArgumentError plot_area!(f, [1.0, 2, 3], [1.0, Inf, 1])
+    @test _json(f) == before
+    # A mutation whose layout pass fails leaves the figure as it was.
+    p = Plot([scatter(x = [1.0, 2.0], y = [1.0, 2.0])], Layout(xaxis = attr(domain = ["a", "b"])))
+    before = _json(p)
+    @test _err(() -> plot_scatter!(p, [1.0, 2.0], [3.0, 4.0])) !== nothing
+    @test _json(p) == before
+end
+
+# ---------------------------------------------------------------------------
+# Partial layout merges keep the user's styling
+# ---------------------------------------------------------------------------
+
+@testset "partial layout merges keep sibling settings" begin
+    # Cartesian: a new title text keeps the title font, tick font and grid.
+    seed!(fig, key) = (a = _ax(fig, key); a[:title] = attr(text = "old", font = attr(color = "red", size = 18));
+        a[:tickfont] = attr(color = "blue"); a[:showgrid] = false; a)
+    function check(fig, key, text)
+        a = _ax(fig, key)
+        t = _lf(a[:title])
+        @test t[:text] == text && _lf(t[:font])[:color] == "red" && _lf(t[:font])[:size] == 18
+        @test _lf(a[:tickfont])[:color] == "blue" && a[:showgrid] === false
+    end
+    raw = plot_scatter([0.0], [0.0])
+    seed!(raw, :xaxis); seed!(raw, :yaxis)
+    @test plot_scatter!(raw, [1.0], [2.0]; xlabel = "raw-x", ylabel = "raw-y") === nothing
+    check(raw, :xaxis, "raw-x"); check(raw, :yaxis, "raw-y")
+    sf = subplots(1, 1; sync = false, per_subplot_legends = false)
+    domain = collect(seed!(sf, :xaxis)[:domain])
+    plot_scatter!(sf, [1.0], [2.0]; xlabel = "subplot-x", row = 1, col = 1)
+    check(sf, :xaxis, "subplot-x")
+    xlabel!(sf, "direct-x"; row = 1, col = 1)
+    check(sf, :xaxis, "direct-x")
+    @test collect(_ax(sf, :xaxis)[:domain]) == domain
+    hm = plot_heatmap([0.0, 1.0], [0.0, 1.0], [1.0 2.0; 3.0 4.0])
+    seed!(hm, :xaxis)
+    plot_heatmap!(hm, [0.0, 1.0], [0.0, 1.0], [1.0 2.0; 3.0 4.0]; xlabel = "heat-x")
+    check(hm, :xaxis, "heat-x")
+
+    # Polar: ranges and grid keep the axes' fonts, titles, rotation and lines.
+    for target in (plot_scatterpolar([0.0], [1.0]),
+                   subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = "polar"), 1, 1)))
+        polar = _lf(get!(_lay(target), :polar, attr()))
+        polar[:radialaxis] = attr(range = [0, 9], tickfont = attr(color = "red"), title = attr(text = "radius"), linecolor = "purple")
+        polar[:angularaxis] = attr(tickfont = attr(color = "blue"), rotation = 25)
+        kw = target isa SubplotFigure ? (row = 1, col = 1) : NamedTuple()
+        plot_scatterpolar!(target, [10.0], [2.0]; rrange = [0, 5], trange = [10, 200], grid = false, kw...)
+        polar = _ax(target, :polar)
+        radial, angular = _lf(polar[:radialaxis]), _lf(polar[:angularaxis])
+        @test radial[:range] == [0, 5] && radial[:showgrid] === false && radial[:linecolor] == "purple"
+        @test _lf(radial[:tickfont])[:color] == "red" && _title_text(radial) == "radius"
+        @test angular[:rotation] == 25 && _lf(angular[:tickfont])[:color] == "blue" && polar[:sector] == [10, 200]
+    end
+
+    # Scene: an axis title keeps its font; fontsize and perspective apply.
+    s3 = subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = "scene"), 1, 1))
+    _lf(_lay(s3)[:scene])[:xaxis] = attr(title = attr(text = "old-x", font = attr(color = "red")), showgrid = true)
+    plot_surface!(s3, [1.0 2.0; 3.0 4.0]; xlabel = "surface-x", fontsize = 21)
+    sx = _lf(_lf(_ax(s3, :scene)[:xaxis]))
+    @test _title_text(sx) == "surface-x" && _lf(_lf(sx[:title])[:font])[:color] == "red" && sx[:showgrid] == true
+    @test _ax(s3, :font)[:size] == 21
+    plot_scatter3d!(s3, [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; perspective = false)
+    @test _lf(_lf(_ax(s3, :scene)[:camera])[:projection])[:type] == "orthographic"
+    # Ternary axis titles keep their font.
+    tn = subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = "ternary"), 1, 1))
+    _lf(_lay(tn)[:ternary])[:aaxis] = attr(title = attr(text = "old", font = attr(color = "green")))
+    plot_ternary!(tn, [0.2, 0.3], [0.3, 0.3], [0.5, 0.4]; alabel = "A")
+    aa = _lf(_ax(tn, :ternary)[:aaxis])
+    @test _title_text(aa) == "A" && _lf(_lf(aa[:title])[:font])[:color] == "green"
+    # Geo: scope and projection update; projection siblings are kept.
+    geo = subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = "geo"), 1, 1))
+    _lf(_lay(geo)[:geo])[:projection] = attr(type = "equirectangular", rotation = attr(lon = 10.0))
+    plot_scattergeo!(geo, [0.0], [1.0]; scope = "world", projection = "mercator")
+    proj = _lf(_ax(geo, :geo)[:projection])
+    @test proj[:type] == "mercator" && _lf(proj[:rotation])[:lon] == 10.0 && _ax(geo, :geo)[:scope] == "world"
+
+    # Maps: a centre update keeps the other coordinate and the bounds; an
+    # invalid value is an ArgumentError that changes nothing.
+    for kind in (:map, :mapbox), in_grid in (false, true)
+        target = in_grid ?
+            subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = String(kind)), 1, 1)) :
+            (kind === :map ? plot_scattermap([0.0], [0.0]; style = "white-bg") : plot_scattermapbox([0.0], [0.0]; style = "white-bg"))
+        root = _lf(_lay(target)[kind])
+        root[:center] = attr(lon = 1.0, lat = 2.0)
+        kind === :map && (root[:bounds] = attr(west = -4.0, east = 4.0, south = -3.0, north = 3.0))
+        kw = in_grid ? (row = 1, col = 1) : NamedTuple()
+        add! = kind === :map ? plot_scattermap! : plot_scattermapbox!
+        upd! = kind === :map ? update_maps! : update_mapboxes!
+        add!(target, [1.0], [2.0]; center_lat = 3.0, kw...)
+        c = _lf(_ax(target, kind)[:center])
+        @test (c[:lon], c[:lat]) == (1.0, 3.0)
+        snapshot, n = _json(target), length(_lplot(target).data)
+        @test_throws ArgumentError add!(target, [1.0], [2.0]; center_lat = NaN, kw...)
+        @test_throws ArgumentError upd!(target; center_lat = NaN, kw...)
+        @test_throws ArgumentError upd!(target; bearing = Inf, kw...)
+        @test_throws ArgumentError upd!(target; pitch = NaN, kw...)
+        @test _json(target) == snapshot && length(_lplot(target).data) == n
+        if kind === :map
+            upd!(target; center_lat = 4.0, bounds_east = 5.0, kw...)
+            b = _lf(_ax(target, :map)[:bounds])
+            @test (b[:west], b[:east]) == (-4.0, 5.0) && _lf(_ax(target, :map)[:center])[:lat] == 4.0
+        else
+            upd!(target; center_lat = 4.0, kw...)
+            @test _lf(_ax(target, :mapbox)[:center])[:lon] == 1.0
+        end
+    end
+    mb = plot_scattermapbox([0.0], [0.0]; style = "white-bg")
+    snapshot = _json(mb)
+    @test_throws ArgumentError plot_scattermapbox!(mb, [1.0], [2.0]; style = "")
+    @test _json(mb) == snapshot
+end
+
+end

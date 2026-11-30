@@ -1,0 +1,554 @@
+using Test, PlotlySupply
+using PlotlySupply: PlotlyBase
+isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
+
+# SyncPlot windows (lifecycle, MathJax pages, renderer transactions), the
+# PlotlyJS-style entry points and the user-error contract of the API verbs.
+# Windows are driven by a fake ElectronCall backend; one testset opens a real
+# window and one runs a fresh Julia process.
+
+_lc_err(f) = try
+	f()
+	nothing
+catch err
+	err
+end
+
+function _lc_argerr(f, prefix)
+	err = _lc_err(f)
+	ok = err isa ArgumentError && startswith(err.msg, prefix)
+	ok || @info "unexpected error" prefix err
+	return ok
+end
+
+# Fake ElectronCall: Window, run, isopen, close, msgchannel, load, toggle_devtools.
+mutable struct _LCWindow
+	exists::Bool
+	msg_channel::Channel{Any}
+	width::Int
+	height::Int
+	title::String
+	close_calls::Int
+	devtools::Int
+end
+
+mutable struct _LCElectron
+	windows::Vector{_LCWindow}
+	scripts::Vector{String}
+	loads::Vector{String}
+	load_error::Union{Nothing,Exception}
+end
+_LCElectron() = _LCElectron(_LCWindow[], String[], String[], nothing)
+
+function Base.getproperty(ec::_LCElectron, name::Symbol)
+	name === :Window && return (app, uri; width, height, title, show) ->
+		(w = _LCWindow(true, Channel{Any}(1), width, height, String(title), 0, 0); push!(getfield(ec, :windows), w); w)
+	name === :isopen && return w -> w.exists
+	name === :close && return w -> (w.close_calls += 1; w.exists = false; isopen(w.msg_channel) && close(w.msg_channel); nothing)
+	name === :msgchannel && return w -> w.msg_channel
+	name === :toggle_devtools && return w -> (w.devtools += 1; nothing)
+	name === :run && return (w, script) -> (push!(getfield(ec, :scripts), String(script)); "ok")
+	name === :load && return function (w, uri)
+		getfield(ec, :load_error) === nothing || throw(getfield(ec, :load_error))
+		push!(getfield(ec, :loads), String(uri))
+		nothing
+	end
+	return getfield(ec, name)
+end
+
+_lc_window(ec, p = Plot(scatter(y = [1, 2])); kwargs...) =
+	PlotlySupply._create_syncplot_window(ec, p; app = :fake, show = false, kwargs...)
+
+# A SyncPlot whose renderer answers each script with the next queued outcome
+# ("ok" when none is queued; an Exception is thrown).
+mutable struct _LCRenderer
+	open::Bool
+	scripts::Vector{String}
+	outcomes::Vector{Any}
+end
+
+function _lc_syncplot(p::Plot; outcomes = Any[], register = false)
+	r = _LCRenderer(true, String[], collect(Any, outcomes))
+	backend = (
+		isopen = w -> r.open,
+		close = w -> (r.open = false; nothing),
+		run = (w, script) -> begin
+			push!(r.scripts, String(script))
+			o = isempty(r.outcomes) ? "ok" : popfirst!(r.outcomes)
+			o isa Exception && throw(o)
+			o
+		end,
+	)
+	sp = SyncPlot(p, nothing, :window, "div", PlotlySupply._SyncPlotResources(nothing, backend))
+	register && PlotlySupply._register_displayed_syncplot!(p, sp)
+	return sp, r
+end
+
+_lc_fixture() = Plot([scatter(x = [1, 2, 3], y = [1, 2, 3], name = "a"), scatter(x = [4, 5], y = [4, 5], name = "b")],
+	Layout(title = "OLDTITLE"))
+
+function _lc_with_mathtext(f)
+	previous = get_default_mathtext()
+	try
+		return f()
+	finally
+		set_default_mathtext!(previous.enabled; size = previous.size, font = previous.font,
+			inherit_text_font = previous.inherit_text_font)
+	end
+end
+
+@noinline function _lc_unreferenced(ec; show)
+	sp = PlotlySupply._create_syncplot_window(ec, Plot(scatter(y = [1, 2, 3])); app = :fake, show = show)
+	return (ref = WeakRef(sp), window = sp.window, tempdir = getfield(sp, :_resources).tempdir)
+end
+
+# Read a WeakRef in its own frame so the caller keeps no strong reference.
+@noinline _lc_alive(ref::WeakRef) = ref.value isa SyncPlot
+
+@testset "SyncPlot windows (fake backend)" begin
+	@testset "window options" begin
+		for (w, h) in ((-5, 720), (960, -1), (NaN, 720), (960, Inf), (0.3, 720), (true, 720))
+			mktempdir() do tmp
+				ec = _LCElectron()
+				err = withenv(() -> _lc_err(() -> _lc_window(ec; width = w, height = h)), "TMPDIR" => tmp)
+				@test err isa ArgumentError
+				@test isempty(ec.windows) && isempty(readdir(tmp))   # nothing was created
+			end
+		end
+		ec = _LCElectron()
+		sp = _lc_window(ec; width = 0, height = 500.4, title = "A <&> title")
+		window = only(ec.windows)
+		@test (window.width, window.height, window.title) == (960, 500, "A <&> title")   # 0 is the default width
+		@test occursin("<title>A &lt;&amp;&gt; title</title>", read(joinpath(getfield(sp, :_resources).tempdir, "index.html"), String))
+		@test msgchannel(sp) === window.msg_channel
+		@test toggle_devtools(sp) === nothing && window.devtools == 1
+		close(sp)
+		@test !isopen(sp) && window.close_calls == 1
+		@test_throws InvalidStateException toggle_devtools(sp)
+		untitled = _lc_window(_LCElectron(); title = "")
+		@test untitled.window.title == "PlotlySupply"
+		close(untitled)
+	end
+
+	@testset "garbage collection closes hidden windows only" begin
+		hidden = _lc_unreferenced(_LCElectron(); show = false)
+		@test _wait_for_lifecycle(; collect = true) do
+			!_lc_alive(hidden.ref) && hidden.window.close_calls == 1 && !ispath(hidden.tempdir)
+		end
+		visible = _lc_unreferenced(_LCElectron(); show = true)
+		for _ in 1:5
+			GC.gc(true)
+			sleep(0.05)
+		end
+		@test _lc_alive(visible.ref) && visible.window.exists && isdir(visible.tempdir)
+		# The user closes it: then it is released.
+		visible.window.exists = false
+		close(visible.window.msg_channel)
+		@test _wait_for_lifecycle(() -> !_lc_alive(visible.ref) && !ispath(visible.tempdir); collect = true)
+	end
+
+	@testset "react!, redraw! and autoplay" begin
+		frames = [frame(name = "f$i", data = [attr(y = [i, i])]) for i in 1:2]
+		for autoplay in (true, false)
+			ec = _LCElectron()
+			sp = _lc_window(ec; autoplay = autoplay)
+			@test react!(sp, Plot([scatter(y = [0, 0])], Layout(), frames)) === sp
+			@test occursin("Plotly.newPlot", ec.scripts[end])
+			@test occursin("if ($(autoplay)) Plotly.animate(div, null)", ec.scripts[end])
+			@test !occursin("await Plotly.animate", ec.scripts[end])   # react! does not wait for the animation
+			close(sp)
+		end
+		# redraw! re-renders the window from the Julia model, edited directly.
+		ec = _LCElectron()
+		sp = _lc_window(ec, Plot([scatter(y = [1, 2])], Layout(title = "t"), frames); autoplay = true)
+		sp.plot.data[1][:y] = [7, 9]
+		sp.plot.layout[:title] = "edited"
+		@test redraw!(sp) === sp
+		@test occursin("await Plotly.newPlot(div, [{\"type\":\"scatter\",\"y\":[7,9]}]", ec.scripts[end])
+		@test occursin("\"title\":\"edited\"", ec.scripts[end]) && occursin("if (false) Plotly.animate", ec.scripts[end])
+		close(sp)
+		@test_throws InvalidStateException redraw!(sp)
+		q = Plot(scatter(y = [1]))
+		@test redraw!(q) === q          # a Plot shown nowhere: nothing to do
+	end
+
+	@testset "MathJax settings reach open pages and captures" begin
+		_lc_with_mathtext() do
+			ec = _LCElectron()
+			sp = _lc_window(ec; title = "Reload")
+			index = joinpath(getfield(sp, :_resources).tempdir, "index.html")
+			@test occursin("SVG: {font: \"Latin-Modern\"}", read(index, String))
+			relayout!(sp; title = "a")
+			@test isempty(ec.loads)                        # unchanged settings: no reload
+			set_default_mathtext!(; font = "TeX", inherit_text_font = true)
+			relayout!(sp; title = "b")
+			@test length(ec.loads) == 1
+			page = read(index, String)
+			@test occursin("SVG: {font: \"TeX\"}", page) && occursin("var INHERIT = true;", page)
+			@test occursin("<title>Reload</title>", page) && sp.plot.layout[:title] == "b"
+			# A failed reload keeps the model; the next update reloads again.
+			set_default_mathtext!(; font = "STIX-Web")
+			ec.load_error = ErrorException("load failure")
+			err = _lc_err(() -> relayout!(sp; title = "c"))
+			@test occursin("load failure", sprint(showerror, err)) && sp.plot.layout[:title] == "b"
+			ec.load_error = nothing
+			relayout!(sp; title = "d")
+			@test length(ec.loads) == 2 && sp.plot.layout[:title] == "d"
+			# to_image and download_image capture an up-to-date page.
+			set_default_mathtext!(; font = "Neo-Euler")
+			@test to_image(sp; format = "svg") == "ok"
+			@test length(ec.loads) == 3 && occursin("Plotly.toImage(div, {\"format\":\"svg\"})", ec.scripts[end])
+			@test download_image(sp; format = "png", filename = "x") === nothing
+			@test occursin("Plotly.downloadImage(div", ec.scripts[end])
+			close(sp)
+			@test_throws InvalidStateException to_image(sp)
+		end
+		withenv("PLOTLYSUPPLY_MATHJAX_SVG_FONT" => "bogus") do
+			ec = _LCElectron()
+			@test_throws ArgumentError _lc_window(ec)
+			@test isempty(ec.windows)
+		end
+	end
+end
+
+@testset "set_default_mathtext! and mathtext" begin
+	_lc_with_mathtext() do
+		@test get_default_mathtext() == (enabled = true, size = "", font = "", inherit_text_font = nothing)
+		# Font names are matched case-insensitively and stored canonically.
+		@test set_default_mathtext!(; font = " stix-web ", inherit_text_font = true) ==
+			(enabled = true, size = "", font = "STIX-Web", inherit_text_font = true)
+		for bad in ((font = "bogus",), (font = "TeX\"); alert(1); (\"",), (size = "\\footnotesize", font = "TeX"), (bogus = 1,))
+			@test _lc_argerr(() -> set_default_mathtext!(; bad...), "set_default_mathtext!")
+		end
+		@test get_default_mathtext().font == "STIX-Web"          # a rejected call changes nothing
+		@test set_default_mathtext!(false) == (enabled = false, size = "", font = "", inherit_text_font = nothing)
+		set_default_mathtext!()
+		# font = "" falls back to PLOTLYSUPPLY_MATHJAX_SVG_FONT, then Latin-Modern.
+		withenv("PLOTLYSUPPLY_MATHJAX_SVG_FONT" => "gyre-pagella") do
+			@test occursin("SVG: {font: \"Gyre-Pagella\"}", String(savefig(plot_scatter(1:2, 1:2; title = raw"$x$"); format = "html")))
+		end
+		withenv("PLOTLYSUPPLY_MATHJAX_SVG_FONT" => "bogus") do
+			@test_throws ArgumentError savefig(plot_scatter(1:2, 1:2; title = raw"$x$"); format = "html")
+		end
+		# Math size: an explicit size, then the package setting, then the style.
+		with_style(:default; mathsize = "\\small") do
+			@test mathtext("\$x\$") == "\$\\small{x}\$"
+			@test mathtext("\$x\$"; size = "Large") == "\$\\Large{x}\$"
+			@test mathtext("\$x\$"; size = "") == "\$x\$"
+			set_default_mathtext!(; size = "normalsize")
+			@test mathtext("\$x\$") == "\$\\normalsize{x}\$"
+			set_default_mathtext!()
+		end
+		@test _lc_argerr(() -> with_style(() -> nothing, :default; mathsize = "\\footnotesize"), "with_style")
+		@test_throws ArgumentError PlotStyle(; mathsize = "\\footnotesize")
+	end
+end
+
+@testset "renderer transactions" begin
+	# Success: one renderer command, then the model commits.
+	for registered in (false, true)
+		p = _lc_fixture()
+		sp, r = _lc_syncplot(p; register = registered)
+		target = registered ? p : sp            # a displayed Plot updates its window
+		@test relayout!(target; title = "NEW") === target
+		@test occursin("Plotly.relayout", only(r.scripts)) && p.layout[:title] == "NEW"
+		close(sp)
+	end
+
+	# A renderer failure re-raises the error, keeps the model and redraws the
+	# window from it.
+	operations = (
+		sp -> relayout!(sp; title = "x"),
+		sp -> restyle!(sp, 1; marker_size = 17),
+		sp -> update!(sp, 1, Dict(:name => "x"); layout = Layout(title = "x")),
+		sp -> react!(sp, copy(sp.plot.data), Layout(title = "x")),
+		sp -> addtraces!(sp, scatter(y = [3, 4])),
+		sp -> deletetraces!(sp, 2),
+		sp -> movetraces!(sp, 1),
+		sp -> extendtraces!(sp, Dict(:y => [[99]]), [1]),
+		sp -> add_hline!(sp, 12),
+		sp -> plot_scatter!(sp, [1, 2], [3, 4]),
+		sp -> set_legend!(sp; position = :bottom),
+		sp -> update_xaxes!(sp; title_text = "x"),
+		sp -> purge!(sp),
+	)
+	for op in operations
+		p = _lc_fixture()
+		before = json(p)
+		primary = ErrorException("injected renderer failure")
+		sp, r = _lc_syncplot(p; outcomes = Any[primary, "ok"])
+		@test _lc_err(() -> op(sp)) === primary
+		@test json(p) == before
+		@test occursin("Plotly.newPlot", r.scripts[end]) && occursin("OLDTITLE", r.scripts[end])
+		close(sp)
+	end
+
+	# The redraw fails too: the SyncPlot is marked out of sync, and the next
+	# mutation redraws it before applying itself.
+	p = _lc_fixture()
+	before = json(p)
+	sp, r = _lc_syncplot(p; outcomes = Any[ErrorException("first"), ErrorException("recovery")])
+	err = _lc_err(() -> relayout!(sp; title = "x"))
+	@test err isa PlotlySupply._SyncPlotDesynchronizationError
+	@test occursin("first", sprint(showerror, err)) && occursin("recovery", sprint(showerror, err))
+	@test json(p) == before
+	@test relayout!(sp; title = "REPAIRED") === sp
+	@test occursin("Plotly.newPlot", r.scripts[3]) && occursin("Plotly.relayout", r.scripts[4])
+	@test p.layout[:title] == "REPAIRED"
+	close(sp)
+
+	# User errors and a closed window never reach the renderer.
+	p = _lc_fixture()
+	before = json(p)
+	sp, r = _lc_syncplot(p)
+	@test_throws ArgumentError deletetraces!(sp, 3)
+	@test_throws ArgumentError addtraces!(sp, 4, scatter(y = [1]))
+	@test_throws DimensionMismatch movetraces!(sp, [1], [1, 2])
+	r.open = false
+	@test_throws InvalidStateException relayout!(sp; title = "closed")
+	@test isempty(r.scripts) && json(p) == before
+	close(sp)
+
+	# react!(sp, ::Plot) replaces the model only after the window drew it.
+	old = _lc_fixture()
+	sp, r = _lc_syncplot(old; outcomes = Any[ErrorException("draw failure"), "ok"], register = true)
+	replacement = Plot(scatter(y = [9, 8]), Layout(title = "REPLACEMENT"))
+	@test _lc_err(() -> react!(sp, replacement)) isa ErrorException
+	@test sp.plot === old
+	@test react!(sp, replacement) === sp && sp.plot === replacement
+	close(sp)
+
+	# A SubplotFigure mutation that fails keeps the model and the active cell.
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, 1:2, [3, 4]; row = 1, col = 1)
+	sp, r = _lc_syncplot(sf.plot; outcomes = Any[ErrorException("cell failure"), "ok"])
+	setfield!(sf, :fig, sp)
+	before = json(sf.plot)
+	@test _lc_err(() -> plot_scatter!(sf, 5:6, 7:8; row = 1, col = 2, xlabel = "x")) isa ErrorException
+	@test json(sf.plot) == before && (sf.current_row, sf.current_col) == (1, 1)
+	@test plot_scatter!(sf, 5:6, 7:8; row = 1, col = 2, xlabel = "x2") === sf
+	@test sf.plot.layout[:xaxis2][:title][:text] == "x2" && (sf.current_row, sf.current_col) == (1, 2)
+	close(sp)
+end
+
+@testset "plot and to_syncplot entry points" begin
+	t1, t2 = scatter(y = [1, 2]), scatter(y = [2, 1])
+	lay = Layout(title = attr(text = "WANTED"))
+	fr = frame(name = "fr", data = [attr(y = [3, 4])])
+	@test plot(t1; layout = lay).layout === lay
+	@test plot(t1, t2; layout = lay).data == [t1, t2]
+	@test plot([t1, t2], lay).data == [t1, t2]
+	@test plot(t1, lay, [fr]).frames == [fr]
+	@test plot(t1; frames = [fr]).frames == [fr]
+	@test plot(lay).layout === lay
+	@test plot(t1; config = PlotConfig(displaylogo = false)).config.displaylogo == false
+	fig = Plot(t1)
+	@test plot(fig) === fig
+	@test plot(Any[t1, t2]).data == [t1, t2]           # an untyped vector of traces
+	@test isempty(plot(Any[]).data)
+	@test plot(t1; sync = false, title = "raw", width = 500, height = 400.0, show = false, autoplay = false, timeout_s = 1) isa Plot
+	for call in (() -> plot(Any[t1, 1]), () -> plot(t1, Layout(); layout = lay), () -> plot(Plot(t1); layout = lay),
+			() -> plot(t1; synch = true), () -> plot(t1; sync = false, bogus = 1), () -> plot(t1; width = -1),
+			() -> plot(1:3, [4, 5, 6]), () -> plot("nonsense"), () -> plot(subplots(1, 2; sync = false)))
+		@test _lc_argerr(call, "plot: ")
+	end
+	@test occursin("plot_scatter", _lc_err(() -> plot(sin, 0, 1)).msg)   # names the accepted forms
+	@test_throws TypeError plot(t1; show = "yes")
+	for value in (42, subplots(1, 1; sync = false), nothing)
+		@test _lc_argerr(() -> to_syncplot(value), "to_syncplot: ")
+	end
+	headless = SyncPlot(Plot(t1), nothing, nothing, "headless")
+	@test to_syncplot(headless) === headless
+	@test _lc_argerr(() -> to_syncplot(headless; widht = 10), "to_syncplot: unsupported keyword argument(s) `widht`")
+	names = propertynames(headless)
+	@test allunique(names) && :plot in names && :data in names && :_resources ∉ names
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, 1:3, [1.0, 2.0, 3.0])
+	@test startswith(sprint(show, sf), "SubplotFigure(1x2 grid, active cell (1, 1), Plot with 1 trace)")
+end
+
+@testset "user errors are ArgumentErrors naming the function" begin
+	x = [1.0, 2.0, 3.0]
+	fig = plot_scatter(1:3, x; legend = "a")
+	sf = subplots(1, 2; sync = false)
+	tr = scatter(x = [1], y = [1.0])
+	notfig = "the first argument must be the figure (a Plot, SyncPlot or SubplotFigure)"
+	Time, Second = PlotlySupply.Dates.Time, PlotlySupply.Dates.Second
+	Z = [1.0 2 3; 4 5 6; 7 8 9; 10 11 12]
+	before = (json(fig), json(sf))
+	for (call, prefix) in (
+		# grids
+		(() -> subplots(0, 2; sync = false), "subplots: `rows` must be positive"),
+		(() -> subplots(1, 2; sync = false, bogus = 1), "subplots: unsupported keyword"),
+		(() -> subplots(1, 2; sync = false, specs = [Spec() 3]), "subplots:"),
+		(() -> subplots(2, 2; sync = false, specs = [Spec(colspan = 2) Spec(); Spec() Spec()]), "subplots:"),
+		(() -> subplots(2, 2; sync = false, specs = [missing Spec(rowspan = 2); Spec(colspan = 2) missing]), "subplots: the spans of"),
+		(() -> subplots(1, 2; sync = false, width_ratios = [1, 0]), "subplots:"),
+		(() -> subplots(1, 2; sync = false, subplot_titles = ["a", "b", "c"]), "subplots:"),
+		(() -> subplot!(sf, 3), "subplot!: `index` must be in 1:2"),
+		(() -> subplot!(sf, 1, 1; bogus = 1), "subplot!: unsupported keyword"),
+		(() -> subplot!(nothing, 1, 1), "subplot!: the first argument must be a SubplotFigure"),
+		(() -> make_subplots(rows = 0), "make_subplots: `rows` must be a positive integer"),
+		(() -> make_subplots(cols = 2, column_widths = [1.0]), "make_subplots:"),
+		(() -> inset!(fig, [0.5, 0.5, 0.3, 0.3]), "inset!: only a SubplotFigure has insets"),
+		(() -> inset!(sf, (0.5, 0.5, 0.4, 0.4); background = "nocolor"), "inset!: `background`"),
+		(() -> mgrid(), "mgrid:"),
+		(() -> mgrid([1 2; 3 4]), "mgrid:"),
+		(() -> json(fig, -1), "json:"),
+		# compat verbs: trace indices and keywords
+		(() -> restyle!(fig, 5; opacity = 0.5), "restyle!: trace index 5 is out of range 1:1"),
+		(() -> update!(fig, 0; opacity = 0.5), "update!: trace index 0"),
+		(() -> deletetraces!(fig, 1, 1), "deletetraces!:"),
+		(() -> movetraces!(fig, 0, 1), "movetraces!: trace index 0"),
+		(() -> addtraces!(fig, 0, tr), "addtraces!: trace index 0 is out of range 1:2"),
+		(() -> extendtraces!(fig, Dict(:y => [[5.0], [6.0]]), [1, 1]), "extendtraces!: `indices` must not contain duplicates"),
+		(() -> prependtraces!(fig, Dict(:a => 1), [1]), "prependtraces!: update attribute :a must be a vector"),
+		(() -> purge!(fig; bogus = 1), "purge!: unsupported keyword argument(s) `bogus`"),
+		(() -> react!(fig, copy(fig.data), fig.layout; bogus = 1), "react!: unsupported keyword"),
+		(() -> savejson(fig, "x.json"; bogus = 1), "savejson: unsupported keyword"),
+		(() -> add_trace!(fig, tr; colum = 1), "add_trace!: unsupported keyword argument(s) `colum`"),
+		(() -> add_trace!(make_subplots(rows = 1, cols = 1), tr; row = 2, col = 1), "add_trace!:"),
+		(() -> add_trace!(make_subplots(rows = 1, cols = 2, specs = [Spec(kind = "polar") Spec()]), tr; row = 1, col = 1),
+			"add_trace!: a scatter trace is drawn in a \"xy\" subplot, but cell (1, 1) is \"polar\""),
+		# text, legend and figure verbs
+		(() -> title!(fig, "T"; fontsiz = 9), "title!: unsupported keyword argument(s) `fontsiz`"),
+		(() -> set_legend!(fig; positon = :top), "set_legend!: unsupported keyword"),
+		(() -> set_legend!(fig; position = 3), "set_legend!: `position` must be a Symbol"),
+		(() -> subplot_legends!(sf; position = 3), "subplot_legends!: `position` must be a Symbol"),
+		(() -> panel_labels!(sf; styel = :paren), "panel_labels!: unsupported keyword"),
+		(() -> legend_entry!(fig, "x"; colr = "red"), "legend_entry!: unsupported keyword argument(s) `colr`"),
+		(() -> legend_entry!(sf, "x"; colr = "red"), "legend_entry!: unsupported keyword"),
+		(() -> vline!(fig, "a"), "vline!:"),
+		(() -> add_recession_bands!(fig; colr = "red"), "add_recession_bands!: `colr` is not a shape attribute"),
+		(() -> xlabel!(nothing, "x"), "xlabel!: $(notfig)"),
+		(() -> colorbar!(1), "colorbar!: $(notfig)"),
+		(() -> set_fonts!(Dict(:a => 1); size = 10), "set_fonts!: $(notfig)"),
+		(() -> set_default_legend_position!(3), "set_default_legend_position!: legend position must be a Symbol"),
+		(() -> set_default_template!(:plotly_white; bogus = 1), "set_default_template!: unsupported keyword"),
+		(() -> register_style!(:never_registered, PlotStyle(); bogus = 1), "register_style!: unsupported keyword"),
+		# constructors
+		(() -> plot_scatter(1:3, 1:3; foo = 1), "plot_scatter:"),
+		(() -> plot_area(1:3, 1:3; stack = "yes"), "plot_area"),
+		(() -> plot_scatter3d([x, x], [x, x], x), "plot_scatter3d: `x` contains multiple series but `z` contains one series."),
+		(() -> plot_kde([1e308, -1e308, 0.0]), "plot_kde: the curve of `x` would span"),
+		(() -> plot_histogram([0.5]; bins = (0, 1, 1e-12)), "plot_histogram: `bins` (0, 1, 1.0e-12) declares 1.0e12 bins"),
+		(() -> plot_heatmap([0, 2, 1, 3], 1:3, Z), "plot_heatmap:"),
+		(() -> plot_heatmap([Time(1), Time(2), Time(4), Time(8)], 1:3, Z), "plot_heatmap: `x` holds Time values"),
+		(() -> plot_contour(Second.([1, 2, 4, 8]), 1:3, Z), "plot_contour: `x` holds Second values"),
+		(() -> plot_heatmap(["a", "a", "b", "c"], 1:3, Z), "plot_heatmap: `x` repeats the category \"a\""),
+		(() -> plot_sunburst(["r", "a", "b"], ["", "q", "r"]), "plot_sunburst: `parents[2]` is \"q\", which is not one of the labels"),
+		(() -> plot_treemap(["r", "a"], ["", "r"]; values = [1, 5], branchvalues = "total"), "plot_treemap: with `branchvalues = \"total\"`"),
+		(() -> plot_sunburst(["r", "a", "b"], ["", "b", "a"]), "plot_sunburst: the sector \"a\" is its own ancestor"),
+		(() -> plot_treemap(1:3, 1:3), "plot_treemap: no sector is a root"),
+		(() -> plot_pie!(plot_pie([1]), [2]; colors = ["nocolor"]), "plot_pie!: `colors[1]`"),
+		(() -> plot_parcoords(["a" => [1, 2]]; line_color = "nocolor"), "plot_parcoords: `line_color`"),
+		(() -> plot_scattergeo([0.0], [0.0]; mode = "zzqq"), "plot_scattergeo: `mode` must combine"),
+		(() -> plot_scattergeo([0.0], [0.0]; projection = "zzqq"), "plot_scattergeo: `projection` must be one of"),
+		(() -> plot_choropleth(["USA"], [1.0]; scope = "mars"), "plot_choropleth: `scope`"),
+		(() -> plot_bar(["a", "b"], [1, 2]; base = "zzqq"), "plot_bar: `base` entries must be finite numbers"),
+		# utilities
+		(() -> mathtext("a"; bogus = 1), "mathtext: unsupported keyword"),
+		(() -> colormap_colors("viridis", 3; bogus = 1), "colormap_colors: unsupported keyword"),
+		(() -> lighten("#000000", 0.5; bogus = 1), "lighten: unsupported keyword"),
+		(() -> log_ticks(1, 100; bogus = 1), "log_ticks: unsupported keyword"),
+	)
+		@test _lc_argerr(call, prefix)
+	end
+	@test (json(fig), json(sf)) == before          # no failed call changed a figure
+	@test !isfile("x.json")
+
+	# The valid forms of the same calls.
+	@test make_subplots(rows = 1, cols = 2, column_widths = [0.3, 0.7]).layout[:xaxis][:domain][2] < 0.5
+	a, b = mgrid(1:3, 1:2)
+	@test size(a) == (3, 2) && a[:, 1] == 1:3 && b[1, :] == 1:2
+	@test lighten("#000000", 0.5) == "#808080"
+	@test log_ticks(4, 32; base = 2) == [4.0, 8.0, 16.0, 32.0]
+	@test plot_heatmap(PlotlySupply.Dates.Date(2020, 1, 1) .+ PlotlySupply.Dates.Day.(0:3), 1:3, Z) isa Plot
+	@test plot_heatmap([3, 2, 1, 0], 1:3, Z) isa Plot   # decreasing coordinates are monotonic
+	@test plot_sunburst(["a", "b"], ["q", "q"]) isa Plot   # the one unknown parent becomes the root
+	@test plot_bar(["a", "b"], [1, 2]; base = "2020-01-02").data[1][:base] == "2020-01-02"
+	@test plot_histogram([0.5]; bins = (0, 1, 1e-5)) isa Plot   # 100 000 bins: the bound itself
+	@test plot_pie([1, 2]; colors = ["red", "#00ff00"]).data[1][:marker][:colors] == ["red", "#00ff00"]
+	p = plot_scatter(1:3, x)
+	@test extendtraces!(p, Dict(:y => [[4.0]]), [1]) === p && p.data[1][:y] == [1.0, 2.0, 3.0, 4.0]
+	dates = [PlotlySupply.Dates.Date(2006, 1, 1), PlotlySupply.Dates.Date(2010, 6, 1)]
+	band = only(add_recession_bands!(plot_scatter(dates, [1.0, 2.0]); fillcolor = "red", opacity = 0.2, line_color = "blue"))
+	@test band[:fillcolor] == "red" && band[:line][:color] == "blue" && band[:layer] == "below"
+	@test band[:x0] == PlotlySupply.Dates.Date(2008, 1, 1) && band[:x1] == PlotlySupply.Dates.Date(2009, 7, 1)
+	legend_entry!(sf, "entry"; color = "red", row = 1, col = 2)
+	@test sf.plot.data[end][:name] == "entry"
+end
+
+@testset "constructors keep the caller's arrays" begin
+	x, y = collect(1.0:5), [2.0, 1, 4, 3, 5]
+	saved = (copy(x), copy(y))
+	fig = plot_scatter(x, y)
+	@test fig.data[1][:x] === x && fig.data[1][:y] === y        # referenced, not copied
+	U = rand(4, 3)
+	@test parent(plot_heatmap(1:4, 1:3, U).data[1][:z]) === U  # a lazy transpose of the user's matrix
+	plot_scatter!(fig, x, y; legend = "again")
+	relayout!(fig; title = "t")
+	@test (x, y) == saved                                       # never written
+	# Lazy array inputs serialize exactly like their collected values.
+	lazy = PermutedDimsArray(reshape(collect(1.0:6.0), 3, 2), (2, 1))
+	lx, ly = reinterpret(Float64, [1.0, 2.0, 3.0]), view([1.0, 5.0, 2.0, 7.0], 1:2)
+	@test json(plot_heatmap(ly, lx, lazy)) == json(plot_heatmap(collect(ly), collect(lx), collect(lazy)))
+	@test json(plot_contour(lazy)) == json(plot_contour(collect(lazy)))
+end
+
+@testset "a real Electron window" begin
+	fig = plot_scatter(1:3, [1.0, 4.0, 9.0]; title = raw"$\alpha^2$", xlabel = raw"$x_i$", ylabel = "plain")
+	sp = to_syncplot(fig; show = false, title = "Real <Title>", width = 640.0, height = 0)
+	ec = PlotlySupply._syncplot_backend(sp)
+	js(code) = Base.invokelatest(() -> ec.run(sp.window, code))
+	div = "document.getElementById($(PlotlySupply._json_js(sp.divid)))"
+	try
+		@test Base.invokelatest(() -> ec.run(sp.window.app,
+			"require('electron').BrowserWindow.fromId($(sp.window.id)).getTitle()")) == "Real <Title>"
+		@test js("window.innerWidth") == 640
+		# plotly.js wraps each MathJax-typeset label in g.<name>-math-group.
+		groups() = sort!(String.(js("Array.from(document.querySelectorAll('g[class\$=\"-math-group\"]')).map(g => g.getAttribute('class'))")))
+		@test _wait_for_lifecycle(() -> groups() == ["gtitle-math-group", "xtitle-math-group"]; timeout = 30.0)
+		relayout!(sp; title = "after relayout")
+		@test js("$div._fullLayout.title.text") == "after relayout"
+		@test add_vline!(sp, 2; line_color = "red") === sp
+		@test js("$div._fullLayout.shapes.length") == 1 && length(sp.plot.layout[:shapes]) == 1
+	finally
+		close(sp)
+	end
+	@test !isopen(sp)
+	@test_throws InvalidStateException relayout!(sp; title = "closed")
+end
+
+@testset "a session: no backend until the first export, no Electron left at exit" begin
+	mktempdir() do dir
+		script = joinpath(dir, "session.jl")
+		png = joinpath(dir, "a.png")
+		write(script, """
+		const EXPORT_PROC = Ref{Any}(nothing)
+		# Registered before PlotlySupply loads, so it runs after its exit hooks.
+		atexit(() -> (proc = EXPORT_PROC[]; println(stderr, "ELECTRON_EXITED=", proc isa Base.Process && process_exited(proc))))
+		using PlotlySupply
+		backend = Base.PkgId(Base.UUID("8ddd578f-0c94-4c64-8c65-f083f291b266"), "ElectronCall")
+		fig = plot_scatter(1:3, [1, 2, 3])
+		savefig(IOBuffer(), fig; format = "html")
+		println("LOADED_BEFORE_EXPORT=", haskey(Base.loaded_modules, backend))
+		savefig(fig, $(repr(png)))
+		EXPORT_PROC[] = PlotlySupply._EXPORT_STATE.app.proc
+		println("SAVED")
+		""")
+		out, err = joinpath(dir, "out.txt"), joinpath(dir, "err.txt")
+		cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+		child = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err); wait = false)
+		try
+			@test timedwait(() -> process_exited(child), 600.0; pollint = 0.2) === :ok
+		finally
+			process_running(child) && kill(child, Base.SIGKILL)   # the child started here
+		end
+		stdout_text, stderr_text = read(out, String), read(err, String)
+		@test child.exitcode == 0
+		@test occursin("LOADED_BEFORE_EXPORT=false", stdout_text) && occursin("SAVED", stdout_text)
+		@test isfile(png)
+		@test occursin("ELECTRON_EXITED=true", stderr_text) && !occursin("Warning", stderr_text)
+	end
+end

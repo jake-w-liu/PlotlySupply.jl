@@ -19,7 +19,7 @@ jobs:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ github.event_name }}
     runs-on: ${{ matrix.os }}
     # The suite opens real (hidden) Electron windows and exports images; the
-    # hosted runners are slower than a workstation, so leave generous headroom.
+    # hosted runners are slower than a workstation, so leave headroom.
     timeout-minutes: 120
     permissions:
       actions: write # julia-actions/cache deletes the old caches it created
@@ -54,6 +54,9 @@ jobs:
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        env:
+          # Also run the gallery dry run in test/docs.jl.
+          PLOTLYSUPPLY_TEST_GALLERY: '1'
         with:
           # Coverage instrumentation slows the suite down; one job (Linux, latest
           # Julia) measures it and uploads it, the others only test.

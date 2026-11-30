@@ -9,41 +9,17 @@ using PlotlySupply
 
 const _PLOTLYSUPPLY_TESTUTILS = true
 
-# Test files that runtests.jl runs first, in this order (the core testsets that
-# runtests.jl once held inline, the static suite checks, then the pre-2.0
-# suites in the order they were added).
+# Test files that runtests.jl runs first, in this order: the core API checks.
 const _TEST_FILES_RUN_FIRST = (
-    "core_suite.jl",
-    "hygiene.jl",
-    "nested_series.jl",
-    "three_d_styling.jl",
-    "extended_mutator_parity.jl",
-    "layout_merge_preservation.jl",
-    "lazy_payloads.jl",
-    "export_transactions.jl",
-    "mutator_parity.jl",
-    "renderer_transactions.jl",
-    "modern_maps.jl",
-)
-
-# Scripts that must start with a renderer nobody has used yet, so they cannot
-# be included into the suite's process: each runs in a fresh Julia process,
-# started by mathjax_standalone.jl (`julia --project=. test/<file>.jl ARGS`
-# runs one by hand; the usage line is at the top of each).
-const _TEST_FILES_STANDALONE = (
-    "mathjax_rendering.jl",
-    "mathjax_svg_serialization.jl",
+    "api.jl",
 )
 
 # Every test file in `testdir`, in the order runtests.jl runs them: the files of
-# `_TEST_FILES_RUN_FIRST`, then every other `*.jl` file except the runner, this
-# file and the standalone scripts in name order, so a new test file runs
-# without being registered. A listed file that no longer exists is skipped
-# here, so the rest of the suite still runs, and reported by hygiene.jl.
+# `_TEST_FILES_RUN_FIRST`, then every other `*.jl` file except the runner and
+# this file, in name order, so a new test file runs without being registered.
 function _test_files_in_run_order(testdir::AbstractString)
-    skipped = ("runtests.jl", "testutils.jl", _TEST_FILES_STANDALONE...)
     available = sort!(filter(
-        name -> endswith(name, ".jl") && !(name in skipped) &&
+        name -> endswith(name, ".jl") && !(name in ("runtests.jl", "testutils.jl")) &&
             isfile(joinpath(testdir, name)),
         readdir(testdir),
     ))
@@ -304,53 +280,10 @@ function _wait_for_lifecycle(predicate; timeout::Float64=60.0, collect::Bool=fal
     return predicate()
 end
 
-function _lifecycle_registry_counts()
-    return lock(PlotlySupply._SYNCPLOT_REGISTRY_LOCK) do
-        length(PlotlySupply._PLOT_SYNCPLOT_MAP)
-    end
-end
-
 function _lifecycle_is_registered(plot, sp)
     return lock(PlotlySupply._SYNCPLOT_REGISTRY_LOCK) do
         get(PlotlySupply._PLOT_SYNCPLOT_MAP, plot, nothing) === sp
     end
-end
-
-function _native_close_lifecycle_fixture(ec::_LifecycleFakeElectron)
-    payload = ones(Float64, 250_000)
-    plot = Plot(scatter(y=payload))
-    sp = PlotlySupply._create_syncplot_window(ec, plot; app=:fake, show=false)
-    old, registered = PlotlySupply._register_displayed_syncplot!(plot, sp)
-    tempdir = getfield(sp, :_resources).tempdir
-    window = sp.window
-    retained_size = Base.summarysize(sp)
-    refs = (WeakRef(payload), WeakRef(plot), WeakRef(sp))
-
-    # This is the notification ElectronCall applies on a native/UI close:
-    # exists becomes false and the per-window message channel closes.
-    window.exists = false
-    close(window.msg_channel)
-    return (; refs, tempdir, window, retained_size, old, registered)
-end
-
-function _open_watcher_lifecycle_fixture(ec::_LifecycleFakeElectron)
-    payload = ones(Float64, 250_000)
-    plot = Plot(scatter(y=payload))
-    sp = PlotlySupply._create_syncplot_window(ec, plot; app=:fake, show=false)
-    tempdir = getfield(sp, :_resources).tempdir
-    window = sp.window
-    retained_size = Base.summarysize(sp)
-    refs = (WeakRef(payload), WeakRef(plot), WeakRef(sp))
-    initially_open = isopen(sp)
-    initial_close_calls = window.close_calls
-    return (;
-        refs,
-        tempdir,
-        window,
-        retained_size,
-        initially_open,
-        initial_close_calls,
-    )
 end
 
 const _subplot_refresh_calls = Ref(0)
