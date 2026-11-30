@@ -723,9 +723,14 @@ end
 	@test _SFN._room_slot(plan, :colorbar, "bar:1") === nothing
 	@test_throws ArgumentError _SFN._request_room!(plan, :xaxis, :middle, 10; owner = :test, key = "k")
 	@test_throws ArgumentError _SFN._request_room!(plan, :xaxis, :right, -1; owner = :test, key = "k")
-	@test_throws ArgumentError _SFN._request_room!(plan, :xaxis, :right, Inf; owner = :test, key = "k")
+	@test_throws ArgumentError _SFN._request_room!(plan, :xaxis, :right, NaN; owner = :test, key = "k")
 	_SFN._request_room!(plan, :nosuch, :right, 10; owner = :test, key = "k")
 	@test isempty(plan.requests)
+	# A size that overflowed (a font of 1e308 px) asks at most the largest
+	# figure (errors-inputs-r2-03: it was an error naming this function).
+	capped = _SFN._room_plan(sf)
+	_SFN._request_room!(capped, :xaxis, :right, Inf; owner = :test, key = "k")
+	@test only(capped.requests).px == _SFN._STYLE_MAX_FIGURE_PX
 	# A request on the right of the left cell: the cell gives up what the
 	# gap to its neighbour's tick labels cannot hold.
 	_SFN._request_room!(plan, :xaxis, :right, 80; owner = :test, key = "k", margin_pushed = true)
