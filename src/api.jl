@@ -9127,32 +9127,6 @@ function _auto_xvalues(y; who::AbstractString = "")
 	return 0:(length(y) - 1)
 end
 
-# Apply a `showlegend` keyword (`nothing`, a Bool, or one entry per trace) to
-# one trace or a vector of traces. `nothing` entries leave a trace unchanged;
-# surplus vector entries are ignored, as for the other per-series keywords.
-function _apply_showlegend!(trace, showlegend)
-	showlegend === nothing && return
-	if trace isa AbstractVector
-		if showlegend isa Bool
-			for t in trace
-				t.showlegend = showlegend
-			end
-		elseif showlegend isa AbstractVector
-			for (t, value) in zip(trace, showlegend)
-				value === nothing || (t.showlegend = value)
-			end
-		end
-	else
-		if showlegend isa Bool
-			trace.showlegend = showlegend
-		elseif showlegend isa AbstractVector && !isempty(showlegend)
-			value = first(showlegend)
-			value === nothing || (trace.showlegend = value)
-		end
-	end
-	return nothing
-end
-
 # Common Cartesian keywords of a constructor (`apply_template = true`) or
 # mutator (`apply_template = false`, usually `refresh = true`), applied through
 # the D7 primitives (src/sci/base.jl) to the PRIMARY axes (`xaxis`/`yaxis`, or
@@ -20628,6 +20602,9 @@ function _extended_hierarchy_append!(
 	height,
 	fontsize,
 )
+	# A sunburst/treemap is drawn on a domain: not over Cartesian axes, a
+	# scene or a polar plot of the same figure (errors-inputs-r2-08).
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _hierarchy_trace(
 		constructor,
 		who,

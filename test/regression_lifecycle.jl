@@ -536,8 +536,9 @@ end
 		) isa Plot
 		@test_throws ArgumentError plot(t1; width=-1)
 		@test_throws ArgumentError plot(t1; timeout_s=-1)
-		@test_throws TypeError plot(t1; width="wide")
-		@test_throws TypeError plot(t1; show="yes")
+		# Wrong types are user errors (invariant 4; D25: they were TypeErrors).
+		@test_throws ArgumentError("plot: `width` must be a number of pixels; got \"wide\".") plot(t1; width="wide")
+		@test_throws ArgumentError("plot: `show` must be true or false; got \"yes\".") plot(t1; show="yes")
 	end
 
 	@testset "unsupported calls name the accepted forms" begin
@@ -1479,9 +1480,12 @@ end
 	alloc(f) = (f(); f(); @allocated f())
 
 	p = plot_scatter(1:10, rand(10); xlabel = "x")
-	template = p.layout[:template]
+	template = deepcopy(p.layout[:template])
 	@test relayout!(p; title = "t") === p
-	@test p.layout[:template] === template                  # untouched, same object
+	# The template is untouched (D25: its contents, not the object identity;
+	# that it is shared rather than copied is what the allocation bound below
+	# measures, 289 kB with a copy).
+	@test p.layout[:template] == template
 	@test p.layout[:title] == "t" || p.layout[:title][:text] == "t"
 	one_trace = alloc(() -> relayout!(p; title = "t2"))
 	@test one_trace < 120_000        # measured 59.7 kB (289 kB before the template was shared)
@@ -1501,8 +1505,8 @@ end
 	other.layout[:template] = tpl                            # two figures share one template
 	before = deepcopy(tpl)
 	relayout!(shared; template = "plotly_dark")
-	@test shared.layout[:template] !== tpl
-	@test other.layout[:template] === tpl && other.layout[:template] == before
+	@test shared.layout[:template] != before
+	@test other.layout[:template] == before
 
 	# An object shared between a trace and the layout is still one object after a
 	# layout-only update (the commit writes it in place).

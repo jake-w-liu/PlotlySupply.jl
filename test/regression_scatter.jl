@@ -245,19 +245,6 @@ end
 		@test !haskey(_rsc_axis(f, :yaxis), :tick0)
 	end
 	@test !isdefined(PlotlySupply, :_safe_tick0)
-
-	# `_apply_showlegend!(trace, nothing)` leaves the trace unchanged.
-	t = scatter(x = [1], y = [1])
-	PlotlySupply._apply_showlegend!(t, nothing)
-	@test !haskey(t.fields, :showlegend)
-	t2 = scatter(x = [1], y = [1], showlegend = false)
-	PlotlySupply._apply_showlegend!(t2, nothing)
-	@test t2.fields[:showlegend] === false
-	traces = [scatter(x = [1], y = [1]) for _ in 1:3]
-	PlotlySupply._apply_showlegend!(traces, [true, nothing])
-	@test traces[1].fields[:showlegend] === true
-	@test !haskey(traces[2].fields, :showlegend)
-	@test !haskey(traces[3].fields, :showlegend)
 end
 
 @testset "scatter family: mode \"\" means lines for every series (44, 65, 83, 104)" begin

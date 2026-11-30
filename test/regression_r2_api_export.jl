@@ -177,6 +177,13 @@ end
 	c = plot_scatter(X3, Y3)
 	@test _r2_rejects(() -> plot_scatterpolar!(c, [0.0, 90], [1.0, 2]), c, "plot_scatterpolar!:")
 	@test _r2_rejects(() -> plot_pie!(c, [1.0, 2]), c, "plot_pie!:")
+	# The hierarchical charts are drawn on a domain too.
+	@test _r2_rejects(() -> plot_sunburst!(c, ["a", "b"], ["", "a"]), c, "plot_sunburst!:")
+	@test _r2_rejects(() -> plot_treemap!(pol, ["a", "b"], ["", "a"]), pol, "plot_treemap!:")
+	@test _r2_rejects(() -> plot_sunburst!(s, ["a", "b"], ["", "a"]), s, "plot_sunburst!:")
+	sun = plot_sunburst(["a", "b"], ["", "a"])
+	plot_treemap!(sun, ["c", "d"], ["", "c"])
+	@test length(sun.data) == 2
 	# Same kinds still combine.
 	plot_scatter!(c, X3, Y3 .+ 1)
 	plot_scatterpolar!(pol, [0.0, 90], [1.0, 2])
@@ -426,4 +433,88 @@ end
 	finally
 		close(sf)
 	end
+end
+
+@testset "r2 react!: a layout or trace the figure cannot hold is an ArgumentError before any change" begin
+	# A plain Plot (no window): the traces were written before the layout's
+	# `convert` raised a MethodError, so the figure was left half replaced.
+	p = plot_scatter(1:3, [1.0, 4.0, 9.0])
+	odd = PlotlyBase.Layout(IdDict{Symbol, Any}(:title => "odd"))
+	@test _r2_rejects(() -> react!(p, [PlotlyBase.scatter(y = [1, 2])], odd), p, "react!: the layout is a ")
+	@test p.data[1][:y] == [1.0, 4.0, 9.0]
+	# The same call with a layout it can hold replaces both.
+	@test react!(p, [PlotlyBase.scatter(y = [5, 6])], PlotlyBase.Layout(title = "ok")) === p
+	@test p.data[1][:y] == [5, 6]
+	@test p.layout[:title] == "ok" || p.layout[:title][:text] == "ok"
+end
+
+@testset "r2 layout-fuzz-r2-01: an over-full 1x3 journal figure exports" begin
+	# A five-line cell title over a 46 px wide cell whose x title wraps to eight
+	# lines: the export copy wrote a 142 px bottom margin under a 95 px top one
+	# at 255 px, and plotly.js threw "Something went wrong with axis scaling".
+	xx = collect(range(0, 4; length = 20))
+	yy = collect(range(0, 1; length = 8))
+	Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+	for style in (:elsevier, :aps, :springer)
+		fig = with_style(style) do
+			sf = subplots(1, 3; sync = false)
+			plot_scatter!(sf, 1:12, sin.(1:12); row = 1, col = 1)
+			title!(sf, "Convergence of the mixed method on the unit square"; row = 1, col = 1)
+			plot_heatmap!(sf, xx, yy, Z; row = 1, col = 2, equalar = true, colorbar_title = "I")
+			plot_scatter!(sf, 1:12, cos.(1:12); row = 1, col = 3)
+			xlabel!(sf, "normalised propagation distance along the guide (mm)"; row = 1, col = 3)
+			ylabel!(sf, "error \$\\|u-u_h\\|_{L^2}\$"; row = 1, col = 3)
+			panel_labels!(sf)
+			sf
+		end
+		@test !PlotlySupply._finalize_figure!(fig)
+		before = PlotlySupply.json(fig.plot)
+		svg = try
+			String(savefig(fig; format = "svg"))
+		catch err
+			@error "layout-fuzz-r2-01: the svg export failed" style exception = err
+			nothing
+		end
+		@test svg isa String && occursin("<svg", svg)
+		# The margins the renderer gets leave plotly.js's least plot height
+		# (64 px, `minreducedheight`) between them.
+		doc = PlotlyBase.JSON.parse(String(savefig(fig; format = "json")))
+		H = Float64(doc["layout"]["height"])
+		m = doc["layout"]["margin"]
+		@test H - Float64(m["t"]) - Float64(m["b"]) >= 64 - 0.5
+		@test PlotlySupply.json(fig.plot) == before
+	end
+end
+
+@testset "r2 tests-ci-r2-04: no src helper is called only by the tests" begin
+	# Each was defined in src and called only from tests (the tests checked
+	# code no user path runs); the tests now read the functions the package
+	# calls (`_fin_title_text`, `_axes_title_font_size`, `_fin_size_flag`,
+	# `_s3_label_layout_tagged`, `_png_decode`).
+	for name in (:_apply_showlegend!, :_axes_title_font, :_axes_title_text, :_fin_size_abandoned,
+			:_plotlyjs_asset_uri, :_plotlyjs_command!, :_plotlyjs_command_script, :_png_size, :_s3_label_layout)
+		@test !isdefined(PlotlySupply, name)
+	end
+end
+
+@testset "r2 D25: plot/to_syncplot keywords of the wrong type are ArgumentErrors" begin
+	t = PlotlyBase.scatter(y = [1, 2])
+	for (call, prefix) in (
+		(() -> plot(t; sync = "yes"), "plot: `sync`"),
+		(() -> plot(t; config = 1), "plot: `config`"),
+		(() -> plot(t; layout = 1), "plot: `layout`"),
+		(() -> plot([t]; frames = 1), "plot: `frames`"),
+		(() -> plot(t; timeout_s = "5"), "plot: `timeout_s`"),
+		(() -> plot(t; title = 3), "plot: `title`"),
+		(() -> plot(t; height = true), "plot: `height`"),
+	)
+		err = _r2_err(call)
+		@test err isa ArgumentError && startswith(err.msg, prefix)
+	end
+	p = plot_scatter(1:3, 1:3)
+	for kw in ((width = "wide",), (show = 1,), (autoplay = "no",), (title = :t,))
+		@test _r2_rejects(() -> to_syncplot(p; kw...), p, "to_syncplot: `$(first(keys(kw)))`")
+	end
+	# The valid forms are unchanged.
+	@test plot(t; sync = false, width = 500, title = "ok") isa PlotlyBase.Plot
 end

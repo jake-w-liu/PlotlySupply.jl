@@ -1768,7 +1768,7 @@ end
         end
         @test margin_t(f1) > margin_t(f0)
         layout = _AX._cmn_plot(f2).layout
-        size = _AX._axes_title_font(layout, :xaxis2)
+        size = _AX._axes_title_font_size(layout, :xaxis2, get(layout.fields, :xaxis2, nothing))
         @test margin_t(f2) - margin_t(f1) ≈ _AX._text_extent("a<br>b", size)[2] - _AX._text_extent("a", size)[2] atol = 1.5
     end
 
@@ -1867,7 +1867,7 @@ end
         # xlabel!/ylabel! only keep `wrap = false` titles on one line.
         P(f) = _AX._cmn_plot(f)
         long = "a fairly long y-axis label that matplotlib would split"
-        text(f, key) = _AX._axes_title_text(_ax_axis(f, key))[1]
+        text(f, key) = _AX._fin_title_text(_ax_axis(f, key))
         unwrap(t) = replace(t, _AX_BREAK => " ")
         # Longer than its axis but inside the figure: one line, as matplotlib draws it.
         mid = "relative complex-frequency error of the reduced model"
@@ -1896,7 +1896,7 @@ end
         g = plot_scatter(collect(0:0.1:1), collect(0:0.1:1) .^ 2)
         ylabel!(g, long)
         c = _AX._finalize_export_copy(P(g), (width = 400, height = 200))
-        @test occursin(_AX_BREAK, _AX._axes_title_text(c.layout.fields[:yaxis])[1])
+        @test occursin(_AX_BREAK, _AX._fin_title_text(c.layout.fields[:yaxis]))
         @test text(g, :yaxis) == long
 
         # wrap = false: no-break spaces, never wrapped.
@@ -1962,7 +1962,7 @@ end
         # optical_validation (d): the "0.000000001" estimate moved the axis
         # right, and its title, 5 px inside the figure edge, was broken).
         P(f) = _AX._cmn_plot(f)
-        text(f) = _AX._axes_title_text(_ax_axis(f, :xaxis))[1]
+        text(f) = _AX._fin_title_text(_ax_axis(f, :xaxis))
         title = "width of the largest design in the whole set (nm)"
         f = plot_scatter(collect(1.0:7.0), exp10.(collect(-8.0:-2.0)); yscale = "log")
         # At 380 x 300 plotly.js draws the plot area from x = 54 px and the

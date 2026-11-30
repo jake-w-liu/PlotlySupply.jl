@@ -2107,16 +2107,13 @@ function _s3_quads_intersect(a, b; tolerance::Float64 = 0.0)
 	return true
 end
 
-# What plotly.js draws of the scene seen from center + distance·v (camera
-# frame `frame` = (v, r, u)) in a `width`×`height` px viewport, in px from the
-# viewport centre with y up: the eight box corners, and per drawn axis the
-# rectangles of its outermost tick labels and of its title. `spans` are the
-# axis spans in data units (a tick label runs along the screen direction
-# gl-axes measures for one data unit), or `nothing`.
-function _s3_label_layout(box, center, frame, distance::Float64, width::Float64, height::Float64, labels, spans)
-	corners, quads, _ = _s3_label_layout_tagged(box, center, frame, distance, width, height, labels, spans)
-	return corners, quads
-end
+# The label layout (`_s3_label_layout_tagged` below): what plotly.js draws of
+# the scene seen from center + distance·v (camera frame `frame` = (v, r, u))
+# in a `width`×`height` px viewport, in px from the viewport centre with y up:
+# the eight box corners, and per drawn axis the rectangles of its outermost
+# tick labels and of its title. `spans` are the axis spans in data units (a
+# tick label runs along the screen direction gl-axes measures for one data
+# unit), or `nothing`.
 
 # The perspective projection of `_s3_label_layout_tagged`: a world point to
 # screen px from the viewport centre, for the eye at `eye` looking along `-v`
@@ -2453,7 +2450,7 @@ end
 # Camera of an exported scene: the distance from the camera centre (along the
 # unit `direction`, up vector `up`) and the camera centre at which the scene
 # box (side lengths `box`, centred on the origin) and the tick labels and axis
-# titles plotly.js draws around it (`_s3_label_layout`) are as large as they
+# titles plotly.js draws around it (`_s3_label_layout_tagged`) are as large as they
 # can be inside the part of the target's viewport the drawing may use
 # (`_s3_free_region`: `_S3_LABEL_MARGIN_PX` from its edges, clear of legends
 # over it). With `pan` the camera centre moves across the view from `center`

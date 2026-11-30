@@ -3305,7 +3305,13 @@ end
                 Layout(IdDict{Symbol,Any}(:title => "incompatible"))
             snapshot = _transaction_snapshot(p)
             call_count = length(state.scripts)
-            @test_throws MethodError react!(
+            # A layout the figure cannot hold is a user error (invariant 4).
+            @test_throws r"ArgumentError: react!: the layout is a .*IdDict" react!(
+                target,
+                copy(p.data),
+                incompatible_layout,
+            )
+            @test_throws ArgumentError react!(
                 target,
                 copy(p.data),
                 incompatible_layout,

@@ -629,7 +629,7 @@ function _v4_label_extent(p::Plot, key::Symbol, size, scale::Float64 = 1.0)
 		distance = sqrt(sum(abs2, offset))
 		frame = PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera))
 		width, height = PS._s3_viewport(p, PS._s3_layout_target(p, key))
-		corners, quads = PS._s3_label_layout(PS._s3_drawn_box(p, key), Tuple(center), frame, distance * scale,
+		corners, quads, _ = PS._s3_label_layout_tagged(PS._s3_drawn_box(p, key), Tuple(center), frame, distance * scale,
 			Float64(width), Float64(height), PS._s3_axis_labels(p, key), PS._s3_scene_spans(p, key))
 		points = collect(Iterators.flatten((corners, Iterators.flatten(quads))))
 		return maximum(point -> max(abs(point[1]) / (width / 2), abs(point[2]) / (height / 2)), points)
@@ -1272,7 +1272,7 @@ _v5_with_style(f, style) = with_style(f, style)
 			distance = sqrt(sum(abs2, offset))
 			target = PS._s3_layout_target(p, key)
 			vw, vh = PS._s3_viewport(p, target)
-			corners, quads = PS._s3_label_layout(PS._s3_drawn_box(p, key), Tuple(center),
+			corners, quads, _ = PS._s3_label_layout_tagged(PS._s3_drawn_box(p, key), Tuple(center),
 				PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera)), distance, vw, vh,
 				PS._s3_axis_labels(p, key), PS._s3_scene_spans(p, key))
 			cx = area.l + plot_w * target.xdomain[1] + vw / 2

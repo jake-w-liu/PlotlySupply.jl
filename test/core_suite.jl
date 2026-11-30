@@ -2036,27 +2036,6 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
         @test _showlegends(fig.data) == [true, false]
     end
 
-    @testset "_apply_showlegend! helper" begin
-        # Test the helper directly
-        t1 = scatter(x=[1,2], y=[1,2])
-        PlotlySupply._apply_showlegend!(t1, nothing)
-        # nothing should not change the trace
-        @test !haskey(t1.fields, :showlegend)
-
-        PlotlySupply._apply_showlegend!(t1, false)
-        @test t1.showlegend == false
-
-        traces = [scatter(x=[1,2], y=[1,2]), scatter(x=[1,2], y=[2,1])]
-        PlotlySupply._apply_showlegend!(traces, true)
-        @test traces[1].showlegend == true
-        @test traces[2].showlegend == true
-
-        traces2 = [scatter(x=[1,2], y=[1,2]), scatter(x=[1,2], y=[2,1])]
-        PlotlySupply._apply_showlegend!(traces2, [false, true])
-        @test traces2[1].showlegend == false
-        @test traces2[2].showlegend == true
-    end
-
     @testset "Legend position normalization" begin
         # Test _normalize_legend_position for all branches
         nlp = position -> PlotlySupply._normalize_legend_position(position, "set_legend!")
@@ -2829,7 +2808,7 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
             PlotlySupply._resolve_template(:plotly_dark)
     end
 
-    @testset "CRC: _apply_showlegend! tolerates over-long vector" begin
+    @testset "CRC: a showlegend vector longer than the series is tolerated" begin
         # entries beyond the number of series are ignored
         @test _showlegends(plot_bar([1, 2, 3]; showlegend=[true, false, true, false]).data) == [true]
         b = plot_box([1.0, 2, 3]; showlegend=[true])   # vector for single trace
@@ -4362,7 +4341,9 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
         p = make_atomic_plot()
         p.data[2][:marker] = 7
         before = snapshot_atomic(p)
-        @test_throws MethodError restyle!(p, [1, 2]; marker_color="red")
+        # A nested key into a plain value is a user error (D25: it was a
+        # MethodError from inside PlotlyBase).
+        @test_throws ArgumentError("restyle!: `marker_color` cannot be set: `marker` holds 7, not an object of attributes; set `marker` whole (`marker = attr(...)`).") restyle!(p, [1, 2]; marker_color="red")
         @test snapshot_atomic(p) == before
 
         p = make_atomic_plot()

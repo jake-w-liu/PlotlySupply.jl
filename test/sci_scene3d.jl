@@ -79,7 +79,7 @@ _t3_center(fig, key::Symbol = :scene) = (c = _t3_camera(fig, key); haskey(c, :ce
 _t3_dir(fig, key::Symbol = :scene) = _t3_unit(_t3_eye(fig, key) .- _t3_center(fig, key))
 _t3_distance(fig, key::Symbol = :scene) = _t3_norm(_t3_eye(fig, key) .- _t3_center(fig, key))
 # The drawing of scene `key` as PlotlySupply frames it (box corners plus the
-# tick-label and title rectangles of `_s3_label_layout`), seen from its camera
+# tick-label and title rectangles of `_s3_label_layout_tagged`), seen from its camera
 # with the distance scaled by `scale`, in its viewport (`_s3_viewport`):
 # `extent` is the largest coordinate over the half viewport less
 # `_S3_LABEL_MARGIN_PX` (1 when it just fits), `mid` the drawing's centre in
@@ -93,7 +93,7 @@ function _t3_drawing(fig, key::Symbol = :scene; scale = 1.0)
 	distance = _t3_norm(offset)
 	frame = PS._s3_camera_frame(offset ./ distance, PS._s3_camera_up(camera))
 	w, h = PS._s3_viewport(p, PS._s3_layout_target(p, key))
-	corners, quads = PS._s3_label_layout(PS._s3_drawn_box(p, key), Tuple(center), frame, distance * scale,
+	corners, quads, _ = PS._s3_label_layout_tagged(PS._s3_drawn_box(p, key), Tuple(center), frame, distance * scale,
 		Float64(w), Float64(h), PS._s3_axis_labels(p, key), PS._s3_scene_spans(p, key))
 	points = collect(Iterators.flatten((corners, Iterators.flatten(quads))))
 	xs, ys = first.(points), last.(points)

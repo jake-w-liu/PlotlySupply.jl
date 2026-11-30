@@ -2784,7 +2784,7 @@ end
 		_SFN._fin_meta_set!(layout, _SFN._FIN_SIZE_KEY, Any[W0, base, W0, 114.0, 0, 1, 1 + _SFN._FIN_SIZE_SEARCHES])
 		@test _SFN._finalize_figure!(sf) === true
 		@test layout.fields[:height] == base
-		@test _SFN._fin_size_abandoned(layout)
+		@test _SFN._fin_size_flag(layout) == 1   # the record says L11 gave up
 		@test _SFN._finalize_figure!(sf) === false
 	end
 end

@@ -757,13 +757,25 @@ end
 function _syncplot_window_options(
 	who::AbstractString;
 	app = nothing,
-	width::Real = _SYNCPLOT_DEFAULT_WIDTH,
-	height::Real = _SYNCPLOT_DEFAULT_HEIGHT,
-	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	show::Bool = true,
-	autoplay::Bool = true,
-	timeout_s::Real = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
+	width = _SYNCPLOT_DEFAULT_WIDTH,
+	height = _SYNCPLOT_DEFAULT_HEIGHT,
+	title = _SYNCPLOT_DEFAULT_TITLE,
+	show = true,
+	autoplay = true,
+	timeout_s = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
 )
+	# Wrong types are ArgumentErrors naming the caller (they were TypeErrors).
+	number(value) = value isa Real && !(value isa Bool)
+	for (name, value) in (("width", width), ("height", height))
+		number(value) || throw(ArgumentError("$who: `$name` must be a number of pixels; got $(repr(value))."))
+	end
+	title isa AbstractString || throw(ArgumentError("$who: `title` must be a string; got $(repr(title))."))
+	for (name, value) in (("show", show), ("autoplay", autoplay))
+		value isa Bool || throw(ArgumentError("$who: `$name` must be true or false; got $(repr(value))."))
+	end
+	number(timeout_s) || throw(ArgumentError(
+		"$who: `timeout_s` must be a number of seconds; got $(repr(timeout_s)).",
+	))
 	return (
 		app = app,
 		width = _syncplot_window_dimension(
@@ -928,12 +940,13 @@ const _TO_SYNCPLOT_KEYWORDS = (:app, :width, :height, :title, :show, :autoplay, 
 function to_syncplot(
 	fig::Plot;
 	app = nothing,
-	width::Real = _SYNCPLOT_DEFAULT_WIDTH,
-	height::Real = _SYNCPLOT_DEFAULT_HEIGHT,
-	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	show::Bool = true,
-	autoplay::Bool = true,
-	timeout_s::Real = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
+	# Untyped: `_syncplot_window_options` checks the types (ArgumentError).
+	width = _SYNCPLOT_DEFAULT_WIDTH,
+	height = _SYNCPLOT_DEFAULT_HEIGHT,
+	title = _SYNCPLOT_DEFAULT_TITLE,
+	show = true,
+	autoplay = true,
+	timeout_s = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
 	kwargs...,
 )
 	_compat_reject_keywords("to_syncplot", kwargs, _TO_SYNCPLOT_KEYWORDS)
@@ -971,12 +984,13 @@ end
 function to_syncplot(
 	sp::SyncPlot;
 	app = nothing,
-	width::Real = _SYNCPLOT_DEFAULT_WIDTH,
-	height::Real = _SYNCPLOT_DEFAULT_HEIGHT,
-	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	show::Bool = true,
-	autoplay::Bool = true,
-	timeout_s::Real = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
+	# Untyped: `_syncplot_window_options` checks the types (ArgumentError).
+	width = _SYNCPLOT_DEFAULT_WIDTH,
+	height = _SYNCPLOT_DEFAULT_HEIGHT,
+	title = _SYNCPLOT_DEFAULT_TITLE,
+	show = true,
+	autoplay = true,
+	timeout_s = _SYNCPLOT_STARTUP_TIMEOUT_SECONDS,
 	kwargs...,
 )
 	_compat_reject_keywords("to_syncplot", kwargs, _TO_SYNCPLOT_KEYWORDS)
@@ -1062,7 +1076,26 @@ _plot_frame_vector(frames::AbstractVector) = _plot_typed_vector(
 # Plot.
 const _PLOT_MODEL_KEYWORDS = (:layout, :config, :frames)
 
-function _plot_window_options(kwargs)
+# The figure keywords of `plot` (where the method takes them) are checked here
+# rather than typed in the signatures: a value of the wrong type is an
+# ArgumentError naming `plot`, not a TypeError (invariant 4).
+function _plot_window_options(
+	kwargs;
+	sync = false,
+	config = PlotConfig(),
+	layout = Layout(),
+	frames = PlotlyFrame[],
+)
+	sync isa Bool || throw(ArgumentError("plot: `sync` must be true or false; got $(repr(sync))."))
+	config isa PlotConfig || throw(ArgumentError(
+		"plot: `config` must be a `PlotConfig` (`PlotConfig(...)`); got $(typeof(config)).",
+	))
+	layout isa AbstractLayout || throw(ArgumentError(
+		"plot: `layout` must be a `Layout` (`Layout(...)`); got $(typeof(layout)).",
+	))
+	frames isa AbstractVector || throw(ArgumentError(
+		"plot: `frames` must be a vector of frames (`frame(...)`); got $(typeof(frames)).",
+	))
 	for key in keys(kwargs)
 		key in _PLOT_MODEL_KEYWORDS && throw(ArgumentError(
 			"plot: `$key` cannot be passed as a keyword in this call: it was " *
@@ -1098,12 +1131,12 @@ end
 function plot(
 	trace::AbstractTrace,
 	layout::AbstractLayout;
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, frames = frames, sync = sync)
 	return _plot_figure([trace], layout, _plot_frame_vector(frames), config, sync, window)
 end
 
@@ -1111,36 +1144,36 @@ function plot(
 	trace::AbstractTrace,
 	layout::AbstractLayout,
 	frames::AbstractVector;
-	config::PlotConfig = PlotConfig(),
-	sync::Bool = false,
+	config = PlotConfig(),
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, sync = sync)
 	return _plot_figure([trace], layout, _plot_frame_vector(frames), config, sync, window)
 end
 
 # One or more traces; also the single-trace form with a `layout` keyword.
 function plot(
 	traces::AbstractTrace...;
-	layout::AbstractLayout = Layout(),
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	layout = Layout(),
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; layout = layout, config = config, frames = frames, sync = sync)
 	return _plot_figure(collect(traces), layout, _plot_frame_vector(frames), config, sync, window)
 end
 
 function plot(
 	traces::AbstractVector;
-	layout::AbstractLayout = Layout(),
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	layout = Layout(),
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; layout = layout, config = config, frames = frames, sync = sync)
 	return _plot_figure(
 		_plot_trace_vector(traces),
 		layout,
@@ -1154,12 +1187,12 @@ end
 function plot(
 	traces::AbstractVector,
 	layout::AbstractLayout;
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, frames = frames, sync = sync)
 	return _plot_figure(
 		_plot_trace_vector(traces),
 		layout,
@@ -1174,11 +1207,11 @@ function plot(
 	traces::AbstractVector,
 	layout::AbstractLayout,
 	frames::AbstractVector;
-	config::PlotConfig = PlotConfig(),
-	sync::Bool = false,
+	config = PlotConfig(),
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, sync = sync)
 	return _plot_figure(
 		_plot_trace_vector(traces),
 		layout,
@@ -1189,21 +1222,21 @@ function plot(
 	)
 end
 
-function plot(fig::Plot; sync::Bool = false, kwargs...)
-	window = _plot_window_options(kwargs)
+function plot(fig::Plot; sync = false, kwargs...)
+	window = _plot_window_options(kwargs; sync = sync)
 	sync || return fig
 	return _create_syncplot_window(fig; window...)
 end
 
 function plot(
 	;
-	layout::AbstractLayout = Layout(),
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	layout = Layout(),
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; layout = layout, config = config, frames = frames, sync = sync)
 	return _plot_figure(
 		Vector{GenericTrace}(undef, 0),
 		layout,
@@ -1218,12 +1251,12 @@ end
 # call `plot(Layout(...))`).
 function plot(
 	layout::AbstractLayout;
-	config::PlotConfig = PlotConfig(),
-	frames::AbstractVector = PlotlyFrame[],
-	sync::Bool = false,
+	config = PlotConfig(),
+	frames = PlotlyFrame[],
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, frames = frames, sync = sync)
 	return _plot_figure(
 		Vector{GenericTrace}(undef, 0),
 		layout,
@@ -1237,11 +1270,11 @@ end
 function plot(
 	layout::AbstractLayout,
 	frames::AbstractVector;
-	config::PlotConfig = PlotConfig(),
-	sync::Bool = false,
+	config = PlotConfig(),
+	sync = false,
 	kwargs...,
 )
-	window = _plot_window_options(kwargs)
+	window = _plot_window_options(kwargs; config = config, sync = sync)
 	return _plot_figure(
 		Vector{GenericTrace}(undef, 0),
 		layout,
@@ -1507,8 +1540,11 @@ end
 # and Plot methods can share them without dispatch loops.
 
 function _do_react!(p::Plot, data::AbstractVector{<:AbstractTrace}, layout)
-	p.data = data
-	p.layout = layout
+	# Both values are converted (and checked) before either is written, so a
+	# layout the figure cannot hold leaves its traces as they were.
+	staged_data, staged_layout = _prepare_react_values(p, data, layout)
+	setfield!(p, :data, staged_data)
+	setfield!(p, :layout, staged_layout)
 	return p
 end
 
@@ -2203,6 +2239,33 @@ function _set_plotly_property_path!(
 	return nothing
 end
 
+# PlotlyBase's `setindex!` writes an underscore key (`marker_color`) into each
+# intermediate it names; one that holds a plain value (`marker = 7`) made it
+# raise a MethodError from deep inside. That is a user error (invariant 4),
+# raised before anything is written.
+function _check_setter_path_containers(
+	fields::AbstractDict,
+	path::Vector{Symbol},
+	key::Symbol,
+	verb::Symbol,
+)
+	container = fields
+	for depth in 1:(length(path) - 1)
+		child = get(container, path[depth], nothing)
+		child === nothing && return nothing
+		next = _setter_container_fields(child)
+		if next === nothing
+			head = join(path[1:depth], "_")
+			throw(ArgumentError(
+				"$verb: `$key` cannot be set: `$head` holds $(repr(child)), not an object " *
+				"of attributes; set `$head` whole (`$head = attr(...)`).",
+			))
+		end
+		container = next
+	end
+	return nothing
+end
+
 function _apply_plotlybase_setter!(
 	target::PlotlyBase.HasFields,
 	key::Symbol,
@@ -2218,6 +2281,7 @@ function _apply_plotlybase_setter!(
 	paths = _setter_write_paths(key, value)
 	for written in paths
 		_promote_scalar_titles_on_path!(fields, written)
+		_check_setter_path_containers(fields, written, key, verb)
 	end
 	setindex!(target, value, key)
 	for written in paths
@@ -6736,6 +6800,20 @@ function _prepare_react_values(p::Plot, data, layout)
 	layout_type = fieldtype(typeof(p), :layout)
 	# Mutable struct assignment converts to the declared field type. Perform
 	# both conversions before rendering so commit cannot fail halfway through.
+	# A trace or layout of another type than the figure holds (a
+	# `Layout(IdDict(...))`) is an ArgumentError, not a MethodError from
+	# `convert` (invariant 4).
+	trace_type = eltype(data_type)
+	for (position, trace) in enumerate(data)
+		trace isa trace_type || throw(ArgumentError(
+			"react!: trace $(position) is a $(typeof(trace)); this figure holds " *
+			"$(trace_type) traces.",
+		))
+	end
+	layout isa layout_type || throw(ArgumentError(
+		"react!: the layout is a $(typeof(layout)); this figure holds a $(layout_type) " *
+		"(as `Layout(...)` builds).",
+	))
 	return convert(data_type, data), convert(layout_type, layout)
 end
 
