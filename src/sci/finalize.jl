@@ -873,7 +873,18 @@ function _fin_relayout!(ctx::_FinContext, updates::Dict{Symbol, Any})
 	fields = layout isa Layout ? layout.fields : nothing
 	relayout!(ctx.target, _fin_property_paths(updates))
 	if fields !== nothing && layout.fields !== fields && typeof(layout.fields) === typeof(fields)
-		setfield!(layout, :fields, _fin_keep_container!(fields, layout.fields, IdDict{Any, Any}()))
+		# A staged run (`live` given: its layout containers are the staging
+		# copies) keeps every container it replaces; a run on the figure
+		# itself writes new ones below `fields`, so an object the caller
+		# holds keeps its contents (sci_finalize Q26 reads a margin before).
+		written = layout.fields
+		if ctx.before === nothing
+			empty!(fields)
+			merge!(fields, written)
+		else
+			_fin_keep_container!(fields, written, IdDict{Any, Any}())
+		end
+		setfield!(layout, :fields, fields)
 	end
 	return true
 end
