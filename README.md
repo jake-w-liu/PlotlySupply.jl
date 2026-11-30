@@ -233,8 +233,9 @@ constructor except `show`. A keyword a function does not take raises an error.
 
 - `width`, `height` with `units = :px` (default), `:in`, `:cm`, `:mm` or `:pt`;
   without them the figure's own size, else the size of the style it carries
-  (a journal preset sets one), else, for a figure without a recorded style,
-  the active style's default size, else 700 x 500 px. PDF and EPS pages have
+  (a journal preset sets one), else 700 x 500 px; a figure that carries no
+  style (built under `:default`) is exported at 700 x 500 px also inside
+  `with_style`. PDF and EPS pages have
   exactly that size in points; PNG, JPEG and TIFF get `round(width * scale)`
   pixels.
 - `dpi` for PNG, JPEG and TIFF (stored in the file); TIFF is lossless LZW with
@@ -247,7 +248,15 @@ constructor except `show`. A keyword a function does not take raises an error.
   text with Ghostscript. `:embed` and `:outline` force either. EPS text is
   outlines.
 - `background = :transparent`, `tight = true` (trim the margins), and
-  `deterministic = true` (the default: repeated exports are byte-identical).
+  `deterministic = true` (the default: no creation dates, fixed element ids).
+<!-- PENDING platform-deps-r2-02 -->
+  Repeated PDF, SVG, EPS, HTML and JSON exports of a 2-D figure are
+  byte-identical; rasters and 3-D scenes show the same picture, but a few
+  anti-aliased edge pixels can differ.
+<!-- /PENDING -->
+- A 3-D scene is a WebGL bitmap of at most 4 px per CSS px (384 ppi at
+  `scale = 1`, 384 / `scale` ppi on a page enlarged by `scale`); rasters
+  above 384 dpi draw the scene resampled.
 - `savefig(fig, ["fig.pdf", "fig.png"])` writes several files from one render.
 - HTML embeds plotly.js (about 4.5 MB per file); MathJax is loaded from its CDN
   when the figure has math.

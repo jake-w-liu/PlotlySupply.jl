@@ -154,6 +154,12 @@ colorbar!(sf2; row = 1, col = 2, title = "level", side = :bottom)
   `colorbar!` moves, but not `relayout!` edits of the bar.
 - In `shared_colorbar!`, an explicit `crange` is the colour limit of every
   bound trace, and `cmid` inside it builds a two-slope colour scale.
+- Builds whose colours are computed in Julia (for example `plot_polygons`,
+  drawn with an invisible colorbar carrier) are recoloured for the shared
+  limits, so equal values get equal colours in every cell. A build
+  that cannot follow (with `levels`, or with a clamping `crange` the shared
+  range reaches past) raises an `ArgumentError` naming the reason before the
+  figure changes, as does a `cmid` or a second scale among such builds.
 
 ## Room for decorations
 
@@ -253,9 +259,10 @@ fig = with_style(:ieee) do
     end
     sf
 end
-# Series 1, 2, 3 have the same colour and dash in both cells. In 1.x cell 2
-# continued the cycle of cell 1 (series 1 of cell 2 was the fourth entry,
-# "dot" and "diamond"), so a shared legend was wrong for it.
+# Series 1, 2, 3 have the same colour and dash in both cells. Without the
+# restart cell 2 would continue the cycle of cell 1 (series 1 of cell 2 would
+# get the fourth entry), so a shared legend would be wrong for it; in 1.x,
+# which had no styles, plotly's colorway ran over the whole figure the same way.
 ```
 
 ## Legends
@@ -288,10 +295,11 @@ keeps the position that covers least and can cross data: give it `ncols`, a
 `position`, or `legend_target = :figure`. To get the 1.x look back, place the
 legend yourself: `set_legend!(sf; position = :topright)` or
 `subplot_legends!(sf; position = :topright)`. Bars, boxes and violins, and
-category or date coordinates, are scored like the other data. Cells with
-histograms or other trace types (heatmaps, contours, stacked areas, fills to
-another trace), and polar cells with sectors, a hole or fills to another
-trace, keep the top right.
+category or date coordinates, are scored like the other data, and so are
+histograms with explicit `bins` or on a log axis (drawn as bars). Cells with
+histograms that plotly.js bins or other trace types (heatmaps, contours,
+stacked areas, fills to another trace), and polar cells with sectors, a hole
+or fills to another trace, keep the top right.
 
 `set_legend!(...; ncols = k)` lays the entries out in `k` columns (as
 legend groups named `plotlysupply:col:...`, so clicking an entry toggles that

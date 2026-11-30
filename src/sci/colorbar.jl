@@ -2312,23 +2312,30 @@ bar; contours of plotly-computed data (`histogram2dcontour`) therefore need
 an explicit `crange`. When only such contours are selected, the first one
 draws the shared bar and `layout.<coloraxis>` is not used.
 
-Colorbar carrier traces (polygon fills, binned streamlines, … whose colours
-were sampled in Julia) cannot be recoloured: with an automatic `crange` and
-`colorscale` the shared bar uses the limits and scale they were drawn with,
-and a different explicit `crange`/`colorscale`, a `cmid`, or carriers drawn
-with different limits or scales throw an `ArgumentError`.
+Builds whose colours were sampled in Julia (polygon fills, binned
+streamlines, …, each with an invisible colorbar carrier trace) are
+recoloured for the shared limits. The shared bar spans the explicit
+`crange`, else the union of the limits the carriers were drawn with and the
+colour data of the other traces, and every build drawn for other limits gets
+its colours resampled from the scale it was drawn with. A build that cannot
+follow raises an `ArgumentError` naming the reason, before anything changes:
+one drawn with `levels` (fixed bands), one whose own `crange` clamped some of
+its values when the shared range reaches past them, or one whose colour bin
+traces were removed or moved away from its carrier. With carriers in the
+selection, a `cmid`, a `colorscale` other than the one they were drawn with,
+or carriers drawn with different scales also raise an `ArgumentError`.
 
 # Keywords
 - `cells=:all` (SubplotFigure only): `:all`, or a vector of `(row, col)`
   tuples.
 - `colorscale=""`: any colour scale `colormap` accepts; `""` keeps the scale
-  of the carriers, else of the first trace that sets one, else the scale the
+  the carriers were drawn with, else of the first trace that sets one, else the scale the
   traces were drawn with (the template's default for the first trace's type,
   else its sequential scale; written out so binding does not switch the
   panels to plotly's automatic diverging palette).
 - `crange=[0, 0]`: colour limits `[cmin, cmax]` (increasing). `[0, 0]` uses
-  the carriers' limits, else the global finite min/max of the traces' colour
-  data (z, surfacecolor, intensity, value, cone norms, marker colours); when
+  the global finite min/max of the traces' colour data, the carriers'
+  drawn limits included (z, surfacecolor, intensity, value, cone norms, marker colours); when
   a trace's colour data is computed by plotly (histogram2d counts,
   streamtube magnitudes) the limits are left to plotly, which ranges a
   coloraxis over every bound trace.

@@ -35,8 +35,8 @@ mathtext("cost \\\$5 per unit")      # literal dollar sign
 mathtext("line 1\nline 2")            # two lines
 ```
 
-`set_default_mathtext!(false)` passes labels to plotly unchanged except for
-the newline conversion (the 1.x behaviour).
+`set_default_mathtext!(false)` passes labels to plotly as written, as 1.x did,
+except that a newline still becomes `<br>`.
 
 ## Math size and font
 

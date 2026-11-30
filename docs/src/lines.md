@@ -70,8 +70,11 @@ least 360 px wide, below it (`:outside_bottom`) otherwise, and the layout
 engine reserves the room at the next finalize (display, `savefig`, any
 mutator). A legend you place with [`set_legend!`](@ref) or a `position`
 keyword is never moved. Quiver and streamline figures follow the same rule;
-polar cells never go outside automatically. A figure with any other trace
-(a histogram, a heatmap or contour, stacked areas, a fill to another trace)
+polar cells never go outside automatically. A histogram with explicit `bins`,
+or on a logarithmic axis, is counted in Julia and drawn as bars, so it follows
+the rule like `plot_bar`: its legend goes to the first free position of
+that list. A figure with any other trace (a histogram that
+plotly.js bins, a heatmap or contour, stacked areas, a fill to another trace)
 keeps the top right:
 
 ```julia

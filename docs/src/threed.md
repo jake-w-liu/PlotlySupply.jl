@@ -140,6 +140,14 @@ in a cell of about 300 x 250 px, three long axis titles can still overlap each
 other and the tick labels (shorten them or leave the title out), and two tick
 labels at a corner of the box can touch.
 
+In an exported file the scene is a WebGL bitmap of at most 4 pixels per CSS px
+of the layout (plotly.js's limit): 384 ppi of a PDF or SVG page at
+`scale = 1`, 384 / `scale` ppi when `scale` enlarges the page, and a PNG or
+TIFF above 384 dpi draws the scene resampled (see [Export](export.md)). The
+scene's own tick labels and axis titles are part of that bitmap; colorbars,
+legends, annotations and 2-D panels of the same figure stay vector (PDF, SVG)
+or are drawn at the full resolution.
+
 ## Axis titles and ranges
 
 [`zlabel!`](@ref) and [`zrange!`](@ref) complete [`xlabel!`](@ref) and

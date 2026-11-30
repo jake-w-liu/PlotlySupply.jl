@@ -3544,8 +3544,11 @@ clipped:
   `automargin=true` (set by every PlotlySupply constructor), and legends and
   colorbars outside the plot area push the margins automatically;
 - a figure title gets `title.automargin=true`, so the top margin grows to fit
-  it, and (unless it has its own `title.pad.t`) `title.pad.t = pad`, so it
-  keeps `pad` px from the top edge;
+  it. A title that has its own `title.pad.t` keeps it: every title PlotlySupply
+  places (the `title` keyword of a constructor, [`title!`](@ref)) has one and
+  stays pinned 10 px below the top edge whatever `pad` is. A title without one
+  (a bare string or a title set with `relayout!`) gets `title.pad.t = pad`, so
+  it keeps `pad` px from the top edge;
 - paper-referenced annotations above, below or beside the plot area are
   measured and the margin on that side is enlarged by their estimated extent
   (plain text 1.3 em per `<br>` line with
@@ -3566,8 +3569,8 @@ clipped:
   measured here.
 
 The figure size used for the measurement is `layout.width`/`layout.height`
-(see [`figsize!`](@ref)), else the active style's figure size (700 × 500 px
-without one). A title with `yref="paper"` is placed by plotly directly above
+(see [`figsize!`](@ref)), else the figure size of the style the figure
+carries (700 × 500 px for a style without one, such as `:default`). A title with `yref="paper"` is placed by plotly directly above
 the plot area and is not moved. Bare-string titles are converted to
 `attr(text=…, automargin=true, pad=attr(t=pad))`. Any other keyword (`row`,
 `col`, `show`, …) or a `pad` that is not a real number >= 0 throws an
@@ -3577,8 +3580,8 @@ the plot area and is not moved. Bare-string titles are converted to
 # Example
 ```julia
 fig = plot_scatter(1:10, (1:10) .^ 2; xlabel = "x", ylabel = "y", title = "Tight")
-tight_layout!(fig)            # 4 px margins plus the room the labels need
-tight_layout!(fig; pad = 0)
+tight_layout!(fig)            # 4 px margins plus the room the labels and title need
+tight_layout!(fig; pad = 0)   # no pad; the title stays 10 px below the top
 ```
 """
 function tight_layout!(fig; pad = 4, kwargs...)

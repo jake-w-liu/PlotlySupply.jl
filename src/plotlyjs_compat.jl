@@ -1190,7 +1190,9 @@ $(_EXPORT_RESET_DIV_JS)
     // WebGL canvases (3-D scenes, maps) are embedded as bitmaps; give them
     // proportionally more pixels at a raster scale above 1 (plotly.js accepts
     // plotGlPixelRatio in [1, 4] and defaults to 2). An SVG keeps its scene as
-    // a bitmap whatever `scale` is, so it gets the largest ratio (384 ppi).
+    // a bitmap, so it gets the largest ratio: 4 px per CSS px of the layout,
+    // 384 ppi at scale 1 and 384 / scale ppi of a page enlarged by `scale`.
+    // A raster above scale 4 (dpi > 384) draws the scene resampled.
     if (config.plotGlPixelRatio == null) {
       if ($(_json_js(raster))) { if (scale > 1) config.plotGlPixelRatio = Math.min(4, 2 * scale); }
       else config.plotGlPixelRatio = 4;
@@ -1746,8 +1748,9 @@ $(_EXPORT_RESET_DIV_JS)
     // WebGL canvases (3-D scenes, maps) are bitmaps that the transform below
     // enlarges, so draw them with proportionally more pixels; plotly.js
     // accepts plotGlPixelRatio in [1, 4] and defaults to 2. A PDF scene is
-    // embedded at the largest ratio (384 ppi at the page size, above the 300
-    // dpi journals ask for), whatever `scale` is.
+    // embedded at the largest ratio, 4 px per CSS px of the layout: 384 ppi of
+    // the page at scale 1 (above the 300 dpi journals ask for), and 384 / scale
+    // ppi when `scale` enlarges the page (192 ppi at scale 2).
     if (config.plotGlPixelRatio == null) config.plotGlPixelRatio = 4;
     await Plotly.newPlot(div, $(prepared.data_js), layout, config);
 $(_SHARPEN_PIXELATED_IMAGES_JS)
@@ -2422,16 +2425,22 @@ What each file contains:
   the extension. Not allowed with a vector of file names.
 - `width`, `height::Real`: figure size in `units`. Default: the figure's
   `layout.width`/`layout.height` when set, else the default size of the style
-  the figure carries (journal styles set one), else, for a figure that carries
-  no style, the active style's default size, else 700 x 500 px. The size must be
-  at least 10 px (plotly.js's layout minimum).
+  the figure carries (journal styles set one), else 700 x 500 px. A figure that
+  carries no style (built under `:default` and never changed inside
+  `with_style`) is exported at 700 x 500 px, also inside `with_style(:ieee)`:
+  the export follows the figure, not the active style's default size. The
+  size must be at least 10 px (plotly.js's layout minimum).
 - `units::Symbol = :px`: unit of `width`/`height`: `:px` (CSS pixel, 1/96 in),
   `:in`, `:cm`, `:mm` or `:pt` (1/72 in). The pdf/eps page is exact in points
   for any size; a raster gets the nearest whole number of pixels.
 - `scale::Real`: uniform magnification. png/jpeg/tiff get `scale` times
   more pixels; svg/pdf/eps get a `scale` times larger page with the same
   layout (text, markers and lines grow with it). Default: 1, except for
-  rasters drawn at 300 dpi by default (see `dpi`).
+  rasters drawn at 300 dpi by default (see `dpi`). A 3-D scene is a WebGL
+  bitmap of at most 4 pixels per CSS px of the layout (plotly.js's limit):
+  384 ppi of a pdf or svg page at scale 1 (eps is converted from the pdf) and
+  384 / `scale` ppi of a larger page (192 ppi at scale 2); a raster above
+  384 dpi (scale 4) draws the scene resampled from that bitmap.
 - `dpi::Real`: raster resolution in dots per inch, an alternative to `scale`
   (passing both is an error). png/jpeg/tiff are drawn at `scale = dpi/96` and
   record the resolution (PNG `pHYs` chunk, JPEG JFIF density, TIFF
@@ -2461,10 +2470,13 @@ What each file contains:
   eps: text is always outlines (no font in the file) unless `:embed`, which
   lets Ghostscript embed Type 3/Type 42 fonts. Outlined text prints the same
   but cannot be selected or searched.
-- `deterministic::Bool = true`: make repeated exports of the same figure
-  byte-identical: blank the PDF creation/modification dates and the EPS
-  creation date, and give SVG/PDF elements fixed ids (`uid`s are set on the
-  export copy only). PNG, JPEG and TIFF output is deterministic by nature.
+- `deterministic::Bool = true`: blank the PDF creation/modification dates and
+  the EPS creation date, and give SVG/PDF elements fixed ids (`uid`s are set
+  on the export copy only). Repeated PDF, SVG, EPS, HTML and JSON exports of
+  the same 2-D figure are then byte-identical. PNG, JPEG and TIFF output, and
+  the WebGL bitmap of a 3-D scene in any format, show the same picture each
+  time, but a few anti-aliased edge pixels can differ between exports of one
+  session, so their bytes are not guaranteed to match.
 - `background = nothing`: figure background. `nothing` keeps the figure's own
   colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`)
   sets the paper background; `:transparent` clears the paper, plot-area and

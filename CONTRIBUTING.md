@@ -55,7 +55,9 @@ The test suite opens real (hidden) Electron windows and exports images, so it ne
 Run the whole suite with `julia --project -e 'using Pkg; Pkg.test()'` (or `julia --project=. test/runtests.jl`).
 Every file in `test/` also runs on its own, e.g. `julia --project=. test/plot_types.jl`: it starts with `using Test` and `using PlotlySupply`, and a file that uses the shared fixtures in `test/testutils.jl` loads them with `isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")`.
 `test/runtests.jl` runs every `test/*.jl` file, so a new test file needs no registration: the files listed in `_TEST_FILES_RUN_FIRST` (`test/testutils.jl`) run first, then all others in name order. Packages a test file loads with `using` must be listed in `Project.toml` (`[deps]`, or `[extras]` plus `[targets]`), because `Pkg.test()` cannot load anything else. Assert the exception type a call throws (`@test_throws ArgumentError ...`), not `Exception`.
-The gallery dry run in `test/docs.jl` (every `docs/gallery` script, several minutes) runs only with `PLOTLYSUPPLY_TEST_GALLERY=1` in the environment, which CI sets; set it locally before changing the gallery.
+<!-- PENDING D25 -->
+The gallery dry run in `test/docs.jl` (it runs every `docs/gallery` script and takes several minutes) runs locally only when the environment variable `PLOTLYSUPPLY_TEST_GALLERY=1` is set, e.g. `PLOTLYSUPPLY_TEST_GALLERY=1 julia --project=. test/docs.jl`; without it that testset is skipped. CI always runs it (the workflow sets the variable). Set it before a pull request that changes plotting, layout or export code, or a gallery script.
+<!-- /PENDING -->
 
 ### Package defaults are guarded per test file
 

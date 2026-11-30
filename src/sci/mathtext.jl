@@ -234,8 +234,8 @@ Configure how PlotlySupply writes and typesets every user-visible label
 - `enabled::Bool = true`: when `true`, labels go through [`mathtext`](@ref), so
   mixed labels such as `"Time \\\$t\\\$ (s)"` render completely instead of losing
   their text, and an unbalanced `\$` raises an `ArgumentError`. When `false`,
-  labels are passed to plotly unchanged except that newlines become `<br>`
-  (the 1.x behaviour).
+  labels are passed to plotly as written, as in 1.x, except that a newline
+  becomes `<br>` (1.x passed newlines through as well).
 
 #### Keywords
 - `size::AbstractString = ""`: MathJax size switch prefixed to every label that

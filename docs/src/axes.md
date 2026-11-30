@@ -126,7 +126,7 @@ The same tick settings are constructor keywords: `xticks`, `xticklabels`,
 `xtickformat` (and the `y` forms).
 
 Large and small tick values are written in the power format, never with SI
-prefixes: "2x10^-4", not "200µ", and "5x10^3", not "5k". Every template that
+prefixes: "2x10^-4", not "200μ", and "5x10^3", not "5k". Every template that
 PlotlySupply writes (`:default` included) sets `exponentformat = "power"` on
 Cartesian axes, colorbars, polar radial axes, ternary axes and 3-D scene axes
 (log axes already did). For SI prefixes ask for them where you want them:
@@ -135,8 +135,8 @@ Cartesian axes, colorbars, polar radial axes, ternary axes and 3-D scene axes
 (`"none"`, `"e"`, `"E"`) stay available too.
 
 ```julia
-fig = plot_scatter(1:5, 2e-4 .* (1:5))
-update_yaxes!(fig; exponentformat = "SI")          # "200µ", "400µ", ... on purpose
+fig = plot_scatter(1:4, 1e-4 .* (1:4))             # y ticks 1x10^-4 ... 4x10^-4
+update_yaxes!(fig; exponentformat = "SI")          # "100μ" ... "400μ", on purpose
 ```
 
 ## Date axes
