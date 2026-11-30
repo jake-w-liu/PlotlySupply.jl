@@ -914,15 +914,6 @@ const _FIN_PLOTLY_MARGIN = (l = 80.0, r = 80.0, t = 100.0, b = 80.0)
 # probe p6: y labels needing 53 px at margin 0 gave l = 65 for margins 20..60;
 # probe p4: a colorbar reaching 90.4 px past the plot gave r = 102).
 const _FIN_AUTOMARGIN_EXTRA = 12.0
-# The px plotly.js 2.35.2 adds to a push: `pad = min(12, margin.l, margin.r,
-# margin.t, margin.b)` of the layout margins (plots.js `autoMargin`, for a
-# push that gives no `pad` of its own, as axes, colorbars and legends do not).
-# `base` is `_fin_margins_base(layout)` or margins like it. Under a journal
-# style's 4 px margins a push gets 4 px, not 12 (int-4): counted with 12, the
-# fit expected a margin 8 px wider than plotly draws on each pushed side, and
-# an equal-aspect field fitted to fill its cell's height was drawn limited
-# by its width, shorter than its colorbar (layout-fuzz-r2-04).
-_fin_automargin_pad(base) = max(0.0, min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b))
 # Measured px of an axis title (font size f) added to the tick-label push:
 # 15.5 + 0.7 f (probe p5: f = 10, 14, 20, 28 added 22, 25, 29, 35 px).
 const _FIN_TITLE_BASE = 15.5
@@ -1210,8 +1201,7 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 			push_into(pushes_b, domain_of(anchor)[1], push)
 		end
 	end
-	pad = _fin_automargin_pad(base)
-	grow(m, push) = push <= 0 ? m : max(m, push + pad)
+	grow(m, push) = push <= 0 ? m : (m > 0 ? max(m, push + _FIN_AUTOMARGIN_EXTRA) : max(m, push))
 	# `f` (paper fraction of the axis line from the edge), `L` the figure
 	# extent, `other` the opposite margin.
 	function reach(m, pushes, L, other)
@@ -1220,7 +1210,7 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 			if f <= 0.005
 				out = max(out, grow(m, push))
 			else
-				need = push + pad
+				need = push + (m > 0 ? _FIN_AUTOMARGIN_EXTRA : 0.0)
 				f * (L - other - m) + m >= need || (out = max(out, (need - f * (L - other)) / (1 - f)))
 			end
 		end

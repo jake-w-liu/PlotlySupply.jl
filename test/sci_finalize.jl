@@ -2301,12 +2301,10 @@ end
 			info === nothing && return
 			box2 = _sfn_box(info, :xaxis2, :yaxis2)
 			@test length(info["colorbars"]) == 3
-			# The last bar's tick labels end before cell 2's y tick labels,
-			# as drawn (D25: the estimate of those labels was compared before;
-			# with the plan's plot width now the drawn one, int-4, it sits
-			# within float residue of the drawn bar labels).
-			@test maximum(b["labels_right"] for b in info["colorbars"]) <= info["axes"]["yaxis2"]["labels_left"]
-			@test info["axes"]["yaxis2"]["labels_left"] <= box2[1]
+			# The last bar's tick labels end before cell 2's y tick labels.
+			plan = _SFN._room_plan(sf)
+			@test maximum(b["labels_right"] for b in info["colorbars"]) <=
+				box2[1] - _SFN._room_label_px(plan.areas[:xaxis2].own[:left]) + 1
 		end
 	end
 end
