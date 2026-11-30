@@ -2534,6 +2534,47 @@ $(PS._EXPORT_RESET_DIV_JS)
 		eye.fields[:x] = 4.0
 		PS._s3_restore!(p, :scene, snapshot)
 		@test eye.fields[:x] == 1.0 && snapshot.scene.fields[:camera].fields[:eye].fields[:x] == 1.0
+		# A finalize write below `coloraxis` replaces the container; the kept
+		# `fields` then held a new `meta` whose entries were the staged copies,
+		# so `meta` and the layout parted (layout_merge_preservation, r2 full
+		# suite). Every replaced container keeps its identity
+		# (`_fin_keep_container!`).
+		sf = subplots(1, 1; sync = false, show = false, per_subplot_legends = false,
+			specs = fill(Spec(kind = "scene"), 1, 1))
+		lfont = Dict{Symbol, Any}(:family => "monospace", :size => 10)
+		cax = Dict{Symbol, Any}(:cmin => 0.0)
+		scene = sf.layout.fields[:scene]
+		tfont = attr(color = "red")
+		title = attr(); title.fields[:text] = "old"; title.fields[:font] = tfont
+		xaxis = attr(); xaxis.fields[:title] = title; fields(scene)[:xaxis] = xaxis
+		projection = attr(type = "perspective")
+		camera = attr(); camera.fields[:projection] = projection
+		fields(scene)[:camera] = camera
+		sf.layout.fields[:font] = lfont
+		sf.layout.fields[:coloraxis] = cax
+		sf.layout.fields[:meta] = Dict{Symbol, Any}(:scene => scene, :xaxis => xaxis, :title => title,
+			:title_font => tfont, :camera => camera, :font => lfont, :coloraxis => cax, :projection => projection)
+		plot_surface!(sf, [1.0 2.0; 3.0 4.0]; xlabel = "surface-x", fontsize = 21, shared_coloraxis = true, colorscale = "Viridis")
+		holder = sf.layout.fields[:meta]
+		@test sf.layout.fields[:font] === holder[:font] && holder[:font][:size] == 21
+		@test fields(fields(fields(sf.layout.fields[:scene])[:xaxis])[:title])[:font] === holder[:title_font]
+		@test sf.layout.fields[:coloraxis] === holder[:coloraxis] && holder[:coloraxis][:cmin] == 0.0
+		plot_scatter3d!(sf, [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; perspective = false)
+		holder = sf.layout.fields[:meta]
+		projection = fields(fields(fields(sf.layout.fields[:scene])[:camera])[:projection])
+		@test projection === fields(holder[:projection]) && projection[:type] == "orthographic"
+		@test settled(sf.plot)
+		# The helper itself: a replaced dict is written in place at every
+		# depth, an alias of it maps to the same kept object, arrays are new.
+		inner = Dict{Symbol, Any}(:a => 1)
+		old = Dict{Symbol, Any}(:c => inner, :m => Dict{Symbol, Any}(:c => inner), :v => [1], :gone => 2)
+		newinner = Dict{Symbol, Any}(:a => 2)
+		newv = [3]
+		new = Dict{Symbol, Any}(:c => newinner, :m => Dict{Symbol, Any}(:c => newinner), :v => newv)
+		meta_old = old[:m]
+		@test PS._fin_keep_container!(old, new, IdDict{Any, Any}()) === old
+		@test old[:c] === inner && inner[:a] == 2 && old[:m] === meta_old && meta_old[:c] === inner
+		@test old[:v] === newv && !haskey(old, :gone)
 	end
 	@testset "#243 (r2): a later shared surface keeps the axis colorscale under the surface default" begin
 		sf = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])

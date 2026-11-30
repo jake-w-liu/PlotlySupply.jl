@@ -873,12 +873,36 @@ function _fin_relayout!(ctx::_FinContext, updates::Dict{Symbol, Any})
 	fields = layout isa Layout ? layout.fields : nothing
 	relayout!(ctx.target, _fin_property_paths(updates))
 	if fields !== nothing && layout.fields !== fields && typeof(layout.fields) === typeof(fields)
-		written = layout.fields
-		empty!(fields)
-		merge!(fields, written)
-		setfield!(layout, :fields, fields)
+		setfield!(layout, :fields, _fin_keep_container!(fields, layout.fields, IdDict{Any, Any}()))
 	end
 	return true
+end
+
+# `old` brought to the contents of `new`, the container `relayout!` wrote in
+# its place, and returned: a dict or attribute the write replaced keeps its
+# identity, at every depth (`coloraxis` and the `meta` that aliases it, not
+# only `fields`), so the user's aliases into the layout stay one object after
+# the call commits (layout_merge_preservation: a kept `fields` holding a new
+# `meta` committed the staged copies the new `meta` held). Anything else
+# (an array, a value) is `new`; `done` maps each new container to its kept one.
+function _fin_keep_container!(old, new, done::IdDict{Any, Any})
+	(old === new || !(new isa Dict || new isa PlotlyBase.PlotlyAttribute)) && return new
+	haskey(done, new) && return done[new]
+	typeof(old) === typeof(new) || return new
+	done[new] = old
+	if new isa PlotlyBase.PlotlyAttribute
+		kept = _fin_keep_container!(old.fields, new.fields, done)
+		kept === old.fields || (old.fields = kept)
+		return old
+	end
+	kept = [k => (haskey(old, k) ? _fin_keep_container!(old[k], v, done) : get(done, v, v)) for (k, v) in new]
+	for k in collect(keys(old))
+		haskey(new, k) || delete!(old, k)
+	end
+	for (k, v) in kept
+		(haskey(old, k) && old[k] === v) || (old[k] = v)
+	end
+	return old
 end
 
 # perf-01: the `relayout!` keys of `updates` (`legend2_x`) as one Dict of
