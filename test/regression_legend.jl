@@ -2318,6 +2318,16 @@ import Dates
 				d = lg(sf)
 				@test d[:xanchor] == "right" && d[:yanchor] == "top"
 				@test PS._finalize_figure!(sf) === false
+				# widened to two columns it fits its cell again and goes back to
+				# the top right corner of the plot area (kept on the paper at
+				# the old width, it is still taken for that position)
+				with_style(() -> figsize!(sf, style; columns = 2), style)
+				@test with_style(() -> PS._finalize_figure!(sf), style) === false
+				b = with_style(() -> export_boxes(sf), style)
+				left = first(sort(b["plots"]; by = first))
+				leg = first(sort(b["legends"]; by = l -> l[2]))                        # the one at the top
+				@test left[3] - 16 <= leg[3] <= left[3] + 0.5
+				@test abs(leg[2] - left[2]) <= 16
 			end
 		end
 	end

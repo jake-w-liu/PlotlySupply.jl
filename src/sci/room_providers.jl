@@ -329,9 +329,9 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Unio
 		# edge is the user's (a tuple position): it is only moved outward.
 		top_y = _legend_placement(:outside_right, xd, yd, inset; figure = false)[:y]
 		# Centred above or below the plot area, or kept on the paper there
-		# (`_lt_on_paper_x`).
+		# (`_lt_on_paper_x`) on the plot area.
 		centred = xanchor == "center" && (abs(x - _lt_mid(xd)) <= tol ||
-			(id !== nothing && abs(x - _lt_on_paper_x(plan, id, _lt_mid(xd), "center")) <= tol))
+			(id !== nothing && _lt_within(x, xd, tol) && _lt_kept_on_paper(x, _lt_mid(xd), "center", tol)))
 		if yanchor == "bottom" && y >= yd[2] - tol && (_lt_within(x, xd, tol) || centred)
 			return (side = :top, box = box, tol = tol, legacy = false, canonical = centred)
 		elseif yanchor == "top" && y <= yd[1] + tol && (_lt_within(x, xd, tol) || centred)
@@ -349,7 +349,7 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Unio
 		# As `_legend_placement` puts it, or kept on the paper
 		# (`_lt_inside_placement`) for a box wider than the room it has there.
 		(abs(want[:x] - x) <= tol ||
-			(id !== nothing && abs(_lt_on_paper_x(plan, id, Float64(want[:x]), want[:xanchor]) - x) <= tol)) || continue
+			(id !== nothing && _lt_kept_on_paper(x, Float64(want[:x]), want[:xanchor], tol))) || continue
 		return (side = :none, position = position)
 	end
 	return nothing
@@ -376,6 +376,19 @@ function _lt_on_paper_x(plan, id::String, x::Float64, anchor)
 	w < 1 || return x
 	lo, hi = anchor == "right" ? (w, 1.0) : anchor == "left" ? (0.0, 1.0 - w) : (w / 2, 1.0 - w / 2)
 	return lo <= x <= hi ? x : round(clamp(x, lo, hi); digits = 6)
+end
+
+# Whether paper `x` of a legend anchored at `anchor` is `want` (where
+# `_legend_placement` puts it) moved along its edge towards the inside of
+# the paper, as `_lt_on_paper_x` moves a box that reaches past the paper:
+# right of `want` for a right-anchored box, left of it for a left-anchored
+# one, between it and the middle of the paper for a centred one. The amount
+# depends on the plot width the box was kept on, which a resize changes, so
+# any such `x` is taken for the position (its `y` and anchors match exactly).
+function _lt_kept_on_paper(x::Float64, want::Float64, anchor, tol::Float64)
+	anchor == "right" && return want - tol <= x <= 1 + tol
+	anchor == "left" && return -tol <= x <= want + tol
+	return min(want, 0.5) - tol <= x <= max(want, 0.5) + tol
 end
 
 # `_legend_placement` of legend `id` at inside position `position` of plot
@@ -541,47 +554,43 @@ end
 #
 # A container-referenced figure title with `title.automargin` that these
 # providers do not give a band (`_lt_title_decoration!`: nothing of ours at
-# the top of the figure, a one-line title), and an `:outside_bottom` figure
-# legend under the x axes without captions (`_lt_caption_decorations!`):
-# plotly.js pushes the top and bottom margins for them while drawing. The
-# plan estimated its plot px without those pushes, so every px of room the
-# providers and the colorbars took was converted to paper on a plot region
-# taller than the one drawn: under :ieee (336 x 252) a figure title and a
-# bottom figure legend left 153 of the 201 px planned, the 100 px planned
-# between two rows were drawn as 76, and a column legend below a cell lay on
-# the plot of the cell below. They are requested at the figure edge as
-# pushed (`margin_pushed`: the engine raises no margin for them, and
-# `_lt_hold_pushed_margins!` holds none: plotly.js pushes and gives back),
-# so the margins of the plan grow by them (`_room_edge_needs`). Only while
-# something takes room (a request of the colorbars or of these providers):
-# a figure without decorations is not solved. Role `:pushed`: nothing is
-# placed for them.
+# the top of the figure, a one-line title): plotly.js reserves the top
+# margin for it while drawing (its `_reservedMargin`, on top of the layout
+# margin). The plan estimated its plot px without it, so every px of room
+# the providers and the colorbars took was converted to paper on a plot
+# region taller than the one drawn: under :ieee (336 x 252) a figure title
+# and a bottom figure legend left 153 of the 201 px planned, the 100 px
+# planned between two rows were drawn as 76, and a column legend below a
+# cell lay on the plot of the cell below. The title band is requested at the
+# top of the figure as pushed (`margin_pushed`: the engine raises no margin
+# for it, and `_lt_hold_pushed_margins!` holds none: plotly.js reserves and
+# gives back), so the top margin of the plan grows by it
+# (`_room_edge_needs`). The engine grows a positive margin to the need plus
+# `_FIN_AUTOMARGIN_EXTRA`, which plotly.js does not add to a reserved band:
+# the plan holds up to that much more than is drawn (more room between the
+# rows, never less). Only while something takes room (a request of the
+# colorbars or of these providers): a figure without decorations is not
+# solved. Role `:pushed`: nothing is placed for it.
+#
+# An `:outside_bottom` figure legend is reserved the same way, but its band
+# is not requested: the layout margin the legend's own placement wrote
+# (`set_legend!`) already holds part of it, which this model cannot tell
+# apart (the gallery's mdd_regimes: requested in full, the plan was 23 px
+# short of the drawn plot height and moved two fitting inside legends below
+# their cells).
 const _LT_PUSHED_PREFIX = "pushed:"
 
 function _lt_pushed_decorations!(out, plan)
 	(isempty(out) && !any(r -> r.owner === :colorbar, plan.requests)) && return out
-	if !any(d -> d.role === :figure_title, out)
-		d = _lt_title_dict(plan)
-		if d !== nothing && get(d, :automargin, false) === true && get(d, :yref, "container") == "container"
-			pad = _symbol_dict(get(d, :pad, nothing))
-			band = something(_legend_real(get(pad, :t, nothing)), 0.0) +
-				_text_extent(d[:text], _legend_title_font_size(plan.p, d))[2] + _TEXT_PANEL_GAP +
-				something(_legend_real(get(pad, :b, nothing)), 0.0)
-			band > 0 && push!(out, _LtDecor(_LT_PUSHED_PREFIX * "figure_title", :figure, :top, band, _LT_ORDER_TITLE,
-				false, true, :pushed, "title", nothing))
-		end
-	end
-	if !any(d -> d.role === :bottom_figure_legend, out) && get(plan.layout.fields, :showlegend, nothing) !== false
-		legend = _lt_bottom_figure_legend(plan)
-		if legend !== nothing
-			# plotly.js reserves its height plus `y` x the figure height.
-			y = something(_lt_real(get(_lt_legend_box(plan, legend), :y, nothing)), 0.0)
-			px = _lt_legend_depth(plan, legend, :bottom)
-			px > 0 && (px += y * plan.H)
-			px > 0 && push!(out, _LtDecor(_LT_PUSHED_PREFIX * "figure_legend:" * legend, :figure, :bottom, px,
-				_LT_ORDER_LEGEND, false, true, :pushed, legend, nothing))
-		end
-	end
+	any(d -> d.role === :figure_title, out) && return out
+	d = _lt_title_dict(plan)
+	(d !== nothing && get(d, :automargin, false) === true && get(d, :yref, "container") == "container") || return out
+	pad = _symbol_dict(get(d, :pad, nothing))
+	band = something(_legend_real(get(pad, :t, nothing)), 0.0) +
+		_text_extent(d[:text], _legend_title_font_size(plan.p, d))[2] + _TEXT_PANEL_GAP +
+		something(_legend_real(get(pad, :b, nothing)), 0.0)
+	band > 0 && push!(out, _LtDecor(_LT_PUSHED_PREFIX * "figure_title", :figure, :top, band, _LT_ORDER_TITLE,
+		false, true, :pushed, "title", nothing))
 	return out
 end
 
