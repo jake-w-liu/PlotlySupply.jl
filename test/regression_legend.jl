@@ -1179,7 +1179,9 @@ import Dates
 		@test count(d -> d.role in (:cell_legend, :inside_legend), decorations) == 9
 		first_call = PS._lt_legend_assignment(plan)
 		@test first_call !== nothing && length(first_call[1]) == 9
-		@test PS._lt_legend_assignment(plan) === first_call        # the memo, not a recomputation
+		# asked again it is the same answer and is not recomputed
+		@test PS._lt_legend_assignment(plan) == first_call
+		@test (@allocated PS._lt_legend_assignment(plan)) < 1000
 		# the box size is memoized: asked again it is the same and costs nothing
 		# (a plan without the memo allocates 13.8 kB for it)
 		@test PS._lt_box_size(plan, "legend") == PS._lt_box_size(plan, "legend")
@@ -2247,5 +2249,76 @@ import Dates
 		b = with_style(() -> export_boxes(f), :ieee)
 		@test length(b["ann"]) == 3 && all(a -> on_page(a, b), b["ann"])
 		@test !any(overlaps(b["ann"][i], b["ann"][j]) for i in 1:3, j in 1:3 if i < j)
+	end
+
+	@testset "r2 layout-fuzz-r2-08: a cell legend below its cell keeps clear of the cell below (rendered)" begin
+		# A figure title and an :outside_bottom figure legend: plotly.js pushes
+		# the margins for them; planned without those pushes the room between
+		# the rows was drawn 24 % short and the legend lay on the next plot.
+		x = collect(range(0, 1; length = 12))
+		ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:2]
+		xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 10))
+		Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+		for style in (:ieee, :aps, :nature, :elsevier)
+			sf = with_style(style) do
+				sf = subplots(2, 1; sync = false)
+				plot_scatter!(sf, x, ys; row = 1, col = 1, mode = "lines+markers",
+					legend = ["series 1", "series 2 a long legend entry name"], xlabel = "\$\\omega / \\omega_0\$", ylabel = "y")
+				plot_heatmap!(sf, xx, yy, Z; row = 2, col = 1, colorbar_title = "intensity", xlabel = "time t (s)")
+				legend_entry!(sf, "model"; legend_target = :figure, color = "red")
+				set_legend!(sf; legend_target = :figure, position = :outside_bottom)
+				title!(sf, "Figure title")
+				sf
+			end
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			@test get(lg(sf), :orientation, "v") == "v" && lg(sf)[:yanchor] == "top"     # a column below its cell
+			b = with_style(() -> export_boxes(sf), style)
+			top, bottom = sort(b["plots"]; by = q -> q[2])
+			leg = first(l for l in b["legends"] if l[2] > top[4])                       # the cell legend
+			@test leg[4] <= bottom[2] + 0.5                                             # above the cell below
+			@test leg[2] >= maximum(t[4] for t in b["xtitle"] if t[2] < bottom[2]) - 0.5  # under its x title
+			# the colorbar's box takes in its 10 px x padding, which the :elsevier
+			# legend reaches 1 px into (the drawn bar starts 9 px right of it)
+			@test filter(d -> !occursin("colorbar", d), layout_defects(b)) == String[]
+			cb = only(b["colorbars"])
+			@test leg[3] <= cb[1] + 1.5
+		end
+	end
+
+	@testset "r2 layout-fuzz-r2-09 / r2-07: a cell legend wider than its cell stays on the paper, the plots keep their size (rendered)" begin
+		# plotly.js pushes the margins for a legend box past the paper edge:
+		# an :aps legend at the top right of the left cell, wider than the cell,
+		# drew both plot areas 29 px wide (x titles over each other); a column
+		# centred below the right cell pushed the right margin.
+		x = collect(range(0, 1; length = 12))
+		ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:3]
+		for style in (:aps, :ieee), place in (true, false)
+			sf = with_style(style) do
+				sf = subplots(1, 2; sync = false, shared_yaxes = true)
+				plot_scatter!(sf, x, ys; row = 1, col = 1, mode = "lines+markers",
+					legend = ["series 1", "series 2 measured", "series 3 a long legend entry name"])
+				xlabel!(sf, "time t (s)"; row = 1, col = 1)
+				place && set_legend!(sf; row = 1, col = 1, position = :topright, title = "Legend")
+				plot_scatter!(sf, x, ys; row = 1, col = 2, mode = "lines+markers",
+					legend = ["series 1 a long legend entry name", "series 2 measured", "series 3 a long legend entry name"])
+				xlabel!(sf, "time t (s)"; row = 1, col = 2)
+				sf
+			end
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			b = with_style(() -> export_boxes(sf), style)
+			W = b["W"]
+			# the plot areas keep their size: each cell's domain is 0.45 of the
+			# plot width, drawn at 0.39 to 0.42 of the figure width here (29 px of
+			# 325 under :aps when the legend pushed the margins)
+			@test length(b["plots"]) == 2 && all(q -> q[3] - q[1] >= 0.35W, b["plots"])
+			@test all(l -> l[1] >= -0.5 && l[3] <= W + 0.5, b["legends"])
+			@test !overlaps(b["xtitle"][1], b["xtitle"][2])
+			if place
+				# the user's legend overflows into the next cell, at the top right
+				d = lg(sf)
+				@test d[:xanchor] == "right" && d[:yanchor] == "top"
+				@test PS._finalize_figure!(sf) === false
+			end
+		end
 	end
 end
