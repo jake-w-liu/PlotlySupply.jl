@@ -2557,15 +2557,18 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# 13.5 px short of a wide field whose plot came out 3.6 px taller). The
 	# vertical margins are written as the plan estimated them, so plotly
 	# (which takes the larger of a margin and its push) draws that height.
-	# So for a vertical bar hugging a fitted field: its length is a share of
-	# the plot height plotly draws, and a field narrower than its cell keeps
-	# the fitted height whatever that is (layout-fuzz-r2-04: under :ieee a
-	# cell title and y title left the plot height 9 px past the estimate on
-	# each side, and the bar ran 9 px past the field at both ends).
-	if !isempty(fits) && (any(r -> r.owner === :colorbar && r.side === :bottom &&
-			any(k -> k[1] === r.area, keys(fits)), plan.requests) ||
-			any(fit -> any(item -> _fin_bar_vertical(item.bar), fit.hug), values(fits)))
-		for letter in (:t, :b)
+	# So, at the top, for a vertical bar hugging a fitted field: its length
+	# is a share of the plot height plotly draws, while the field keeps the
+	# fitted height (layout-fuzz-r2-04: under :ieee the push of a cell title
+	# left the plot taller than the estimate, and the bar ran 9 px past the
+	# field at both ends). The bottom margin stays plotly's: written as the
+	# generous x label estimate, it left a blank band under the x title and a
+	# field 7 px shorter (vm-08).
+	bottom_bar = !isempty(fits) && any(r -> r.owner === :colorbar && r.side === :bottom &&
+		any(k -> k[1] === r.area, keys(fits)), plan.requests)
+	side_bar = !isempty(fits) && any(fit -> any(item -> _fin_bar_vertical(item.bar), fit.hug), values(fits))
+	if bottom_bar || side_bar
+		for letter in (bottom_bar ? (:t, :b) : (:t,))
 			est = Float64(getfield(plan.margins, letter))
 			current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
 			_fin_isfinite_real(current) || continue
