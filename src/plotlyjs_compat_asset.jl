@@ -169,15 +169,21 @@ const _PLOTLYJS_CONTOUR_GAP_CLIP_REPLACEMENT =
 # across its edge. Before the lines are labelled, the gap region (the same
 # level-0.9 contour of the data mask that clipGaps draws) is built as a path
 # in plotly's hidden tester svg, and every location plotly's label search
-# picks is tested at 1 px steps over the label's rotated box (inset 0.5 px):
-# a location whose box reaches into the gap is kept as a placeholder, so the
+# picks is tested at 1 px steps over the label's rotated box (inset 0.5 px),
+# lengthened along its line by the label height at each end: a label must
+# leave at least that much line between itself and a gap, because a stub of
+# a few px between a hole and a label reads as a minus sign ("-0.5" for
+# "0.5"). The lengthening is not tested beyond the data's outer edge (the
+# perimeter): plotly's own edge cost places labels there, as without gaps.
+# A location whose lengthened box reaches into the gap is kept as a
+# placeholder, so the
 # search moves on along the line (its cost rises near every label already
 # placed), but it is neither drawn nor cut out of the line. A trace without
 # gaps (or without labels) is labelled exactly as before.
 const _PLOTLYJS_CONTOUR_GAP_TEST_SEAM =
 	raw"""}(s,P,I,T),function(t,r,o,s,l){var c=o._context.staticPlot,u=i.ensureSingle(t,"g","contourlines")"""
 const _PLOTLYJS_CONTOUR_GAP_TEST_REPLACEMENT =
-	raw"""}(s,P,I,T),y._psGap=function(){if(!1!==x.connectgaps||!T.showlabels||!x._emptypoints||!x._emptypoints.length)return null;var p={level:.9,crossings:{},starts:[],edgepaths:[],paths:[],xaxis:l,yaxis:c,x:y.x,y:y.y,z:_(y),smoothing:0};h([p]),f([p]),m([p],{type:"levels"});var d=(p.prefixBoundary?"M"+I.join("L")+"Z":"")+v(p,I);if(!d)return null;var e=a.tester.append("path").attr("d",d).node();if("function"!=typeof e.isPointInFill||!e.ownerSVGElement)return e.parentNode.removeChild(e),null;var q=e.ownerSVGElement.createSVGPoint(),g=function(t,r,n,i,o){var a=Math.cos(n),s=Math.sin(n),l=Math.max(0,i/2-.5),c=Math.max(0,o/2-.5),u=Math.ceil(2*l)+1,h=Math.ceil(2*c)+1;for(var f=0;f<u;f++)for(var p=0;p<h;p++){var d=u>1?2*l*f/(u-1)-l:0,m=h>1?2*c*p/(h-1)-c:0;if(q.x=t+d*a-m*s,q.y=r+d*s+m*a,!e.isPointInFill(q))return!0}return!1};return g.el=e,g}(),function(t,r,o,s,l){var c=o._context.staticPlot,u=i.ensureSingle(t,"g","contourlines")"""
+	raw"""}(s,P,I,T),y._psGap=function(){if(!1!==x.connectgaps||!T.showlabels||!x._emptypoints||!x._emptypoints.length)return null;var p={level:.9,crossings:{},starts:[],edgepaths:[],paths:[],xaxis:l,yaxis:c,x:y.x,y:y.y,z:_(y),smoothing:0};h([p]),f([p]),m([p],{type:"levels"});var d=(p.prefixBoundary?"M"+I.join("L")+"Z":"")+v(p,I);if(!d)return null;var e=a.tester.append("path").attr("d",d).node();if("function"!=typeof e.isPointInFill||!e.ownerSVGElement)return e.parentNode.removeChild(e),null;var q=e.ownerSVGElement.createSVGPoint(),_x0=1/0,_x1=-1/0,_y0=1/0,_y1=-1/0;I.forEach((function(t){t[0]<_x0&&(_x0=t[0]),t[0]>_x1&&(_x1=t[0]),t[1]<_y0&&(_y0=t[1]),t[1]>_y1&&(_y1=t[1])}));var g=function(t,r,n,i,o){var a=Math.cos(n),s=Math.sin(n),b=Math.max(0,i/2-.5),l=b+o,c=Math.max(0,o/2-.5),u=Math.ceil(2*l)+1,h=Math.ceil(2*c)+1;for(var f=0;f<u;f++)for(var p=0;p<h;p++){var d=u>1?2*l*f/(u-1)-l:0,m=h>1?2*c*p/(h-1)-c:0;if(q.x=t+d*a-m*s,q.y=r+d*s+m*a,!(Math.abs(d)>b&&(q.x<_x0||q.x>_x1||q.y<_y0||q.y>_y1))&&!e.isPointInFill(q))return!0}return!1};return g.el=e,g}(),function(t,r,o,s,l){var c=o._context.staticPlot,u=i.ensureSingle(t,"g","contourlines")"""
 const _PLOTLYJS_CONTOUR_GAP_LABEL_SEAM =
 	raw"""for(var n=Math.min(Math.ceil(t.len/B),g.LABELMAX),a=0;a<n;a++){var o=e.findBestTextLocation(this,t,r,x,R);if(!o)break;e.addLabelData(o,r,x,v)}}))})),b.remove(),e.drawLabels(y,x,o,m,p?v:null)}"""
 const _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT =

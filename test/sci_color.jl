@@ -983,3 +983,23 @@ end
 		@test four < 8 * one
 	end
 end
+
+@testset "v8 r2 axes-style: colorbar labels of non-decade and subnormal values (errors-inputs-r2-01 reverify)" begin
+	P = PlotlySupply
+	# The 10^t of a huge linear tick is Inf and of a tick far below zero 0.0:
+	# `_cbar_slot_norm` asks whether such a tick reads as a log label;
+	# round(Int, log10(Inf)) raised InexactError.
+	@test P._log_tick_label(Inf) == "∞"
+	@test P._log_tick_label(0.0) == "0"
+	@test P._log_tick_label(-2.0) == "−2"
+	@test P._log_tick_label(NaN) == "NaN"
+	@test P._log_tick_label(10.0^1e17) != P._format_colorbar_number(1e17)
+	@test P._log_tick_label(1e17) == "10<sup>17</sup>"
+	@test P._log_tick_label(1e-308) == "10<sup>−308</sup>"
+	# Subnormal values: exp10 of their exponent underflows ("Inf×10⁻³²³").
+	@test P._format_colorbar_number(5e-324) == "4.941×10<sup>−324</sup>"
+	@test P._format_colorbar_number(1e-320) == "10<sup>−320</sup>"
+	@test P._format_colorbar_number(2.2e-308) == "2.2×10<sup>−308</sup>"
+	@test P._format_colorbar_number(9.99e-301) == "9.99×10<sup>−301</sup>"
+	@test P._format_colorbar_number(floatmax(Float64)) == "1.798×10<sup>308</sup>"
+end

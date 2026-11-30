@@ -1386,4 +1386,34 @@ end
 	@test limits(f) == (-1e304, 1e304)
 	@test length(fills(f)) == 2
 	@test !_M2._finalize_figure!(f)
+	# The single tick of a huge constant field is a linear bar tick:
+	# shared_colorbar! read it as a log label and raised InexactError
+	# (10^1e17 = Inf; reverify of errors-inputs-r2-01).
+	shared = (
+		("pcolormesh alone", sf -> plot_pcolormesh!(sf, 0:2, 0:2, fill(1e17, 2, 2); row = 1, col = 1), 1e17, 1e17),
+		("pcolormesh + heatmap", sf -> (plot_pcolormesh!(sf, 0:2, 0:2, fill(1e17, 2, 2); row = 1, col = 1);
+			plot_heatmap!(sf, [1.0 2; 3 4]; row = 1, col = 2)), 1.0, 1e17),
+		("polygons + polygons", sf -> (plot_polygons!(sf, xs, ys, [1e17, 1e17]; row = 1, col = 1);
+			plot_polygons!(sf, xs, ys, [1.0, 2.0]; row = 1, col = 2)), 1.0, 1e17),
+		("polygons 1..2 first", sf -> (plot_polygons!(sf, xs, ys, [1.0, 2.0]; row = 1, col = 1);
+			plot_polygons!(sf, xs, ys, [1e17, 1e17]; row = 1, col = 2)), 1.0, 1e17),
+		("two constants", sf -> (plot_polygons!(sf, xs, ys, [1e17, 1e17]; row = 1, col = 1);
+			plot_polygons!(sf, xs, ys, [2e17, 2e17]; row = 1, col = 2)), 1e17, 2e17),
+	)
+	for (tag, build!, lo, hi) in shared
+		for st in (:default, :ieee)
+			sf = with_style(st) do
+				sf = subplots(1, tag == "pcolormesh alone" ? 1 : 2; sync = false)
+				build!(sf)
+				sf
+			end
+			@test with_style(() -> shared_colorbar!(sf), st) === sf
+			@test with_style(() -> !_M2._finalize_figure!(sf), st)
+			ca = _M2._cmn_plot(sf).layout.fields[:coloraxis]
+			cmin, cmax = _M2._cmn_mapping_get(ca, :cmin), _M2._cmn_mapping_get(ca, :cmax)
+			@test (tag, cmin <= lo && hi <= cmax && isfinite(cmin) && isfinite(cmax)) == (tag, true)
+			svg = String(savefig(sf; format = "svg"))
+			@test occursin("cboutline", svg)
+		end
+	end
 end

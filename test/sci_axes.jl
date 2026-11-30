@@ -2984,6 +2984,76 @@ const _R2AX_LABELS_JS = """
 	end
 end
 
+# Page-px points beside every contour label, beyond each end of its box (in
+# its rotated frame): from the box end out to 0.9 label heights along it,
+# 0.4 label heights to either side of its axis (the patch keeps one label
+# height of line clear of a gap at each end; the margins absorb rounding).
+const _R2AX_LABEL_ENDS_JS = """
+	const fl = gd._fullLayout, R = gd.querySelector('.main-svg').getBoundingClientRect(), out = [];
+	gd.querySelectorAll('g.contourlabels text').forEach(function(t) {
+		const b = t.getBBox(), m = t.getScreenCTM(), cx = b.x + b.width / 2, cy = b.y + b.height / 2, pts = [];
+		for (let k = 1; k <= 12; k++) {
+			const d = b.width / 2 + 0.9 * b.height * k / 12;
+			for (let j = -2; j <= 2; j++) {
+				const e = 0.4 * b.height * j / 2;
+				for (const s of [-1, 1]) { const p = new DOMPoint(cx + s * d, cy + e).matrixTransform(m); pts.push([p.x - R.left, p.y - R.top]); }
+			}
+		}
+		out.push({text: t.textContent, pts: pts});
+	});
+	const ax = {};
+	Object.keys(fl).forEach(function(k) { if (/^[xy]axis\\d*\$/.test(k)) { const a = fl[k]; ax[k] = {off: a._offset, len: a._length, range: a.range}; } });
+	return {labels: out, axes: ax};
+"""
+
+@testset "v8 r2 axes-style: contour labels keep a label height of line clear of a gap (D23 stub, rendered)" begin
+	# A label placed right beside a NaN hole left a 2-3 px stub of its line
+	# between the hole and the label: "0.5" read as "-0.5" (reverify D23).
+	xs = range(0, 4; length = 81); ys = range(0, 2; length = 41)
+	G = [sin(2x) * cos(3y) for x in xs, y in ys]
+	for i in eachindex(xs), j in eachindex(ys)
+		hypot(xs[i] - 2, ys[j] - 1) < 0.35 && (G[i, j] = NaN)
+	end
+	cases = Any[]
+	for st in (:nature, :ieee, :default)
+		sf = with_style(st) do
+			sf = subplots(2, 2)
+			plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+			plot_contour!(sf, xs, ys, G; row = 2, col = 2, coloring = "lines", showlabels = true, levels = [-0.5, 0.0, 0.5])
+			sf
+		end
+		push!(cases, ("$st cell (2,2)", st, sf, "xaxis4", "yaxis4"))
+	end
+	push!(cases, ("aps single", :aps,
+		with_style(() -> plot_contour(xs, ys, G; coloring = "lines", showlabels = true, levels = [-0.5, 0.0, 0.5]), :aps),
+		"xaxis", "yaxis"))
+	for (tag, st, fig, xk, yk) in cases
+		@test with_style(() -> !_AX._finalize_figure!(fig), st)
+		res = _r2ax_eval(fig, _R2AX_LABEL_ENDS_JS)
+		xa, ya = res["axes"][xk], res["axes"][yk]
+		tox(px) = xa["range"][1] + (px - xa["off"]) / xa["len"] * (xa["range"][2] - xa["range"][1])
+		toy(py) = ya["range"][1] + (ya["off"] + ya["len"] - py) / ya["len"] * (ya["range"][2] - ya["range"][1])
+		# The gap as drawn: where the data mask (1 with data, 0 at NaN),
+		# interpolated, is below plotly's 0.9 level (contour clipGaps).
+		function in_gap(sx, sy)
+			i = searchsortedlast(xs, sx); j = searchsortedlast(ys, sy)
+			(1 <= i < length(xs) && 1 <= j < length(ys)) || return false
+			tx = (sx - xs[i]) / (xs[i + 1] - xs[i]); ty = (sy - ys[j]) / (ys[j + 1] - ys[j])
+			m(a, b) = isnan(G[a, b]) ? 0.0 : 1.0
+			return (1 - tx) * (1 - ty) * m(i, j) + tx * (1 - ty) * m(i + 1, j) +
+				(1 - tx) * ty * m(i, j + 1) + tx * ty * m(i + 1, j + 1) < 0.9
+		end
+		n = 0
+		for label in res["labels"]
+			n += 1
+			hits = count(p -> in_gap(tox(p[1]), toy(p[2])), label["pts"])
+			hits == 0 || @info "D23 stub" tag label["text"] hits
+			@test (tag, label["text"], hits) == (tag, label["text"], 0)
+		end
+		@test n >= 4
+	end
+end
+
 @testset "v8 r2 axes-style: log contour labels show data values (numerics-03, rendered)" begin
 	x = collect(range(0, 3; length = 61)); y = collect(range(0, 1; length = 21))
 	U = [exp10(a - 2) for a in x, b in y]            # 0.01 .. 10

@@ -1041,7 +1041,9 @@ function _format_colorbar_number(v::Float64)
 		return sign * (isinteger(a) ? string(Int(a)) : string(a))
 	end
 	exponent = floor(Int, log10(a))
-	mantissa = round(a / exp10(exponent); sigdigits = 4)
+	# exp10 of an exponent below the normal range underflows to 0 or loses
+	# digits (5e-324 gave "Inf×10⁻³²³"): such values are scaled up first.
+	mantissa = round(exponent < -300 ? (a * 1e300) / exp10(exponent + 300) : a / exp10(exponent); sigdigits = 4)
 	if mantissa >= 10
 		mantissa /= 10
 		exponent += 1
@@ -1133,8 +1135,11 @@ end
 # Label of a tick at data value `v` on a log colorbar: exact decades are
 # written as plotly writes the decades of a log axis ("1", "10",
 # "10<sup>k</sup>" with U+2212; HTML, no MathJax needed); other values use the
-# compact form.
+# compact form. A value that is no positive finite number (the 10^t of a
+# huge linear tick in `_cbar_slot_norm` is Inf; a tick far below zero gives
+# 0.0) is no decade and takes the compact form too.
 function _log_tick_label(v::Float64)
+	(isfinite(v) && v > 0) || return _format_colorbar_number(v)
 	exponent = log10(v)
 	k = round(Int, exponent)
 	isapprox(exponent, k; atol = 1e-9) && return _colour_power_text("1", k)

@@ -1524,9 +1524,11 @@ end
 		explicit = minimum(_ -> @allocated(plot_histogram(v; bins = (-5, 5, 0.1))), 1:3)
 		logaxis = minimum(_ -> @allocated(plot_histogram(vp; xscale = "log")), 1:3)
 		# df57553: 76 and 117 B per sample (four boxed allocations each); the
-		# typed counting loop leaves the copies of the samples (8-56 B).
+		# typed counting loop leaves one typed copy of the samples (8 B) and,
+		# for automatic log bins, the sort of their log10 (12 B; f832ace kept
+		# three more copies: 61 B).
 		@test explicit / length(v) < 24
-		@test logaxis / length(vp) < 80
+		@test logaxis / length(vp) < 32
 		counts = zeros(10); positions = collect(range(0.05, 0.95; length = 1000))
 		many = collect(range(0.05, 0.95; length = 100_000))
 		kernel(c, p) = @allocated PlotlySupply._stats_count_bins!(c, p, 0.0, 0.1, 10, true)
@@ -1570,11 +1572,25 @@ end
 			("box", () -> plot_box(samples; legend = "b"), () -> plot_box(samples)),
 			("error_y", () -> plot_scatter(x, y; error_y = abs.(y), legend = "e"), () -> plot_scatter(x, y; error_y = abs.(y))),
 		)
+		# Bytes per element the legend scoring adds: typed working buffers
+		# only (the bar rectangles, 32 B, and one buffer of the positions,
+		# 8 B; the error-bar ends, 40 B). f832ace: 143, 25 and 156 B (filtered
+		# copies, a hash set of the positions, broadcast temporaries).
+		byte_bounds = Dict("bar" => 64, "box" => 40, "error_y" => 96)
 		for (name, with_legend, without) in cases
 			count = minimum(_ -> Base.gc_alloc_count(@timed(with_legend()).gcstats), 1:2)
 			base = minimum(_ -> Base.gc_alloc_count(@timed(without()).gcstats), 1:2)
 			# df57553: 4-24 allocations per element in the legend scoring.
 			@test (name, (count - base) / n < 0.1) == (name, true)
+			bytes = minimum(_ -> @allocated(with_legend()), 1:2) - minimum(_ -> @allocated(without()), 1:2)
+			@test (name, bytes / n < byte_bounds[name]) == (name, true)
 		end
+		# A named bar appended to a figure of n bars rescores the figure
+		# without copies per bar beyond those buffers (f832ace: 383 B per bar).
+		fig = plot_bar(x, y; legend = "b")
+		plot_bar!(deepcopy(fig), [1.0, 2.0], [1.0, 2.0]; legend = "c")
+		appended = minimum(_ -> @allocated(plot_bar!(deepcopy(fig), [1.0, 2.0], [1.0, 2.0]; legend = "c")), 1:2) -
+			minimum(_ -> @allocated(deepcopy(fig)), 1:2)
+		@test appended / n < 128
 	end
 end

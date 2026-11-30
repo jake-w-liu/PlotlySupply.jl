@@ -11036,7 +11036,35 @@ function _scat_legend_errors(error, n::Int)
 	minus = _cmn_mapping_get(error, :symmetric) === false ?
 		_cmn_mapping_get(error, :arrayminus) : plus
 	minus isa AbstractVector || (minus = plus)
-	return _scat_legend_error_values(minus, n), _scat_legend_error_values(plus, n)
+	plus_values = _scat_legend_error_values(plus, n)
+	return (minus === plus ? plus_values : _scat_legend_error_values(minus, n)), plus_values
+end
+
+# Whether `_scat_legend_errors` reads error bars from `error` (without
+# building them).
+function _scat_legend_has_errors(error)
+	error === nothing && return false
+	_cmn_mapping_get(error, :visible) === false && return false
+	return _cmn_mapping_get(error, :array) isa AbstractVector
+end
+
+# The error-bar ends of the `n` points `xs`, `ys` written to `px`, `py` from
+# `offset + 1`: the lower ends (`v - minus`), then the upper ends
+# (`v + plus`), on y (`on_y`) or on x. A function barrier over typed buffers.
+function _scat_legend_error_points!(px::Vector{Float64}, py::Vector{Float64}, offset::Int,
+	xs::Vector{Float64}, ys::Vector{Float64}, minus::Vector{Float64}, plus::Vector{Float64}, on_y::Bool)
+	n = length(minus)
+	for i in 1:n
+		x, y = xs[i], ys[i]
+		if on_y
+			px[offset + i], py[offset + i] = x, y - minus[i]
+			px[offset + n + i], py[offset + n + i] = x, y + plus[i]
+		else
+			px[offset + i], py[offset + i] = x - minus[i], y
+			px[offset + n + i], py[offset + n + i] = x + plus[i], y
+		end
+	end
+	return nothing
 end
 
 # mres-03: the `n` error-bar lengths of `v` (0 where `v` has no finite real
@@ -11486,14 +11514,24 @@ function _scat_legend_per_point(field, index::Int, default::Float64)
 end
 
 # Least distance between the distinct finite `positions` (plotly.js `dPos`,
-# 1 for a single position).
-function _scat_legend_slot(positions)
-	sorted = sort!(unique!(filter(isfinite, collect(Float64, positions))))
-	slot = Inf
-	for index in 2:length(sorted)
-		slot = min(slot, sorted[index] - sorted[index - 1])
+# 1 for a single position). `positions` is the caller's own buffer: it is
+# reordered in place (mres-03: a filtered copy and a hash set of a million
+# bar positions cost 40-60 B per bar).
+function _scat_legend_slot(positions::Vector{Float64})
+	kept = 0
+	for value in positions
+		isfinite(value) || continue
+		kept += 1
+		positions[kept] = value
 	end
-	return isfinite(slot) && slot > 0 ? slot : 1.0
+	resize!(positions, kept)
+	sort!(positions; alg = QuickSort)
+	slot = Inf
+	for index in 2:kept
+		gap = positions[index] - positions[index - 1]
+		gap > 0 && gap < slot && (slot = gap)
+	end
+	return isfinite(slot) ? slot : 1.0
 end
 
 # Default bar, box and violin gaps of plotly.js 2.35.2 (`bargap` 0.2,
@@ -11577,6 +11615,8 @@ function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64},
 	stacked::Dict{Tuple{Symbol, Symbol, Float64}, Tuple{Float64, Float64}}, g::_ScatLegendBlockGeometry,
 	values, positions, horizontal::Bool, pos_key::Symbol, val_key::Symbol, base_field, width_field, offsets, error)
 	n = min(length(values), length(positions))
+	sizehint!(us, length(us) + 2n)
+	sizehint!(vs, length(vs) + 2n)
 	for index in 1:n
 		position, value = Float64(positions[index]), Float64(values[index])
 		(isfinite(position) && isfinite(value)) || continue
@@ -11689,7 +11729,7 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 	xpadded = false
 	xzero = false
 	# Positions of every block per (type, position axis): the slot width.
-	slots = Dict{Tuple{String, Symbol}, Vector{Float64}}()
+	slots = Dict{Tuple{String, Symbol}, Vector{Vector{Float64}}}()
 	# Groups per (type, position axis): offsetgroup (or trace) => index.
 	groups = Dict{Tuple{String, Symbol}, Dict{Any, Int}}()
 	parsed = Vector{Any}(undef, length(blocks))
@@ -11717,7 +11757,7 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		positions === nothing && return false, xpadded, xzero
 		type == "violin" && val_axis.kind === :log && return false, xpadded, xzero
 		family = (type, pos_key)
-		append!(get!(Vector{Float64}, slots, family), positions)
+		push!(get!(Vector{Vector{Float64}}, slots, family), positions)
 		members = get!(Dict{Any, Int}, groups, family)
 		group = something(get(fields, :offsetgroup, nothing), number)
 		haskey(members, group) || (members[group] = length(members))
@@ -11726,6 +11766,18 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 	# Running sums of stacked bars per (position axis, value axis, position):
 	# above and below the base for "relative", one signed sum for "stack".
 	stacked = Dict{Tuple{Symbol, Symbol, Float64}, Tuple{Float64, Float64}}()
+	# One slot width per family, from one buffer of all its positions (sorted
+	# in place; the parts may be the traces' own vectors).
+	slot_widths = Dict{Tuple{String, Symbol}, Float64}()
+	for (family, parts) in slots
+		buffer = Vector{Float64}(undef, sum(length, parts))
+		at = 1
+		for part in parts
+			copyto!(buffer, at, part, 1, length(part))
+			at += length(part)
+		end
+		slot_widths[family] = _scat_legend_slot(buffer)
+	end
 	for (number, (fields, type, ykey)) in enumerate(blocks)
 		horizontal, pos_key, val_key, log_values, pos_log, values, positions, group = parsed[number]
 		gap_key, gap_default, mode_key, mode_default = _SCAT_LEGEND_BLOCK_LAYOUT[type]
@@ -11736,7 +11788,7 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		family = (type, pos_key)
 		geometry = _ScatLegendBlockGeometry(
 			mode,
-			Float64(_scat_legend_slot(slots[family]) * (1 - clamp(gap, 0.0, 1.0))),
+			Float64(slot_widths[family] * (1 - clamp(gap, 0.0, 1.0))),
 			Int(group),
 			length(groups[family]),
 			Bool(log_values),
@@ -11840,27 +11892,26 @@ function _scat_legend_scores(
 		shape = shape isa AbstractString ? String(shape) : "linear"
 		# plotly.js 2.35.2 scatter `calcAxisExpansion`: the x extremes are padded
 		# with y error bars, or with markers or text unless the trace fills to y = 0.
-		xpadded |= _scat_legend_errors(get(fields, :error_y, nothing), n) !== nothing ||
+		xpadded |= _scat_legend_has_errors(get(fields, :error_y, nothing)) ||
 			(fill != "tozeroy" && (occursin("markers", mode) || occursin("text", mode)))
 		# Error-bar ends count as points (on linear axes; log axes keep the
-		# points only).
-		extra_x, extra_y = Float64[], Float64[]
-		for (letter, error) in ((:y, get(fields, :error_y, nothing)), (:x, get(fields, :error_x, nothing)))
-			bounds = _scat_legend_errors(error, n)
-			bounds === nothing && continue
-			axis_key = letter === :y ? ykey : xkey
-			_axis_type(layout, axis_key) == "log" && continue
-			minus, plus = bounds
-			if letter === :y
-				append!(extra_x, xs, xs)
-				append!(extra_y, ys .- minus, ys .+ plus)
-			else
-				append!(extra_x, xs .- minus, xs .+ plus)
-				append!(extra_y, ys, ys)
-			end
+		# points only): the points, then for each error the lower and the
+		# upper ends, written once into two typed buffers (mres-03: appended
+		# copies and broadcast temporaries cost 150 B per point).
+		bounds_y = _axis_type(layout, ykey) == "log" ? nothing : _scat_legend_errors(get(fields, :error_y, nothing), n)
+		bounds_x = _axis_type(layout, xkey) == "log" ? nothing : _scat_legend_errors(get(fields, :error_x, nothing), n)
+		if bounds_y === nothing && bounds_x === nothing
+			push!(series, (ykey, xs, ys, :points, shape))
+		else
+			m = n * (1 + 2 * ((bounds_y !== nothing) + (bounds_x !== nothing)))
+			px, py = Vector{Float64}(undef, m), Vector{Float64}(undef, m)
+			copyto!(px, 1, xs, 1, n)
+			copyto!(py, 1, ys, 1, n)
+			offset = n
+			bounds_y === nothing || (_scat_legend_error_points!(px, py, offset, xs, ys, bounds_y..., true); offset += 2n)
+			bounds_x === nothing || _scat_legend_error_points!(px, py, offset, xs, ys, bounds_x..., false)
+			push!(series, (ykey, px, py, :points, shape))
 		end
-		isempty(extra_x) ? push!(series, (ykey, xs, ys, :points, shape)) :
-			push!(series, (ykey, vcat(xs, extra_x), vcat(ys, extra_y), :points, shape))
 		occursin("lines", mode) && push!(series, (ykey, xs, ys, :segments, shape))
 		fill == "tozeroy" && !ylog && push!(series, (ykey, xs, ys, :drops, shape))
 		fill == "toself" && push!(series, (ykey, xs, ys, :polygon, shape))
@@ -12865,12 +12916,25 @@ function _stats_log_histogram_traces(
 	for (index, samples) in enumerate(sample_list)
 		numeric = _stats_numeric_samples(samples, who, "x")
 		total_length += length(samples)
-		positions[index] = bins === nothing ? Float64[log10(value) for value in numeric if value > 0] : numeric
+		if bins === nothing
+			# perf-histlog: log10 of the positive samples, written in place:
+			# `numeric` is this call's own buffer (never the user's array), and
+			# a slot is written only after it was read.
+			kept = 0
+			for value in numeric
+				value > 0 || continue
+				kept += 1
+				numeric[kept] = log10(value)
+			end
+			resize!(numeric, kept)
+		end
+		positions[index] = numeric
 	end
 	closed_end = false
 	if bins === nothing
 		log_axis || throw(ArgumentError("$(who): automatic bins on a linear axis are plotly's own."))
-		pooled = reduce(vcat, positions; init = Float64[])
+		# One series is binned as it is (`_stats_autobins` only reads it).
+		pooled = series_count == 1 ? positions[1] : reduce(vcat, positions; init = Float64[])
 		isempty(pooled) && throw(ArgumentError(
 			"$(who): a histogram on a log axis needs at least one positive finite sample.",
 		))
