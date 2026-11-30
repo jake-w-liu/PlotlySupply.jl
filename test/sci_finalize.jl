@@ -3994,3 +3994,82 @@ end
 	@test drawn["titles"]["xtitle"][2] >= drawn["axes"]["yaxis"][1] + drawn["axes"]["yaxis"][2] + 10
 	@test drawn["axes"]["yaxis"][2] >= 0.35 * drawn["H"]
 end
+
+@testset "invariant 4: sizes past what plotly draws are rejected before the figure changes (errors-inputs-r2-03)" begin
+	# Numbers that passed the finite / >= 0 / integer checks overflowed Int
+	# later: an InexactError from the constructor or the finalizer, or an
+	# ArgumentError naming the internal `_request_room!`.
+	Z = [1.0 2 3; 4 5 6; 7 8 9]
+	x3 = [1.0, 2, 3]
+	err(f, prefix) = try
+		f()
+		"no error"
+	catch e
+		e isa ArgumentError && startswith(e.msg, prefix) ? "ok" : sprint(showerror, e)
+	end
+	@test err(() -> plot_scatter(x3, x3; width = 1e19), "plot_scatter: `width`") == "ok"
+	@test err(() -> plot_heatmap(x3, x3, Z; height = 1e308), "plot_heatmap: `height`") == "ok"
+	@test err(() -> plot_histogram2d(collect(1.0:10), collect(10.0:-1:1); fontsize = 1e308), "plot_histogram2d: `fontsize`") == "ok"
+	@test err(() -> plot_surface(x3, x3, Z; fontsize = 1e308), "plot_surface: `fontsize`") == "ok"
+	@test err(() -> set_legend!(plot_scatter(x3, x3; legend = "a"); ncols = 1e308), "set_legend!: `ncols`") == "ok"
+	@test err(() -> subplots(typemax(Int128), 1; sync = false), "subplots: `rows`") == "ok"
+	@test err(() -> make_subplots(rows = typemax(Int128), cols = 1), "make_subplots: `rows`") == "ok"
+	@test err(() -> colormap("viridis"; n = typemax(Int128)), "colormap: `n`") == "ok"
+	@test err(() -> scene!(plot_surface(x3, x3, Z); nticks = typemax(Int128)), "scene!: `nticks`") == "ok"
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, x3, x3; row = 1, col = 1)
+	before = JSON.json(sf.plot.layout)
+	for (f, prefix) in ((() -> xlabel!(sf, "x"; row = typemax(Int128), col = 1), "xlabel!: `row`"),
+			(() -> plot_bar!(sf, ["a", "b", "c"], x3; row = typemax(UInt), col = 1), "plot_bar!: `row`"),
+			(() -> xlabel!(sf, "x"; row = 1, col = 1, inset = typemax(Int128)), "xlabel!: unknown inset"))
+		@test err(f, prefix) == "ok"
+	end
+	@test JSON.json(sf.plot.layout) == before
+	# A bar or font the user set past any figure (a raw layout, not
+	# validated) is no longer an error of the finalizer: the bar keeps
+	# plotly's ticks and the room is capped at the largest figure.
+	f = plot_heatmap(x3, x3, Z)
+	colorbar!(f; len = 1e308)
+	@test _sfn_settled(f)
+	g = plot_heatmap(x3, x3, Z)
+	relayout!(g; height = 1e308)
+	@test _SFN._finalize_figure!(g) isa Bool
+	@test _sfn_settled(g)
+	sl = subplots(1, 2; sync = false)
+	plot_scatter!(sl, x3, x3; row = 1, col = 1, legend = "a")
+	subplot_legends!(sl; borderwidth = 1e308)
+	@test _sfn_settled(sl)
+end
+
+@testset "invariant 1: addtraces!/deletetraces! leave a settled figure (errors-inputs-r2-09)" begin
+	# The structural verbs committed the trace list only: a deleted heatmap
+	# left its autorange bounds and colorbar margin, so `json(fig)` and
+	# `savefig(.json)` disagreed (margin.r 53 against 50).
+	x3 = [1.0, 2, 3]
+	Z = [1.0 2 3; 4 5 6; 7 8 9]
+	h = plot_heatmap(x3, x3, Z)
+	deletetraces!(h, 1)
+	@test isempty(h.data)
+	@test _sfn_settled(h)
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, x3, x3; row = 1, col = 1)
+	plot_heatmap!(sf, x3, x3, Z; row = 1, col = 2)
+	deletetraces!(sf.plot, 2)
+	@test _sfn_settled(sf)
+	live = JSON.parse(JSON.json(sf.plot.layout))["margin"]
+	exported = JSON.parse(String(savefig(sf; format = "json")))["layout"]["margin"]
+	@test live == exported
+	p = plot_scatter(x3, x3)
+	t = heatmap(x = x3, y = x3, z = Z)
+	addtraces!(p, t)
+	@test p.data[end] === t
+	@test _sfn_settled(p)
+	q = plot_scatter(x3, x3)
+	addtraces!(q, 1, heatmap(x = x3, y = x3, z = Z))
+	@test _sfn_settled(q)
+	# Errors come before anything changes.
+	before = JSON.json(sf.plot)
+	@test_throws ArgumentError deletetraces!(sf.plot, 5)
+	@test_throws ArgumentError addtraces!(q, 9, t)
+	@test JSON.json(sf.plot) == before
+end

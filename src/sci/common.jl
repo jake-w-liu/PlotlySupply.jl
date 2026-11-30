@@ -426,14 +426,16 @@ function _cell_target(
 		r = getfield(sf, :current_row)
 		c = getfield(sf, :current_col)
 	else
+		# Compared before the conversion: a row past Int (typemax(Int128),
+		# typemax(UInt)) is out of range, not an InexactError (errors-inputs-r2-03).
+		1 <= row <= rows || throw(ArgumentError(
+			"$(who): `row` must be in 1:$(rows); got $(row).",
+		))
+		1 <= col <= cols || throw(ArgumentError(
+			"$(who): `col` must be in 1:$(cols); got $(col).",
+		))
 		r = Int(row)
 		c = Int(col)
-		1 <= r <= rows || throw(ArgumentError(
-			"$(who): `row` must be in 1:$(rows); got $(r).",
-		))
-		1 <= c <= cols || throw(ArgumentError(
-			"$(who): `col` must be in 1:$(cols); got $(c).",
-		))
 	end
 	p = _cmn_plot(sf)
 	layout = p.layout
@@ -449,13 +451,13 @@ function _cell_target(
 			"or `inset`.",
 		))
 		insets = getfield(sf, :insets)
-		k = Int(inset)
-		1 <= k <= length(insets) || throw(ArgumentError(
-			"$(who): unknown inset id $(k); " *
+		1 <= inset <= length(insets) || throw(ArgumentError(
+			"$(who): unknown inset id $(inset); " *
 			(isempty(insets) ?
 				"this figure has no insets (create one with `inset!`)." :
 				"valid ids are 1:$(length(insets))."),
 		))
+		k = Int(inset)
 		record = insets[k]
 		if row !== nothing && (r, c) != (record.row, record.col)
 			throw(ArgumentError(

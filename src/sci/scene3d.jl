@@ -4294,6 +4294,7 @@ function scene!(
 		mode = "manual"
 	end
 	nticks >= 0 || throw(ArgumentError("$(who): `nticks` must be >= 0 (0 = automatic); got $(nticks)."))
+	nticks > typemax(Int) && throw(ArgumentError("$(who): `nticks` = $(nticks) exceeds $(typemax(Int))."))
 	background = _s3_color(backgroundcolor, who, "backgroundcolor")
 	axes = (
 		(:xaxis, 'x', xlabel, xrange, xticks, xticklabels),

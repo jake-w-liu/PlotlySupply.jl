@@ -3099,7 +3099,9 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		# reach into the top margin (W5: wrapped only off the figure).
 		vertical && (hi_px = min(hi_px, extent - title_band))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
-		max_chars = max(1, floor(Int, room / (_FIN_WRAP_CHAR_EM * size)))
+		# (A font of 1e308 px leaves no room at all: errors-inputs-r2-03.)
+		chars = room / (_FIN_WRAP_CHAR_EM * size)
+		max_chars = chars >= 1 ? floor(Int, min(chars, Float64(typemax(Int32)))) : 1
 		# A title that fits is left on one line: the char count above errs on
 		# the large side (0.55 em against 0.46-0.5 drawn), so the width comes
 		# from the text-extent estimate (widest face measured, share 0.98).
@@ -3267,7 +3269,11 @@ function _fin_bar_nticks(layout::Layout, item::_FinBar, Wp::Float64, Hp::Float64
 	end
 	default = clamp(axis_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	# Two ticks at least: a bar shows where its colour range starts and how it grows.
-	wanted = max(2, floor(Int, axis_px / spacing))
+	# A count at or past plotly's own needs nothing (and a bar or font of
+	# 1e308 px gives a ratio no Int holds: errors-inputs-r2-03).
+	ratio = axis_px / spacing
+	(isfinite(ratio) && ratio < default) || return nothing
+	wanted = max(2, floor(Int, ratio))
 	wanted < default || return nothing
 	# plotly rounds the step up (`_fin_auto_tick_step`), so more ticks may
 	# still be `spacing` apart (chama_a5: a 84 px bar over 0.17 holds the
@@ -3864,12 +3870,17 @@ function _request_room!(plan, area::Symbol, side::Symbol, px::Real; owner::Symbo
 	side in _ROOM_SIDES || throw(ArgumentError(
 		"_request_room!: `side` must be :top, :bottom, :left or :right; got $(repr(side)).",
 	))
-	(px isa Real && !(px isa Bool) && isfinite(px) && px >= 0) || throw(ArgumentError(
-		"_request_room!: `px` must be a finite number >= 0; got $(repr(px)).",
+	(px isa Real && !(px isa Bool) && !isnan(px) && px >= 0) || throw(ArgumentError(
+		"_request_room!: `px` must be a number >= 0; got $(repr(px)).",
 	))
 	(area === :figure || haskey(plan.areas, area)) || return nothing
-	push!(plan.requests, _RoomRequest(area, side, Float64(px), owner, String(key), Int(order), anchored,
-		margin_pushed))
+	# A decoration measured from a size the user gave that overflows (a
+	# `fontsize` of 1e308: errors-inputs-r2-03) needs more room than any
+	# figure has: at most the largest figure plotly draws, so the solve stays
+	# finite (the plot is then given up to the decoration, as for any room
+	# past the figure).
+	push!(plan.requests, _RoomRequest(area, side, min(Float64(px), _STYLE_MAX_FIGURE_PX), owner, String(key),
+		Int(order), anchored, margin_pushed))
 	return nothing
 end
 
@@ -6315,15 +6326,6 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	return wrote
 end
 
-# Q26: polar and ternary subplots draw their tick labels outside the disc or
-# triangle, where plotly's automargin does not count them, so a margin of a
-# few px (a journal style's) clips them and lets a title overlap them. The
-# style gives the margin that room when it is applied
-# (`_style_domain_subplot_margin`); a title or a larger font added later
-# needs it again: every side of an explicit margin that is smaller than one
-# line of tick text plus offset (at the top also the title block) is grown.
-# Margins only grow, and a figure without a margin of its own keeps plotly's
-# generous default.
 # Font size (px) of the labels a polar or ternary subplot draws outside its
 # disc or triangle (angular / a, b, c tick labels): the largest tick font of
 # those axes among the layout keys `keys` (read through `lookup`), an axis
@@ -6344,6 +6346,15 @@ function _fin_domain_tick_font(lookup, keys, root::Float64)
 	return tick
 end
 
+# Q26: polar and ternary subplots draw their tick labels outside the disc or
+# triangle, where plotly's automargin does not count them, so a margin of a
+# few px (a journal style's) clips them and lets a title overlap them. The
+# style gives the margin that room when it is applied
+# (`_style_domain_subplot_margin`); a title or a larger font added later
+# needs it again: every side of an explicit margin that is smaller than one
+# line of tick text plus offset (at the top also the title block) is grown.
+# Margins only grow, and a figure without a margin of its own keeps plotly's
+# generous default.
 function _fin_domain_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height::Float64,
 		width::Float64 = _fin_layout_size(p.layout)[1])
 	margin = get(p.layout.fields, :margin, nothing)

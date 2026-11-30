@@ -753,6 +753,7 @@ plot_heatmap(rand(10, 10); colorscale = colormap("magma"; reverse = true))
 function colormap(name_or_scale; n::Integer = 0, reverse::Bool = false)
 	(n == 0 || n >= 2) ||
 		throw(ArgumentError("colormap: `n` must be 0 (native stops) or at least 2; got $(n)."))
+	n > typemax(Int) && throw(ArgumentError("colormap: `n` = $(n) exceeds $(typemax(Int))."))
 	stops = _colorscale_stops(name_or_scale; who = "colormap")
 	if n >= 2
 		parsed = _parsed_colorscale(stops)
