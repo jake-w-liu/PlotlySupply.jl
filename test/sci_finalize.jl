@@ -3905,3 +3905,33 @@ end
 		@test abs(axes["xaxis"][2] - axes["xaxis2"][2]) <= 1
 	end
 end
+
+@testset "D10: an :aps equal-aspect mesh with a legend and a long bar title keeps its plot (vm3-09)" begin
+	# The legend went inside the plot and the margins held only 4-5 px: a
+	# 316 x 41 px plot with the bar title cut at the page edge.
+	nx, ny = 12, 4
+	X = [i / nx * 3 for i in 0:nx, j in 0:ny]; Y = [j / ny * 0.5 for i in 0:nx, j in 0:ny]
+	Yd = Y .- 0.08 .* X .^ 2
+	px = Vector{Vector{Float64}}(); py = Vector{Vector{Float64}}(); val = Float64[]
+	for i in 1:nx, j in 1:ny
+		push!(px, [X[i, j], X[i+1, j], X[i+1, j+1], X[i, j+1]]); push!(py, [Yd[i, j], Yd[i+1, j], Yd[i+1, j+1], Yd[i, j+1]])
+		push!(val, (3 - X[i, j]) * 100)
+	end
+	for st in (:ieee, :aps)
+		f = with_style(st) do
+			f = plot_polygons(px, py, val; colorscale = "viridis", colorbar_title = "strain energy (J/m\$^3\$)",
+				equalar = true, xlabel = "\$x\$ (m)", ylabel = "\$y\$ (m)")
+			plot_scatter!(f, [0, 3, 3, 0, 0], [0, 0, 0.5, 0.5, 0]; color = "gray", dash = "dash", legend = "undeformed")
+			f
+		end
+		@test _sfn_settled(f)
+		W, H = round.(Int, _SFN._fin_layout_size(f.layout))
+		info = _sfn_render(f; width = W, height = H, bars = 1)
+		box = _sfn_box(info, :xaxis, :yaxis)
+		# The mesh (3 x 1.24 m) takes a fair share of the page width and is
+		# not flattened to a strip (41 px).
+		@test box[2] - box[1] >= 0.4 * W
+		@test box[4] - box[3] >= 50
+		@test only(info["colorbars"])["labels_right"] <= W + 0.5
+	end
+end
