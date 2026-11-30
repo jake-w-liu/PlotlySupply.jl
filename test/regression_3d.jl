@@ -2381,8 +2381,13 @@ $(PS._EXPORT_RESET_DIV_JS)
 		# place is seen; a dense array is scanned by `extrema` (df57553 walked
 		# it element by element: 5.3 ms against 0.9 ms at 2000 x 2000).
 		PS._s3_extend_bounds!([Inf, -Inf], Z, false); walk([Inf, -Inf], Z)
-		fast = minimum(_ -> @elapsed(PS._s3_extend_bounds!([Inf, -Inf], Z, false)), 1:7)
-		slow = minimum(_ -> @elapsed(walk([Inf, -Inf], Z)), 1:7)
+		# Interleaved, best of 15 each: a load on the machine (another test
+		# process) slows both alike.
+		fast, slow = Inf, Inf
+		for _ in 1:15
+			fast = min(fast, @elapsed(PS._s3_extend_bounds!([Inf, -Inf], Z, false)))
+			slow = min(slow, @elapsed(walk([Inf, -Inf], Z)))
+		end
 		@test fast < 0.6 * slow
 		fig = plot_surface(g, g, Z)
 		@test settled(fig)
@@ -2469,5 +2474,71 @@ $(PS._EXPORT_RESET_DIV_JS)
 		@test cube.edges == Int.(gl["edges"]) && cube.axis == Int.(gl["axis"])
 		@test PS._s3_drawn_score(f, :scene) == (0, 0.0)
 		@test settled(f)
+	end
+	@testset "r2 aliases: a 3-D SubplotFigure call keeps the user's objects in the layout" begin
+		# df57553: a refit cycle restored the scene from a deep copy (a
+		# 1234 px left margin squeezes the scene into one), so the x title
+		# font became a copy while `meta` still held the user's. And a
+		# finalize write below a container (here the shared bar's
+		# `coloraxis.colorbar.ypad`, beside a scene since r2) gave the staged
+		# layout a new `fields` dict, so the SubplotFigure call committed
+		# copies of every layout object (S-api-export-2 failed on the branch
+		# before `_fin_relayout!` kept the dict).
+		fields(x) = x isa AbstractDict ? x : x.fields
+		for margin in (true, false)
+			sf = subplots(1, 1; sync = false, show = false, per_subplot_legends = false,
+				specs = fill(Spec(kind = "scene"), 1, 1))
+			font = attr(color = "red")
+			title = attr(); fields(title)[:text] = "old"; fields(title)[:font] = font
+			xaxis = attr(); fields(xaxis)[:title] = title; fields(sf.layout.fields[:scene])[:xaxis] = xaxis
+			sf.layout.fields[:meta] = Dict{Symbol, Any}(:font => font)
+			margin && (sf.layout.fields[:margin] = Dict{Symbol, Any}(:l => 1234))
+			plot_surface!(sf, [1.0 2.0; 3.0 4.0]; xlabel = "surface-x", shared_coloraxis = true)
+			committed = fields(fields(fields(sf.layout.fields[:scene])[:xaxis])[:title])
+			# (In the squeezed scene PlotlySupply draws the axis titles itself,
+			# the scene's own title then holds a blank.)
+			margin || @test committed[:text] == "surface-x"
+			@test (margin, committed[:font] === font) == (margin, true)
+			@test (margin, sf.layout.fields[:meta][:font] === font) == (margin, true)
+			margin || @test PS._symbol_dict(PS._symbol_dict(sf.layout.fields[:coloraxis])[:colorbar])[:ypad] > 0
+			@test settled(sf.plot)
+		end
+		# The restore itself: the scene's own objects come back, an array the
+		# rounds replaced is the snapshot's (equal) original, a dict they
+		# wrote is written back in place.
+		p = Plot(GenericTrace[], Layout())
+		font = attr(color = "red")
+		title = attr(); title.fields[:text] = "t"; title.fields[:font] = font
+		ticks = [1.0, 2.0]
+		xaxis = attr(); xaxis.fields[:title] = title; xaxis.fields[:tickvals] = ticks
+		eye = attr(); eye.fields[:x] = 1.0
+		camera = attr(); camera.fields[:eye] = eye
+		scene = attr(); scene.fields[:xaxis] = xaxis; scene.fields[:camera] = camera
+		p.layout.fields[:scene] = scene
+		snapshot = PS._s3_snapshot(p, :scene)
+		eye.fields[:x] = 3.0
+		camera.fields[:eye] = attr(x = 9.0)
+		xaxis.fields[:tickvals] = [5.0]
+		delete!(title.fields, :text)
+		PS._s3_restore!(p, :scene, snapshot)
+		@test p.layout.fields[:scene] === scene
+		@test scene.fields[:camera].fields[:eye] === eye && eye.fields[:x] == 1.0
+		@test xaxis.fields[:tickvals] === ticks
+		@test xaxis.fields[:title] === title && title.fields[:text] == "t" && title.fields[:font] === font
+		# A snapshot restores again after its objects were written.
+		eye.fields[:x] = 4.0
+		PS._s3_restore!(p, :scene, snapshot)
+		@test eye.fields[:x] == 1.0 && snapshot.scene.fields[:camera].fields[:eye].fields[:x] == 1.0
+	end
+	@testset "#243 (r2): a later shared surface keeps the axis colorscale under the surface default" begin
+		sf = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+		plot_surface!(sf, rand(3, 3); row = 1, col = 1, colorscale = "Viridis", shared_coloraxis = true)
+		plot_surface!(sf, rand(3, 3); row = 1, col = 2, shared_coloraxis = true)
+		@test PS._symbol_dict(sf.plot.layout.fields[:coloraxis])[:colorscale] == [Any[t, c] for (t, c) in colormap("Viridis")]
+		# Without any colorscale the axis takes the surface default (r2-02).
+		plain = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
+		plot_surface!(plain, rand(3, 3); row = 1, col = 1, shared_coloraxis = true)
+		plot_surface!(plain, rand(3, 3); row = 1, col = 2, shared_coloraxis = true)
+		@test PS._symbol_dict(plain.plot.layout.fields[:coloraxis])[:colorscale] == PS._cbar_default_scale(plain.plot, "surface")
 	end
 end

@@ -863,7 +863,21 @@ end
 
 function _fin_relayout!(ctx::_FinContext, updates::Dict{Symbol, Any})
 	isempty(updates) && return false
+	# The run's writes keep the layout's `fields` dict: `relayout!` of a Plot
+	# below a container (`coloraxis.colorbar.ypad`) commits a new dict, and a
+	# SubplotFigure call, which stages its figure and maps the staged objects
+	# back onto the live ones through that dict, then committed copies of
+	# every layout object the user holds (S-api-export-2). A live window
+	# commits through its own transaction.
+	layout = ctx.target isa SyncPlot ? nothing : ctx.p.layout
+	fields = layout isa Layout ? layout.fields : nothing
 	relayout!(ctx.target, _fin_property_paths(updates))
+	if fields !== nothing && layout.fields !== fields && typeof(layout.fields) === typeof(fields)
+		written = layout.fields
+		empty!(fields)
+		merge!(fields, written)
+		setfield!(layout, :fields, fields)
+	end
 	return true
 end
 

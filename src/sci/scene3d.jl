@@ -3858,11 +3858,13 @@ end
 # fitted for the labels drawn) and says whether it got there.
 # How much closer (camera distance ratio) the capped framing must be than the
 # best state of a tick-count cycle that draws as well, for its fewer ticks to
-# be worth it: a box drawn at least 1/0.85 ≈ 1.18 times as large. (Measured:
-# seams-21's capped framings come 0.52 to 0.64 times as far; the top view of a
-# 170 px cell in sci_scene3d cycles between framings 6 % apart, and keeps the
-# counts its axes' lengths give.)
-const _S3_CAP_CLOSER = 0.85
+# be worth it: a box drawn at least 1/0.9 ≈ 1.11 times as large. (Measured:
+# seams-21's capped framings come 0.52 to 0.64 times as far, vm-mixed3d's
+# :ieee surface beside a heatmap 0.851 times (3.52 vs 4.14; drawn 0.59 of its
+# cell, not 0.50); the top view of a 170 px cell in sci_scene3d cycles
+# between framings 6 % apart (0.94), and keeps the counts its axes' lengths
+# give.)
+const _S3_CAP_CLOSER = 0.9
 
 # Distance from the camera of scene `key` to its centre (camera units).
 function _s3_camera_distance(p::Plot, key::Symbol)
@@ -3902,21 +3904,67 @@ end
 # PlotlySupply draws) and the label-pads record in `meta` (the record is
 # copied on write, so the old one stays valid; `meta` itself is written in
 # place, `_s3_write_pads!`, so the snapshot keeps the record, not `meta`).
+# `originals` maps each mutable object of the scene copy to the object it
+# copies, so a restore puts back the scene's own objects (`_s3_restore_value`).
 struct _S3Snapshot
 	scene::Any
 	annotations::Any
 	pads::Any
+	originals::IdDict{Any, Any}
 end
 
 function _s3_snapshot(p::Plot, key::Symbol)
 	meta = get(p.layout.fields, :meta, nothing)
 	pads = meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute ? _cmn_mapping_get(meta, _S3_PADS_KEY) : nothing
-	return _S3Snapshot(deepcopy(get(p.layout.fields, key, nothing)), get(p.layout.fields, :annotations, nothing), pads)
+	copies = IdDict{Any, Any}()
+	scene = Base.deepcopy_internal(get(p.layout.fields, key, nothing), copies)
+	originals = IdDict{Any, Any}()
+	for (original, copied) in copies
+		originals[copied] = original
+	end
+	return _S3Snapshot(scene, get(p.layout.fields, :annotations, nothing), pads, originals)
+end
+
+# The value a restore writes for `value` of a snapshot's scene copy: the
+# object it copies, brought back to the snapshot's contents, so objects the
+# scene shares with the rest of the figure or with the user (an axis title
+# font also held in `meta`, S-api-export-2) stay shared after a refit cycle
+# settles on an earlier round. A dict or attribute is written in place, and
+# only where its contents differ from the snapshot (the rounds wrote it); any
+# other mutable object (an array of tick values) is never written: it is
+# reused when its contents still equal the snapshot's, else copied. A value
+# with no original is copied, so the snapshot can be restored again.
+function _s3_restore_value(value, originals::IdDict{Any, Any}, done::IdDict{Any, Any})
+	haskey(done, value) && return done[value]
+	if value isa PlotlyBase.PlotlyAttribute || value isa Dict
+		original = get(originals, value, nothing)
+		original isa typeof(value) || return (done[value] = deepcopy(value))
+		done[value] = original
+		if value isa PlotlyBase.PlotlyAttribute
+			restored = _s3_restore_value(value.fields, originals, done)
+			original.fields === restored || (original.fields = restored)
+		else
+			for k in collect(keys(original))
+				haskey(value, k) || delete!(original, k)
+			end
+			for (k, v) in value
+				restored = _s3_restore_value(v, originals, done)
+				(haskey(original, k) && original[k] === restored) || (original[k] = restored)
+			end
+		end
+		return original
+	end
+	(isbits(value) || value isa Union{String, Symbol, Nothing}) && return value
+	original = get(originals, value, nothing)
+	result = original !== nothing && typeof(original) === typeof(value) && isequal(original, value) ?
+		original : deepcopy(value)
+	done[value] = result
+	return result
 end
 
 function _s3_restore!(p::Plot, key::Symbol, snapshot::_S3Snapshot)
 	fields = p.layout.fields
-	fields[key] = deepcopy(snapshot.scene)
+	fields[key] = _s3_restore_value(snapshot.scene, snapshot.originals, IdDict{Any, Any}())
 	snapshot.annotations === nothing ? delete!(fields, :annotations) : (fields[:annotations] = snapshot.annotations)
 	_fin_meta_set!(p.layout, _S3_PADS_KEY, snapshot.pads)
 	return nothing
@@ -8180,6 +8228,7 @@ function _s3_subplot!(
 	retitle = axis_id !== nothing && title_value isa AbstractString && !isempty(title_value) &&
 		!_cbar_is_math(_label(title_value))
 	colorscale_given = !_is_unset_colorscale(get(options, :colorscale, ""))
+	prior_scale = _cmn_mapping_get(get(layout.fields, :coloraxis, nothing), :colorscale)
 	explicit_mode = get(options, :aspectmode, nothing) !== nothing
 	impl = staged -> begin
 		state = _s3_scene_state(staged, _s3_scene_target(staged, who; row, col))
@@ -8210,6 +8259,12 @@ function _s3_subplot!(
 		# `_s3_write_coloraxis!`).
 		axis_id === nothing || _s3_style_coloraxis_bar!(staged, Symbol(axis_id))
 		retitle && _cbar_remove_title_annotation!(_cmn_plot(staged), axis_id)
+		# #243: a shared surface without a colorscale keeps the one the colour
+		# axis has. (The delegate's staging figure has no colour axis of its
+		# own, so linking gave it the surface default, which its merge wrote.)
+		if shared && !colorscale_given && !_is_unset_colorscale(prior_scale)
+			_cmn_merge_layout_key!(_cmn_plot(staged), :coloraxis, Dict{Symbol, Any}(:colorscale => prior_scale))
+		end
 		shared && _s3_link_shared_surfaces!(_cmn_plot(staged), colorscale_given)
 		cell = _s3_scene_target(staged, who)
 		for (letter, axis, stored) in limits

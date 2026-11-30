@@ -1048,9 +1048,12 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
         tr_default = only(fig_surface_shared_default.data)
         @test tr_default[:coloraxis] == "coloraxis"
         @test tr_default[:surfacecolor] == C
-        # an empty colorscale leaves the shared axis on plotly's default scale
-        @test !haskey(PlotlySupply._symbol_dict(
-            get(fig_surface_shared_default.layout.fields, :coloraxis, nothing)), :colorscale)
+        # an empty colorscale gives the shared axis the colorscale a default
+        # surface is drawn with (threed-live-r2-02: without one plotly.js
+        # colours the axis with its diverging autocolorscale)
+        @test PlotlySupply._symbol_dict(
+            get(fig_surface_shared_default.layout.fields, :coloraxis, nothing))[:colorscale] ==
+            PlotlySupply._cbar_default_scale(fig_surface_shared_default, "surface")
         @test _lookup(fig_surface_shared_default.layout, :font, :size) == 10
         tr_scaled = only(fig_surface_shared_scaled.data)
         @test tr_scaled[:coloraxis] == "coloraxis"
