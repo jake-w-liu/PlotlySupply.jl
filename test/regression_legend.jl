@@ -2231,6 +2231,23 @@ import Dates
 			@test all(a -> on_page(a, b), b["ann"])
 			@test !any(overlaps(b["ann"][i], b["ann"][j]) for i in 1:3, j in 1:3 if i < j)
 		end
+		# a centred title wider than its narrow cell, its label beside it at
+		# the left edge of the page band: drawn 4.5 px (:ieee) inside the page
+		for style in (:ieee, :nature)
+			sf = with_style(style) do
+				sf = subplots(1, 3; sync = false)
+				for c in 1:3
+					plot_scatter!(sf, 1:5, [1, 3, 2, 5, 4]; row = 1, col = c, ylabel = "a long y title here")
+				end
+				title!(sf, "A centred title wider than its narrow cell"; row = 1, col = 1)
+				panel_labels!(sf)
+				sf
+			end
+			@test with_style(() -> PS._finalize_figure!(sf), style) === false
+			b = with_style(() -> export_boxes(sf), style)
+			@test length(b["ann"]) == 4 && all(a -> a[1] >= 0 && on_page(a, b), b["ann"])
+			@test !any(overlaps(b["ann"][i], b["ann"][j]) for i in 1:4, j in 1:4 if i < j)
+		end
 	end
 
 	@testset "r2 O6: an :ieee surface with a top colorbar title keeps its scene (rendered)" begin
