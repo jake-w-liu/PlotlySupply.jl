@@ -544,6 +544,7 @@ struct _Mesh2dColourMap
 	coloraxis::Union{Nothing, String}
 	showscale::Bool
 	colorbar::Any                                # attr(...) or nothing
+	constant_tick::Union{Nothing, Float64}       # the one bar tick of a constant field ≥ 2^53 (`_mesh2d_colour`)
 end
 
 _mesh2d_layout_source(fig, target::_Mesh2dTarget) =
@@ -680,6 +681,7 @@ function _mesh2d_colour(
 	end
 	cmin, cmax = norm.cmin, norm.cmax
 	constant = nothing
+	padded = nothing
 	if cmin === nothing
 		extent = _finite_extrema(tvals)
 		if extent !== nothing
@@ -703,6 +705,7 @@ function _mesh2d_colour(
 					constant = lo
 					pad = 2.0^20 * eps(abs(lo))
 					lo, hi = max(lo - pad, -floatmax(Float64)), min(hi + pad, floatmax(Float64))
+					padded = (lo, hi)
 				end
 			end
 			cmin, cmax = lo, hi
@@ -726,7 +729,15 @@ function _mesh2d_colour(
 	end
 	# A constant field whose bar is only ulps wide (above): one tick at the
 	# value, not plotly's ticks of a 32-unit span ("0.9999999999999999×10¹⁷").
-	if constant !== nothing && norm.tickvals === nothing && colorbar_ticks === nothing
+	# Only on the build's own bar while it is that narrow: limits widened by
+	# the members of its colour axis, or a coloraxis bar that later members
+	# widen, take plotly's ticks. The carrier records the tick
+	# (`_COLOUR_CONST_TICK_META`), so `shared_colorbar!` drops it when the
+	# shared limits are wider.
+	constant_tick = nothing
+	if constant !== nothing && axis_id === nothing && (cmin, cmax) == padded &&
+			norm.tickvals === nothing && colorbar_ticks === nothing
+		constant_tick = Float64(constant)
 		norm = merge(norm, (tickvals = [constant], ticktext = colorbar_ticklabels === nothing ?
 			[_format_colorbar_number(Float64(norm_kind === :log ? exp10(constant) : constant))] : norm.ticktext))
 	end
@@ -756,6 +767,7 @@ function _mesh2d_colour(
 		axis_id,
 		showscale === nothing ? true : showscale,
 		colorbar,
+		constant_tick,
 	)
 end
 
@@ -832,7 +844,7 @@ function _mesh2d_carrier(cm::_Mesh2dColourMap, who::AbstractString)
 	if cm.coloraxis !== nothing
 		return _colorbar_carrier_trace(; cmin = cm.cmin, cmax = cm.cmax, coloraxis = cm.coloraxis, log = cm.log, who = who)
 	end
-	return _colorbar_carrier_trace(;
+	carrier = _colorbar_carrier_trace(;
 		stops = cm.stops,
 		cmin = cm.cmin,
 		cmax = cm.cmax,
@@ -841,6 +853,8 @@ function _mesh2d_carrier(cm::_Mesh2dColourMap, who::AbstractString)
 		log = cm.log,
 		who = who,
 	)
+	cm.constant_tick === nothing || _colour_meta_put!(carrier, _COLOUR_CONST_TICK_META, cm.constant_tick)
+	return carrier
 end
 
 # Hover label of a colour value (raw data value, so log norms show data).
@@ -896,7 +910,11 @@ function _mesh2d_heatmap_trace(
 	end
 	# D10: the raster draws the field (sticky axis range unless `tight = false`).
 	_field2d_mark_field!(fields, tight)
-	return GenericTrace("heatmap", fields)
+	trace = GenericTrace("heatmap", fields)
+	# The single tick of a constant field is recorded as on a carrier.
+	cm.coloraxis === nothing && cm.constant_tick !== nothing &&
+		_colour_meta_put!(trace, _COLOUR_CONST_TICK_META, cm.constant_tick)
+	return trace
 end
 
 # ---------------------------------------------------------------------------

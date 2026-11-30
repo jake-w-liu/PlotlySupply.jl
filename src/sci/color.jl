@@ -1108,6 +1108,11 @@ end
 # too, and `shared_colorbar!` took it for a linear scale. The carrier
 # records the norm in its meta (`_colorbar_carrier_trace(; log = true)`).
 const _COLOUR_LOG_META = Symbol("plotlysupply:clog")
+# The single bar tick (colour units) a constant mesh field of |value| >= 2^53
+# gets at its value (src/sci/mesh2d.jl `_mesh2d_colour`): a tick of a bar only
+# ulps wide, not the user's, so a wider shared bar drops it
+# (`_shared_colorbar_constant_ticks`).
+const _COLOUR_CONST_TICK_META = Symbol("plotlysupply:cconst")
 
 # Whether trace `trace` (colour slot `slot`) was drawn with `colornorm =
 # :log`: a carrier marked so, or colour values that are the log10 of its

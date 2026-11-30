@@ -21,6 +21,9 @@ function _m2_throws(f, needle::AbstractString)
 end
 
 _m2_json(x) = _M2_PB.JSON.json(x)
+# The tick labels of the colour bars drawn in an exported SVG (one text per
+# `<g class="ycb…tick">` group).
+_m2_colorbar_tick_labels(svg::AbstractString) = [m.match for m in eachmatch(r"<g class=\"[xy]cb[^\"]*tick\"><text", svg)]
 # A field of a trace as plotly.js receives it: the JSON every writer sends
 # (non-finite numbers as null, a matrix as its columns). The heatmap path keeps
 # the cell matrix itself (mr-07), so its rows are read from the JSON.
@@ -1412,8 +1415,28 @@ end
 			ca = _M2._cmn_plot(sf).layout.fields[:coloraxis]
 			cmin, cmax = _M2._cmn_mapping_get(ca, :cmin), _M2._cmn_mapping_get(ca, :cmax)
 			@test (tag, cmin <= lo && hi <= cmax && isfinite(cmin) && isfinite(cmax)) == (tag, true)
+			# The constant's single tick labels only a bar as narrow as its own;
+			# a shared bar spanning other values takes plotly's ticks.
+			ticks = _M2._cmn_mapping_get(_M2._cmn_mapping_get(ca, :colorbar), :tickvals)
+			if tag == "pcolormesh alone"
+				@test ticks !== nothing && collect(ticks) == [1e17]
+			else
+				@test (tag, ticks) == (tag, nothing)
+			end
 			svg = String(savefig(sf; format = "svg"))
 			@test occursin("cboutline", svg)
+			# The bar's tick labels as drawn: one at the constant alone, else
+			# plotly's ticks over the shared span.
+			drawn = _m2_colorbar_tick_labels(svg)
+			@test (tag, tag == "pcolormesh alone" ? length(drawn) == 1 : length(drawn) >= 3) == (tag, true)
 		end
 	end
+	# A constant field built into a colour axis gets no tick of its own: the
+	# axis is shared with members that may widen it.
+	sf = subplots(1, 2; sync = false)
+	plot_polygons!(sf, xs, ys, [1e17, 1e17]; row = 1, col = 1, coloraxis = :shared)
+	plot_polygons!(sf, xs, ys, [1.0, 2.0]; row = 1, col = 2, coloraxis = :shared)
+	@test !_M2._finalize_figure!(sf)
+	ca = _M2._cmn_plot(sf).layout.fields[:coloraxis]
+	@test _M2._cmn_mapping_get(_M2._cmn_mapping_get(ca, :colorbar), :tickvals) === nothing
 end
