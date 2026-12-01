@@ -186,8 +186,9 @@ Validation and errors
 - Mismatched lengths, matrices, complex data, empty data and invalid
   keyword values raise an `ArgumentError` whose message starts with the
   function name.
-- Unknown keywords and `show` on mutators, 3-D, mesh and map functions raise
-  an `ArgumentError` instead of a `MethodError`.
+- Unknown keywords in every function (constructors, mutators, 3-D, mesh and
+  map functions) and `show` on mutators raise an `ArgumentError` instead of a
+  `MethodError`.
 - Map functions reject keywords that are not plotly.js attributes of the
   trace, reject empty data, and pass titles and legend names through
   `mathtext`. Raw plotly.js attributes go in `trace = attr(...)`; bare
@@ -286,10 +287,8 @@ Plot keywords
   `plot_pcolormesh` keeps matplotlib's automatic aspect (`equalar = false`);
   pass `equalar = true` for a mesh that draws physical space.
 - Contours: `showlabels` (labelled contour lines).
-<!-- PENDING D23 vm3-10 -->
   Labels next to `NaN` or `missing` gaps of the field are drawn whole, on a
   drawn part of their line, and the line is broken under each label.
-<!-- /PENDING -->
 - 3-D: `view`, `edges`, `lighting`, `style = :arrow` for `plot_quiver3d`;
   `color` for a one-colour `plot_surface` (no colorbar); `plot_scatter3d`
   `marker_color` (a face colour with a 1.5 px outline in the series colour),
@@ -339,11 +338,9 @@ Annotations and shapes
 - `hline!`, `vline!`, `hspan!`, `vspan!`.
   On an autoranged axis the range includes a reference line with the data's
   padding, so a line at the edge of the data is not drawn on the frame.
-<!-- PENDING D26 -->
   A line at a sticky edge of the data (the baseline of bars, a filled area's
   base) adds no padding beyond it, so `hline!(fig, 0)` on positive bars keeps
   the bars on the axis.
-<!-- /PENDING -->
 - `slope_guide!`, `slope_triangle!`.
 - `circle!`, `ellipse!`, `rectangle!`, `polygon!`, `arc!`, `arrow!`.
 - `legend_entry!`; `set_legend!(...; ncols = k)` (columns laid out as legend
@@ -408,6 +405,10 @@ Styles and export
   the one-time precompilation takes minutes longer and the package image grows
   by about 105 MB (about 5 MB to about 110 MB). Opt out with the
   `precompile_workload` preference. A benchmark suite lives in `benchmark/`.
+- The test suite checks behaviour, one file per feature in `test/` (api,
+  mutators, layout, text and legends, MathJax, axes and styles, colour, plot
+  types, 3-D, maps, export, window lifecycle, docs). The gallery dry run in
+  `test/docs.jl` runs only with `PLOTLYSUPPLY_TEST_GALLERY=1`, which CI sets.
 
 ### Fixed
 
@@ -488,9 +489,10 @@ Layout
   neighbouring panels, and fields fit their axes without a white border.
 - The axis title of a shared-axis grid keeps its text when fonts are
   restyled.
+- On an autoranged equal-aspect plot (`plot_complex`, `equalar = true`)
+  `annotate!(...; coords = :axes)` uses the drawn plot box.
 <!-- PENDING O1 -->
-- On an autoranged equal-aspect plot (`plot_complex`, `equalar = true`) the
-  default legend and `annotate!(...; coords = :axes)` use the drawn plot box.
+- On such a plot the default legend uses the drawn plot box too.
 <!-- /PENDING -->
 
 ### Removed

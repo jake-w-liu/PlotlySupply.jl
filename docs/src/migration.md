@@ -546,12 +546,11 @@ savefig(fig, "default.png"; width = 700, height = 500)
 
 Invalid input raises an `ArgumentError` whose message starts with the public
 function name (`"plot_scatter!: ..."`).
-<!-- PENDING errors-inputs-05 apib-02 -->
 An unknown keyword, and `show` passed to a mutator, raise an `ArgumentError`
 naming the keyword in every PlotlySupply function (constructors, mutators,
-3-D, mesh and map functions) instead of a `MethodError`; a keyword value of
-the wrong type is an `ArgumentError` too.
-<!-- /PENDING -->
+3-D, mesh and map functions) instead of a `MethodError`. A keyword value of
+the wrong type raises an `ArgumentError`, or Julia's `TypeError` naming the
+keyword where the keyword has a declared type (`linewidth = "thick"`).
 
 ```julia
 fig = plot_scatter(1:3, [1, 2, 3])

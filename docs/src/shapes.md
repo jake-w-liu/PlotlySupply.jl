@@ -14,11 +14,9 @@ it a legend entry.
 On an autoranged axis the range includes the line with the data's padding,
 so a line at the data's edge is not drawn on the frame; a range you set is
 never changed.
-<!-- PENDING D26 -->
 A line at a sticky edge of the data (the baseline of bars, the base of a
 filled area) adds no padding beyond that edge: `hline!(fig, 0)` on positive
 bars keeps the axis starting at 0, with the bars standing on it.
-<!-- /PENDING -->
 
 ```julia
 using PlotlySupply

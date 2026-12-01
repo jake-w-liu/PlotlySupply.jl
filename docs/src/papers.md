@@ -264,11 +264,9 @@ savefig(fig_conv, "fig1.eps")                          # vector, text as outline
 
 Exports are deterministic (`deterministic = true`: no creation dates, fixed
 element ids).
-<!-- PENDING platform-deps-r2-02 -->
-Repeated PDF, SVG, EPS, HTML and JSON exports of a 2-D figure are
-byte-identical; rasters and 3-D scenes show the same picture each time, but a
-few anti-aliased edge pixels can differ between exports.
-<!-- /PENDING -->
+Repeated exports of a 2-D figure are byte-identical in every format; a 3-D
+scene shows the same picture each time, but a few anti-aliased edge pixels of
+its WebGL bitmap can differ between exports.
 The figure you pass is never modified. A 3-D scene is embedded as a WebGL
 bitmap of at most 384 ppi of the page at `scale = 1` (384 / `scale` ppi at a
 larger `scale`; a 600 dpi raster resamples it), which is above the 300 dpi
