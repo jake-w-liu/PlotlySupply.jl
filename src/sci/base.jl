@@ -183,6 +183,12 @@ function _require_size_option(value, who::AbstractString, name::AbstractString)
 			"$(who): `$(name)` must be a non-negative finite number " *
 			"(0 means automatic); got $(repr(value)).",
 		))
+	# A size past the largest figure plotly draws (`figsize!`'s bound)
+	# overflowed later, after the figure was built (errors-inputs-r2-03).
+	value <= _STYLE_MAX_FIGURE_PX ||
+		throw(ArgumentError(
+			"$(who): `$(name)` = $(value) exceeds $(_style_number(_STYLE_MAX_FIGURE_PX)) px.",
+		))
 	return value
 end
 

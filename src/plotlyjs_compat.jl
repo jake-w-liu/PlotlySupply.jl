@@ -123,6 +123,9 @@ function make_subplots(; rows = 1, cols = 1, kwargs...)
 		(value isa Integer && !(value isa Bool) && value >= 1) || throw(ArgumentError(
 			"make_subplots: `$(name)` must be a positive integer; got $(repr(value)).",
 		))
+		value > typemax(Int) && throw(ArgumentError(
+			"make_subplots: `$(name)` = $(value) exceeds $(typemax(Int)).",
+		))
 	end
 	_subplots_check_grid_keywords(kwargs, "make_subplots")
 	rows_i, cols_i = Int(rows), Int(cols)

@@ -10321,10 +10321,15 @@ function PlotlyBase.restyle!(
 	return _transactional_plot_mutation!(p, prepare, local_mutation)
 end
 
+# addtraces!/deletetraces! change what the layout must hold (a colorbar's
+# room, an axis' autorange bounds): the figure is settled in the same
+# transaction (invariant 1, errors-inputs-r2-09: `json(fig)` kept the deleted
+# heatmap's margin while `savefig` dropped it). movetraces! changes neither.
 function PlotlyBase.addtraces!(p::_RefreshablePlot, traces::AbstractTrace...; kwargs...)
 	_compat_reject_keywords("addtraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	return _transactional_full_plot_mutation!(p) do current
 		_do_addtraces!(current, traces...)
+		_finalize_figure!(current)
 	end
 end
 
@@ -10335,15 +10340,19 @@ function PlotlyBase.addtraces!(
 	kwargs...,
 )
 	_compat_reject_keywords("addtraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	_check_trace_indices("addtraces!", p, (i,); upto = length(p.data) + 1)
+	return _transactional_full_plot_mutation!(p) do current
 		_do_addtraces!(current, i, traces...)
+		_finalize_figure!(current)
 	end
 end
 
 function PlotlyBase.deletetraces!(p::_RefreshablePlot, inds::Int...; kwargs...)
 	_compat_reject_keywords("deletetraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	_check_trace_indices("deletetraces!", p, inds; unique = true)
+	return _transactional_full_plot_mutation!(p) do current
 		_do_deletetraces!(current, inds...)
+		_finalize_figure!(current)
 	end
 end
 

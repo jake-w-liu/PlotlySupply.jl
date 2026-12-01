@@ -2047,6 +2047,8 @@ function _legend_options(
 	orient = _legend_orientation(orientation, who)
 	n = _text_real(ncols, who, "ncols")
 	isinteger(n) || throw(ArgumentError("$(who): `ncols` must be a whole number; got $(repr(ncols))."))
+	# (`Int(n)` below: a count past Int is rejected, errors-inputs-r2-03.)
+	n <= typemax(Int) || throw(ArgumentError("$(who): `ncols` = $(repr(ncols)) exceeds $(typemax(Int))."))
 	fs = _text_real(fontsize, who, "fontsize")
 	iw = _text_real(itemwidth, who, "itemwidth")
 	(iw == 0 || iw >= _LEGEND_MIN_ITEMWIDTH) || throw(ArgumentError(

@@ -813,6 +813,11 @@ struct _FinContext
 	# A write to a `readonly` trace this run needs raises
 	# `_FinNeedsFullStaging` instead of being skipped (`_fin_live_skip!`).
 	strict::Bool
+	# The titles each axis showed in this run (`_fin_wrap_axis_titles!`).
+	wrap_seen::Dict{Symbol, Set{String}}
+	# Results of the run that no write of the run changes, keyed by what they
+	# depend on (`_fin_legend_reserve`: the container legends' boxes).
+	memo::Dict{Any, Any}
 end
 
 # Raised by a strict run (`_finalize_figure!(...; strict = true)`) on the
@@ -1143,10 +1148,20 @@ function _fin_title_push(mapping, font::Float64)
 	text = _fin_title_text(mapping)
 	isempty(text) && return 0.0
 	size = _fin_mapping_font_size(_cmn_mapping_get(mapping, :title), :font, round(1.2 * font))
-	# Every further line of a multi-line title adds one line height.
+	# Every further line of a multi-line title adds one line height, every
+	# further row of a math title `_FIN_MATH_ROW_EM` (what the patched
+	# plotly.js pushes for it, src/plotlyjs_compat_asset.jl `St`).
 	lines = 1 + count(_FIN_LINE_BREAK, text)
-	return _fin_title_base(mapping) + _FIN_TITLE_PER_PX * size + (lines - 1) * _FIN_LINE_EM * size
+	return _fin_title_base(mapping) + _FIN_TITLE_PER_PX * size + (lines - 1) * _FIN_LINE_EM * size +
+		_fin_math_title_rows(text) * _FIN_MATH_ROW_EM * size
 end
+
+# Extra rows (`\\`) of a `$…$` title, which the patched plotly.js gives
+# `_FIN_MATH_ROW_EM` title font sizes of room each (src/plotlyjs_compat_asset.jl,
+# `St`: the same test, the whole text between `$` signs); 0 for other text.
+const _FIN_MATH_ROW_EM = 1.6
+_fin_math_title_rows(text::AbstractString) =
+	(length(text) >= 2 && startswith(text, '$') && endswith(text, '$')) ? count("\\\\", text) : 0
 
 # D24: the measured base holds plotly_white's 15 px `title.standoff`; an
 # axis's own standoff (the title gap of a sized style, or the user's) moves
@@ -1217,7 +1232,16 @@ _fin_domain(layout::Layout, key::Symbol) =
 # plotly.js 2.35.2 solves it (plots.js `doAutoMargin`: `f * (L - other - m)
 # + m >= px`): a centred equal-aspect box under a 4 px journal margin whose
 # x labels do not fit below it grows the margin (vm-08).
-function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars)
+#
+# `reserve` (a function of the plot width returning `_fin_legend_reserve`):
+# the strips legends referenced to the container keep at the figure edges,
+# which plotly.js 2.35.2 adds to the
+# margin solved from the pushes (plots.js `doAutoMargin`: a side's reserved
+# px less what the margin holds beyond its largest push, each push with its
+# pad `min(12, margins)`): an `:outside_bottom` legend of a single figure
+# under :ieee drew the plot 43 px shorter than estimated (vm3-05: a y title
+# wrapped for a plot it did not have ran off the page top).
+function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars; reserve = nothing)
 	base = _fin_margins_base(layout)
 	font = _fin_font_size(layout)
 	fields = layout.fields
@@ -1282,7 +1306,82 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 		end
 		r = grow(base.r, overflow)
 	end
-	return (l = l, r = r, t = t, b = b)
+	reserve === nothing && return (l = l, r = r, t = t, b = b)
+	R = reserve(max(W - l - r, 1.0))
+	pad = min(12.0, base.l, base.r, base.t, base.b)
+	largest(pushes) = isempty(pushes) ? 0.0 : maximum(push for (_, push) in pushes) + pad
+	held(m, a, R, S) = R > 0 ? m + max(0.0, R - max(0.0, a - S)) : m
+	return (l = held(l, base.l, R.l, largest(pushes_l)), r = held(r, base.r, R.r, 0.0),
+		t = held(t, base.t, R.t, 0.0), b = held(b, base.b, R.b, largest(pushes_b)))
+end
+
+# The strips (px per side, `(l, r, t, b)`) that the legends of `ctx`'s figure
+# referenced to the container (`xref` or `yref = "container"`: an
+# `:outside_bottom` or `:outside_left` figure legend, `_legend_placement`)
+# reserve at the figure edges, as plotly.js 2.35.2 draws them (legend/draw.js
+# `expandMargin`): the figure edge to the far side of the box, on the side
+# (`y < 0.5` bottom, else top; `x < 0.5` left, else right) of the container
+# axis, of the x axis for a box referenced to the container on both axes
+# only when it is vertical. `Wp` is the plot width a horizontal legend wraps
+# at. A legend that draws nothing (hidden, no entry, or the main legend with
+# one entry while `showlegend` is unset) reserves nothing. Which legends are
+# referenced to the container is read once per run (nothing in a run sets a
+# legend's `xref`/`yref`); the strips once per figure and plot size and the
+# positions of those legends (the caption rule moves a bottom one up).
+_fin_reserve_of(ctx::_FinContext, W::Float64, H::Float64) = Wp -> _fin_legend_reserve(ctx, W, H, Wp)
+
+function _fin_legend_reserve(ctx::_FinContext, W::Float64, H::Float64, Wp::Float64)
+	layout = ctx.p.layout
+	none = (l = 0.0, r = 0.0, t = 0.0, b = 0.0)
+	get(layout.fields, :showlegend, nothing) === false && return none
+	ids = get!(ctx.memo, :container_legends) do
+		found = String[]
+		for (key, value) in layout.fields
+			key isa Symbol || continue
+			name = String(key)
+			(name == "legend" || occursin(r"^legend\d+$", name)) || continue
+			value isa AbstractDict || value isa PlotlyBase.PlotlyAttribute || continue
+			(_fin_string(_cmn_mapping_get(value, :xref)) == "container" ||
+				_fin_string(_cmn_mapping_get(value, :yref)) == "container") && push!(found, name)
+		end
+		found
+	end::Vector{String}
+	isempty(ids) && return none
+	places = Tuple{Any, Any}[(_cmn_mapping_get(get(layout.fields, Symbol(id), nothing), :x),
+		_cmn_mapping_get(get(layout.fields, Symbol(id), nothing), :y)) for id in ids]
+	return get!(ctx.memo, (:legend_reserve, W, H, round(Wp; digits = 1), places)) do
+		out = Dict{Symbol, Float64}(:l => 0.0, :r => 0.0, :t => 0.0, :b => 0.0)
+		for id in ids
+			box = _symbol_dict(get(layout.fields, Symbol(id), nothing))
+			x, y = get(box, :x, nothing), get(box, :y, nothing)
+			(_fin_isfinite_real(x) && _fin_isfinite_real(y)) || continue
+			x, y = Float64(x), Float64(y)
+			id == "legend" && get(layout.fields, :showlegend, nothing) === nothing &&
+				length(_legend_entry_indices(ctx.p, id)) <= 1 && continue
+			size = _legend_box_size(ctx.p, id; wrap = Wp)
+			size === nothing && continue
+			width, height = Float64(size[1]), Float64(size[2])
+			xcontainer = _fin_string(get(box, :xref, nothing)) == "container"
+			ycontainer = _fin_string(get(box, :yref, nothing)) == "container"
+			vertical = something(_fin_string(get(box, :orientation, nothing)), "v") == "v"
+			# plotly's anchors: `auto` is right / bottom past two thirds, centre
+			# / middle within the middle third.
+			xa = something(_fin_string(get(box, :xanchor, nothing)), "auto")
+			ya = something(_fin_string(get(box, :yanchor, nothing)), "auto")
+			xa == "auto" && (xa = x >= 2 / 3 ? "right" : x > 1 / 3 ? "center" : "left")
+			ya == "auto" && (ya = y <= 1 / 3 ? "bottom" : y < 2 / 3 ? "middle" : "top")
+			if !xcontainer || (ycontainer && !vertical)
+				ycontainer || continue
+				top = (1 - y) * H - (ya == "bottom" ? height : ya == "middle" ? height / 2 : 0.0)
+				side, px = y < 0.5 ? (:b, H - top) : (:t, top + height)
+			else
+				left = x * W - (xa == "right" ? width : xa == "center" ? width / 2 : 0.0)
+				side, px = x < 0.5 ? (:l, left + width) : (:r, W - left)
+			end
+			out[side] = max(out[side], px)
+		end
+		(l = out[:l], r = out[:r], t = out[:t], b = out[:b])
+	end
 end
 
 # ---------------------------------------------------------------------------
@@ -1364,11 +1463,27 @@ function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = not
 				math = _cmn_mapping_get(above, :text)
 				math isa AbstractString || continue
 				size = _fin_mapping_font_size(above, :font, font)
-				width = max(width, xpad + _fin_text_chars(math) * 0.6 * size + 2)
+				# Measured as MathJax draws it (D19): 0.6 em per glyph made a
+				# 68 px title 108 px, and the margin written for it (vm3-01)
+				# 40 px wider than the title needs.
+				width = max(width, xpad + _text_extent(math, size)[1] + 2)
 			end
 		end
 	end
 	return width
+end
+
+# Whether the bar of `item` has a math title drawn above or below it as a
+# paper annotation (`_cbar_title_annotation`): plotly pushes the margin for
+# the bar and its tick labels, never for an annotation, so the room its
+# width takes beyond them (`_fin_bar_width`) is the room engine's to write
+# (`_room_margin_updates!`). Left to plotly's push, a title wider than the
+# bar ran past the right page edge (vm3-01: "Fluence $\Phi$ (J/m$^2$)"
+# above a log heatmap's bar, 27 px past a 700 px page).
+function _fin_bar_end_math_title(layout::Layout, item::_FinBar)
+	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	key === nothing && return false
+	return any(side -> _fin_title_annotation(layout, key, side) !== nothing, (:top, :bottom))
 end
 
 # Characters "×10^k" adds to a tick label: "×10" and a superscript exponent
@@ -1737,7 +1852,7 @@ _fin_within(d::NTuple{2, Float64}, ref::NTuple{2, Float64}) =
 function _fin_right_allowance(layout::Layout, accs, ref, grid_layout, Wp::Float64, Hp::Float64;
 		area_cache::IdDict{Any, Any} = IdDict{Any, Any}())
 	if ref[1][2] >= 1 - 1e-6
-		return max(0.0, _fin_margins_base(layout).r - _FIN_AUTOMARGIN_EXTRA - 4)
+		return max(0.0, _fin_unraised_margin(layout, :r) - _FIN_AUTOMARGIN_EXTRA - 4)
 	end
 	positions = something(grid_layout[], layout)
 	areas = get!(() -> _fin_plot_area_boxes(positions), area_cache, positions)
@@ -1864,25 +1979,36 @@ function _fin_free_size(ctx::_FinContext, plan, fits, W0::Float64, H0::Float64, 
 		# fills its cell in the free direction, found by a search that keeps
 		# a size known to fit and one known not to: one value, whatever the
 		# state the fits read.
-		# The size the figure has is tried first: once settled, the search
-		# confirms it with one more fit (a px less does not fit).
-		current = _fin_figure_size(ctx, layout)
+		# The search starts from the base fit only, never from the size the
+		# figure has: whether a box fills its cell is not monotone in the
+		# size (a colorbar's tick step, and so its width, jumps with its
+		# length: a 40 x 20 field's bar 52.7 px wide at 389 px, 74.3 at
+		# 387), so a search that tried the current size first ended where it
+		# started from, and two sizes followed each other on every finalize
+		# (sm2-02: 383 -> 387 -> 389 -> 383 px).
+		# A size at which the cell is not fitted at all (its slot below
+		# `_FIN_FIT_MIN_PX`, the plot region gone) is too small: it does not
+		# hold, and the search goes on above it. Ending the search there
+		# returned the base size, so the first guess decided between the
+		# base and the fitted size, and the guess moved with the margins of
+		# the size drawn (sm2-09: an :aps plot with a quiver, a polar trace,
+		# a title and an outside panel label went 136 -> 244 -> 136 px).
 		fitted(W, H) = get(_fin_plan_and_fit(ctx, accs, bars, W, H)[2], (:xaxis, :yaxis), nothing)
 		if fit.slack_px > 1
 			# A wide field: drop the rows above and below the box down to the
 			# least height at which it still fills its width.
-			hfree && (newH = _fin_least_size(lowH, H0, (current[2], H0 - fit.slack_px)) do h
+			hfree && (newH = _fin_least_size(lowH, H0, (H0 - fit.slack_px,)) do h
 				g = fitted(W0, h)
-				g === nothing ? nothing :
+				g === nothing ? (false, NaN) :
 					g.free_px <= 1 ? (true, h - max(1.0, floor(g.slack_px / 2))) :
 					(false, h + ceil(g.free_px / (1.025 * g.ratio)))
 			end)
 		elseif fit.free_px > 1
 			# A tall field: drop the columns beside it down to the least width
 			# at which it still fills its height.
-			wfree && (newW = _fin_least_size(lowW, W0, (current[1], W0 - fit.free_px)) do w
+			wfree && (newW = _fin_least_size(lowW, W0, (W0 - fit.free_px,)) do w
 				g = fitted(w, H0)
-				g === nothing ? nothing :
+				g === nothing ? (false, NaN) :
 					g.slack_px <= 1 ? (true, w - max(1.0, floor(g.free_px / 2))) :
 					(false, w + ceil(1.025 * g.slack_px * g.ratio))
 			end)
@@ -2055,7 +2181,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 	# so the fit does not depend on the domains it starts from (vm-08: a
 	# free height chosen from a half-converged fit moved 1 px per finalize).
 	previous = Dict{Symbol, NTuple{2, Float64}}()
-	started = Dict{Symbol, NTuple{2, Float64}}()
+	bar_len_px = Dict{Int, Float64}()
 	history = NamedTuple{(:domains, :placed, :boxes_px)}[]
 	# D17: the bars of a grid cell fitted in its solved slot sit in the room
 	# the solve took beside it, inside the paper, so where they are drawn now
@@ -2064,16 +2190,40 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 	# too small to fit: an :aps 1 x 2 grid with bar titles never settled).
 	slotted = Set{Int}(item.index for (xkey, ykey, _) in cells if haskey(slots, xkey)
 		for item in _fin_hug_items(ctx, layout, bars_by_area, xkey, ykey))
+	# The bars this fit places (those of the cells it fits). The first pass
+	# has placed none yet; it measures the margins without them, as every
+	# later pass does with them where the fit puts them (they take only the
+	# room the fit leaves them inside the right margin, so they push no
+	# margin there). Counted where they are drawn now, a bar hugging a box
+	# of an earlier fit pushed the right margin of the first pass only (an
+	# equal-aspect field with a colorbar, sm2-02 / apib2-01: 68 px for 50),
+	# so the first pass fitted a smaller box than every later one, and a
+	# figure already at its fit took that transient for a cycle through
+	# the drawn domains (below) and went back and forth between two fits on
+	# every finalize.
+	hugged = Set{Int}(item.index for (xkey, ykey, _) in cells
+		for item in _fin_hug_items(ctx, layout, bars_by_area, xkey, ykey))
 	for pass in 1:_FIN_FIT_PASSES
 		bar_boxes = Any[]
 		moved = Set{Int}(item.index for (_, fit) in placed for item in fit.hug)
+		# The bars not placed by this fit are measured at the plot height the
+		# margins leave (bars move only the right margin), as the placed ones
+		# are, not at the figure height (a fraction bar then got the tick
+		# labels of a longer bar than plotly draws).
+		unplaced_Hp = nothing
 		for (key, items) in bars_by_area
 			for item in items
 				_fin_bar_vertical(item.bar) || continue
-				item.slot !== nothing && (item.index in moved || item.index in slotted) && continue
+				item.slot !== nothing && (item.index in moved || item.index in slotted ||
+					(pass == 1 && item.index in hugged)) && continue
+				if unplaced_Hp === nothing
+					m0 = _fin_margins(layout, accs, W, H, domains, Any[]; reserve = _fin_reserve_of(ctx, W, H))
+					push === nothing || (m0 = _room_grow_margins(m0, push))
+					unplaced_Hp = max(H - m0.t - m0.b, 1.0)
+				end
 				x = _cbar_real(item.bar, :x, 1.02)
 				push!(bar_boxes, (x = x, xanchor = _cbar_string(item.bar, :xanchor, "left"),
-					width = _fin_bar_width(layout, item, H)))
+					width = _fin_bar_width(layout, item, unplaced_Hp)))
 			end
 		end
 		for (_, fit) in placed
@@ -2081,7 +2231,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 				push!(bar_boxes, (x = x, xanchor = "left", width = width))
 			end
 		end
-		margins = _fin_margins(layout, accs, W, H, domains, bar_boxes)
+		margins = _fin_margins(layout, accs, W, H, domains, bar_boxes; reserve = _fin_reserve_of(ctx, W, H))
 		push === nothing || (margins = _room_grow_margins(margins, push))
 		Wp = W - margins.l - margins.r
 		Hp = H - margins.t - margins.b
@@ -2115,7 +2265,15 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			# The trace bars of this cell (by area key = x ref) that are ours to move.
 			hug = _fin_hug_items(ctx, layout, bars_by_area, xkey, ykey)
 			pad_px = _FIN_CBAR_PAD * Wp
-			widths = [_fin_bar_width(layout, item, Hp) for item in hug]
+			# The bars are measured at the length this fit gives them (that of
+			# the pass before; the slot height in the first pass), not at the
+			# length they are drawn with now: their tick step, and so their
+			# width, changes with the length, and measured at the drawn length
+			# the fit had one result per drawn state, the next finalize
+			# another (sm2-02: a 40 x 20 field fitted the same 389 px figure
+			# 0.3 or 10.9 px short of its height).
+			slot_h = (something(slot, ref)[2][2] - something(slot, ref)[2][1]) * Hp
+			widths = [_fin_bar_width(layout, item, Hp; len_px = get(bar_len_px, item.index, slot_h)) for item in hug]
 			bars_px = isempty(hug) ? 0.0 : pad_px + sum(widths) + _FIN_CBAR_GAP * (length(hug) - 1)
 			# A grid cell's bars sit in the room the solve took for them beyond
 			# its slot (D17); at the paper edge they take what the margin cannot
@@ -2171,7 +2329,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			placements = Dict{Symbol, Any}[]
 			x = xd[2] + _FIN_CBAR_PAD
 			for (item, width) in zip(hug, widths)
-				floor = _room_min_bar_len(_fin_font_size(layout), item.bar, Hp)
+				floor = _room_min_bar_len(_fin_font_size(layout), item.bar, Hp; cap = yd[2] - yd[1])
 				# Never longer than the fitted box, also when the box is as
 				# tall as its cell (cbar-05: a user `len` of 0.5 on a cell of
 				# 0.27 ran off the page and over the next row).
@@ -2184,6 +2342,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 				))
 				push!(boxes, (x, width))
 				x += (width + _FIN_CBAR_GAP) / Wp
+				bar_len_px[item.index] = len * Hp
 			end
 			placed[(xkey, ykey)] = (xdomain = xd, ydomain = yd, ref = ref, box = ((x0 + bias) / Wp, xd[2]), hug = hug,
 				placements = placements, bar_boxes = boxes, free_px = free, slack_px = rh - h, ratio = ratio,
@@ -2195,19 +2354,18 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 		# labels widen past a box height (more ticks) narrows the box below
 		# it, where they are narrow again (an :aps 30 x 30 heatmap with a
 		# title, a math bar title and axis labels repeated every 5 passes and
-		# never settled). Once the domains repeat (those the fit started from
-		# included), the pass of the cycle with the smallest plot boxes is
-		# the fit: its margins hold the widest labels, and it is the same
-		# pass whichever domains the fit started from.
-		if pass == 1
-			for k in keys(domains)
-				started[k] = something(_fin_range_pair(_layout_axis_domain(layout, k)), (0.0, 1.0))
-			end
-		end
+		# never settled). Once the domains of a pass repeat, the pass of the
+		# cycle with the smallest plot boxes is the fit: its margins hold the
+		# widest labels, and it is the same pass whichever domains the fit
+		# started from. Only passes count, not the domains drawn now: the
+		# first pass starts from estimates (the bars' lengths, the margins
+		# of the drawn domains) that a figure already at its fit need not
+		# reproduce, and a return to the drawn domains after it, taken for a
+		# cycle, chose that first pass on one finalize and the drawn domains
+		# on the next (sm2-02, apib2-01).
 		boxes_px = sum(f -> (f.box[2] - f.box[1]) * Wp * (f.ydomain[2] - f.ydomain[1]) * Hp, values(placed); init = 0.0)
 		push!(history, (domains = copy(domains), placed = copy(placed), boxes_px = boxes_px))
 		repeat_of = findfirst(h -> _fin_same_domains(domains, h.domains, Wp, Hp), @view history[1:(end - 1)])
-		repeat_of === nothing && pass >= 2 && _fin_same_domains(domains, started, Wp, Hp) && (repeat_of = 0)
 		if repeat_of !== nothing
 			cycle = history[(repeat_of + 1):end]
 			rank(h) = (h.boxes_px, [v for k in sort!(collect(keys(h.domains))) for v in h.domains[k]])
@@ -2281,14 +2439,21 @@ end
 const _FIN_MARGIN_PASSES = 4
 
 # One fit and room pass (see `_fin_fit!`). Returns `(wrote, again)`: `again`
-# when `restart` and the pass raised a margin.
+# when `restart` and the pass raised a margin or changed an axis title wrap.
 function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	p = ctx.p
 	layout = p.layout
 	bars = _fin_collect_bars(p, ctx.insets)
 	wrote = false
 	W, H = _fin_figure_size(ctx, layout)
-	wrote |= _fin_wrap_axis_titles!(ctx, accs, W, H)
+	# A wrap changed here moves the domains this pass solves, which the
+	# wrap reads: the pass runs again (`again`), within this `_fin_fit!`.
+	# Run once per finalize round, a y title wrapped one line more for each
+	# line the x title of its row gained as the column narrowed, and the
+	# rounds ran out before the titles settled (seams-25: an empty :aps 2 x 2
+	# grid, a long x title in cell (1, 2) and a long y title in cell (1, 1)).
+	wrapped = _fin_wrap_axis_titles!(ctx, accs, W, H)
+	wrote |= wrapped
 	plan, fits = _fin_plan_and_fit(ctx, accs, bars, W, H)
 	# M3a / L11: a figure whose size is free (`_fin_size_choice`) is sized to
 	# its equal-aspect cells, always from its base size, so the size follows
@@ -2355,6 +2520,21 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		end
 		_fin_layout_value_changed(_cmn_mapping_get(get(layout.fields, xkey, nothing), :constraintoward), "right") &&
 			(layout_updates[Symbol(xkey, :_constraintoward)] = "right")
+		# plotly.js 2.35.2 shrinks every x axis of a `matches` group (shared x
+		# axes) to the fitted field's width, each toward its own
+		# `constraintoward`: the other cells of the group are shrunk toward
+		# the bar side too, so the same x value is drawn at the same px
+		# (layout-fuzz-r2-10: a line cut under a field with `shared_xaxes`
+		# was drawn 9.5-13.7 px left of it).
+		root = _fin_match_root(layout.fields, xkey)
+		if root !== nothing
+			for (key, axis) in layout.fields
+				(key isa Symbol && key !== xkey && _fin_is_axis_key(key) && String(key)[1] == 'x') || continue
+				_fin_match_root(layout.fields, key) === root || continue
+				_fin_layout_value_changed(_cmn_mapping_get(axis, :constraintoward), "right") &&
+					(layout_updates[Symbol(key, :_constraintoward)] = "right")
+			end
+		end
 		for (item, placement) in zip(fit.hug, fit.placements)
 			plan.wrote |= _fin_place_bar!(ctx, layout_updates, item, placement)
 			push!(plan.moved, (item, placement))
@@ -2443,9 +2623,18 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# 13.5 px short of a wide field whose plot came out 3.6 px taller). The
 	# vertical margins are written as the plan estimated them, so plotly
 	# (which takes the larger of a margin and its push) draws that height.
-	if !isempty(fits) && any(r -> r.owner === :colorbar && r.side === :bottom &&
-			any(k -> k[1] === r.area, keys(fits)), plan.requests)
-		for letter in (:t, :b)
+	# So, at the top, for a vertical bar hugging a fitted field: its length
+	# is a share of the plot height plotly draws, while the field keeps the
+	# fitted height (layout-fuzz-r2-04: under :ieee the push of a cell title
+	# left the plot taller than the estimate, and the bar ran 9 px past the
+	# field at both ends). The bottom margin stays plotly's: written as the
+	# generous x label estimate, it left a blank band under the x title and a
+	# field 7 px shorter (vm-08).
+	bottom_bar = !isempty(fits) && any(r -> r.owner === :colorbar && r.side === :bottom &&
+		any(k -> k[1] === r.area, keys(fits)), plan.requests)
+	side_bar = !isempty(fits) && any(fit -> any(item -> _fin_bar_vertical(item.bar), fit.hug), values(fits))
+	if bottom_bar || side_bar
+		for letter in (bottom_bar ? (:t, :b) : (:t,))
 			est = Float64(getfield(plan.margins, letter))
 			current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
 			_fin_isfinite_real(current) || continue
@@ -2480,6 +2669,11 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		have = _cmn_mapping_get(margin, letter)
 		_fin_isfinite_real(value) && (!_fin_isfinite_real(have) || value > have)
 	end, (:l, :r, :t, :b))
+	# What polar and ternary subplots need outside their discs is kept too
+	# (`_fin_domain_margin_needs`).
+	for (letter, px) in _fin_domain_margin_needs(p, H, W)
+		_room_note_margin!(plan, letter, px)
+	end
 	_fin_cap_margin_sum!(layout, layout_updates, W, H)
 	wrote |= _room_settle_margins!(plan)
 	if annotations !== nothing
@@ -2489,7 +2683,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	wrote |= _fin_relayout!(ctx, layout_updates)
 	wrote |= _fin_thin_bar_ticks!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_place_figure_annotations!(ctx, accs, W, H; margins = _fin_drawn_margins(plan))
-	return wrote, restart && raised
+	return wrote, restart && (raised || wrapped)
 end
 
 # The plot size (px) explicit margins leave at least: plotly.js 2.35.2's own
@@ -2563,6 +2757,25 @@ end
 # (optical_infra, V1: gap 0 px instead of the 11 px of `title.standoff`).
 const _FIN_WRAP_BREAK = "<br>"
 const _FIN_WRAP_RECORD_KEY = Symbol("plotlysupply:wrap")
+
+# Wraps kept against a join (`_fin_wrap_axis_titles!`): `layout.meta`
+# `_FIN_WRAP_HOLD_KEY`, axis key => [title as wrapped, room px]. While the
+# axis shows that wrap, a title with fewer lines is written only at more
+# than that room.
+const _FIN_WRAP_HOLD_KEY = Symbol("plotlysupply:wraphold")
+
+function _fin_wrap_holds(layout::Layout)
+	raw = _fin_meta_get(layout, _FIN_WRAP_HOLD_KEY)
+	out = Dict{String, Tuple{String, Float64}}()
+	raw isa AbstractDict || return out
+	for (k, v) in raw
+		(v isa AbstractVector && length(v) == 2 && v[1] isa AbstractString && _fin_isfinite_real(v[2])) || continue
+		out[String(k)] = (String(v[1]), Float64(v[2]))
+	end
+	return out
+end
+
+_fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text)) + _fin_math_title_rows(text)
 
 # The wrap record of `layout`: axis key => (title as written, as wrapped).
 function _fin_wrap_record(layout::Layout)
@@ -2684,6 +2897,159 @@ function _fin_wrap_title(text::AbstractString, max_chars::Int)
 	return String(take!(out))
 end
 
+# The index of the `}` closing the TeX group opened at `open` (a `{`) in `s`,
+# a backslash escaping the character after it; `nothing` when unbalanced.
+function _fin_tex_group_end(s::String, open::Int)
+	depth = 0
+	i = open
+	n = lastindex(s)
+	while i <= n
+		c = s[i]
+		if c == '\\'
+			i = nextind(s, i)
+			i > n && return nothing
+		elseif c == '{'
+			depth += 1
+		elseif c == '}'
+			depth -= 1
+			depth == 0 && return i
+		end
+		i = nextind(s, i)
+	end
+	return nothing
+end
+
+# A one-row `$…$` title as `mathtext` writes it (text in `\text{…}`, math
+# between the text runs, optionally all in one size switch such as
+# `\large{…}`) split into the words it may break between: `(prefix, words)`
+# with `prefix` the size switch (`""` for none) and each word a list of
+# pieces `(is_text, tex)`. A break lies at a space of a text run, so a math
+# run is never broken. `nothing` for a title that is not one such row
+# (`$$…$$`, rows already, an environment, a `$` inside, unbalanced braces).
+function _fin_math_title_words(text::AbstractString)
+	s = String(text)
+	(ncodeunits(s) >= 3 && startswith(s, '$') && endswith(s, '$') && !startswith(s, "\$\$")) || return nothing
+	body = s[nextind(s, 1):prevind(s, lastindex(s))]
+	(occursin('$', body) || occursin("\\\\", body) || occursin("\\begin", body)) && return nothing
+	prefix = ""
+	m = match(r"^\\([A-Za-z]+)\{", body)
+	if m !== nothing && m.captures[1] in _MATHTEXT_SIZES
+		close = _fin_tex_group_end(body, ncodeunits(m.match))
+		close === nothing && return nothing
+		if close == lastindex(body)
+			prefix = "\\" * m.captures[1]
+			body = body[nextind(body, ncodeunits(m.match)):prevind(body, close)]
+		end
+	end
+	items = Tuple{Bool, String}[]
+	run = IOBuffer()
+	flush_run!() = (r = String(take!(run)); isempty(r) || push!(items, (false, r)); nothing)
+	i, n = firstindex(body), lastindex(body)
+	while i <= n
+		c = body[i]
+		if c == '\\' && startswith(SubString(body, i), "\\text{")
+			flush_run!()
+			open = i + 5
+			close = _fin_tex_group_end(body, open)
+			close === nothing && return nothing
+			push!(items, (true, body[nextind(body, open):prevind(body, close)]))
+			i = nextind(body, close)
+		elseif c == '{'
+			close = _fin_tex_group_end(body, i)
+			close === nothing && return nothing
+			print(run, SubString(body, i, close))
+			i = nextind(body, close)
+		elseif c == '}'
+			return nothing
+		elseif c == '\\'
+			# A command (its letters) or an escaped character.
+			j = nextind(body, i)
+			j > n && return nothing
+			k = j
+			if isletter(body[j])
+				while k <= n && isletter(body[k])
+					k = nextind(body, k)
+				end
+			else
+				k = nextind(body, j)
+			end
+			print(run, SubString(body, i, prevind(body, k)))
+			i = k
+		else
+			print(run, c)
+			i = nextind(body, i)
+		end
+	end
+	flush_run!()
+	words = Vector{Vector{Tuple{Bool, String}}}()
+	current = Tuple{Bool, String}[]
+	for (is_text, piece) in items
+		if !is_text
+			push!(current, (false, piece))
+			continue
+		end
+		for (k, part) in enumerate(split(piece, ' '))
+			k > 1 && !isempty(current) && (push!(words, current); current = Tuple{Bool, String}[])
+			isempty(part) || push!(current, (true, String(part)))
+		end
+	end
+	isempty(current) || push!(words, current)
+	return (prefix, words)
+end
+
+# The TeX of `words` set on one row, a space between words (in a text run;
+# `\text{ }` between two math runs).
+function _fin_math_row_tex(words)
+	out = IOBuffer()
+	text = IOBuffer()
+	in_text = false
+	for (w, word) in enumerate(words)
+		w > 1 && (print(text, ' '); in_text = true)
+		for (is_text, piece) in word
+			if is_text
+				print(text, piece)
+				in_text = true
+			else
+				in_text && print(out, "\\text{", String(take!(text)), "}")
+				in_text = false
+				print(out, piece)
+			end
+		end
+	end
+	in_text && print(out, "\\text{", String(take!(text)), "}")
+	return String(take!(out))
+end
+
+# vm-xtitleoverlap, vm3-05: a one-row math title (`_fin_math_title_words`)
+# broken between its words into the fewest rows whose drawn width
+# (`_text_extent`, share `_FIN_WRAP_WIDTH_SHARE`) is at most `room` px at
+# font `size`, as the centred MathJax array `mathtext` writes for a label of
+# several lines (rows braced). A word wider than `room` keeps a row of its
+# own; a title that cannot break is returned as it is.
+function _fin_wrap_math_title(text::AbstractString, room::Float64, size::Real)
+	parsed = _fin_math_title_words(text)
+	parsed === nothing && return String(text)
+	prefix, words = parsed
+	length(words) <= 1 && return String(text)
+	sized(tex) = isempty(prefix) ? tex : prefix * "{" * tex * "}"
+	fits(ws) = _text_extent("\$" * sized(_fin_math_row_tex(ws)) * "\$", size)[1] * _FIN_WRAP_WIDTH_SHARE <= room
+	rows = Vector{Vector{Vector{Tuple{Bool, String}}}}()
+	current = Vector{Vector{Tuple{Bool, String}}}()
+	for word in words
+		candidate = vcat(current, [word])
+		if isempty(current) || fits(candidate)
+			current = candidate
+		else
+			push!(rows, current)
+			current = [word]
+		end
+	end
+	push!(rows, current)
+	length(rows) == 1 && return String(text)
+	body = "\\begin{array}{c}" * join(("{" * _fin_math_row_tex(r) * "}" for r in rows), "\\\\") * "\\end{array}"
+	return "\$" * sized(body) * "\$"
+end
+
 # The paper bounds (`lo`, `hi`, `nothing` for the figure edge) along its axis
 # within which the title of axis `key` stays clear of the titles of the
 # neighbouring cells: the middle of the gap to the nearest base axis of the
@@ -2724,20 +3090,33 @@ end
 # column, `_fin_wrap_cell_bounds`: vm-xtitleoverlap, the titles of a 1 x 3
 # row ran into each other and only the last one was wrapped at the figure
 # edge) is broken into lines between words; a title that fits again
-# (a larger export, a shorter text) is joined again. Math (`$…$`) and styled
-# titles are left as written.
+# (a larger export, a shorter text) is joined again. A one-row math title
+# breaks between the words of its text runs into the rows of a MathJax array
+# (`_fin_wrap_math_title`); other math and styled titles are left as written.
 function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	layout = ctx.p.layout
 	font = _fin_font_size(layout)
 	# The margins with the push of the axis labels (a `tight_layout!` margin
 	# of 4 px puts the plot area where the labels end, not at 4 px:
 	# optical_cividis wrapped a title that fits).
-	m = _fin_margins(layout, accs, W, H, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	# A legend referenced to the container takes its strip too (vm3-05), at
+	# the fewest rows it can wrap to (the plot width of the base margins): a
+	# y title wrapped to more lines widens the left margin, which wraps a
+	# horizontal legend to more rows, which shortens the plot; counted at the
+	# drawn width, an :aps title went 2 -> 4 lines and its legend to one
+	# column cut by plotly's height cap.
+	base = _fin_margins_base(layout)
+	widest = max(W - base.l - base.r, 1.0)
+	m = _fin_margins(layout, accs, W, H, Dict{Symbol, NTuple{2, Float64}}(), Any[];
+		reserve = _ -> _fin_legend_reserve(ctx, W, H, widest))
 	Wp, Hp = max(W - m.l - m.r, 1.0), max(H - m.t - m.b, 1.0)
 	updates = Dict{Symbol, Any}()
 	wrapped_keys = Symbol[]
 	record = _fin_wrap_record(layout)
 	new_record = Dict{String, Tuple{String, String}}()
+	holds = _fin_wrap_holds(layout)
+	new_holds = Dict{String, Tuple{String, Float64}}()
+	title_band = _text_title_band(ctx.p)
 	for (key, axis) in layout.fields
 		(key isa Symbol && _fin_is_axis_key(key)) || continue
 		rec = get(record, String(key), nothing)
@@ -2747,10 +3126,15 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			continue
 		end
 		text = _fin_title_text(axis)
-		(isempty(text) || occursin('$', text) || occursin(_FIN_WRAP_MARKUP, text)) && continue
+		isempty(text) && continue
 		# The title as written while the axis shows our wrap; a title the user
 		# changed since is theirs, line breaks included.
 		plain = rec !== nothing && text == rec[2] ? rec[1] : text
+		# A math title breaks between the words of its text runs
+		# (`_fin_wrap_math_title`; one `mathtext` wrote as a single row),
+		# other `$` text and styled titles are left as written.
+		math = occursin('$', plain)
+		(math ? _fin_math_title_words(plain) === nothing : occursin(_FIN_WRAP_MARKUP, plain)) && continue
 		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
 		vertical = String(key)[1] == 'y'
 		d = vertical ? _cmn_y_axis_domain(layout, key) : _fin_domain(layout, key)
@@ -2765,13 +3149,44 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			_fin_wrap_cell_bounds(layout, key, vertical)
 		lo_px = lo === nothing ? 0.0 : offset + lo * span
 		hi_px = hi === nothing ? extent : offset + hi * span
+		# A y title stays below the figure title's band (layout-fuzz-r2-14:
+		# an :elsevier y title 230 px long ran into the figure title, its
+		# page-edge room counting that band). Without a figure title it may
+		# reach into the top margin (W5: wrapped only off the figure).
+		vertical && (hi_px = min(hi_px, extent - title_band))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
-		max_chars = max(1, floor(Int, room / (_FIN_WRAP_CHAR_EM * size)))
+		# (A font of 1e308 px leaves no room at all: errors-inputs-r2-03.)
+		chars = room / (_FIN_WRAP_CHAR_EM * size)
+		max_chars = chars >= 1 ? floor(Int, min(chars, Float64(typemax(Int32)))) : 1
 		# A title that fits is left on one line: the char count above errs on
 		# the large side (0.55 em against 0.46-0.5 drawn), so the width comes
 		# from the text-extent estimate (widest face measured, share 0.98).
 		wrapped = width <= room ? plain :
-			_fin_wrap_title(plain, max_chars)
+			math ? _fin_wrap_math_title(plain, room, size) : _fin_wrap_title(plain, max_chars)
+		# The room follows the plot areas, which follow the titles' lines: a
+		# join that gives the box the height (width) to move it back under
+		# its own title made the next pass wrap it again, and two titles
+		# swapped lines on every pass for good (oscsweep: :ieee, an 11-word x
+		# and y title on an equal-aspect image, x 1 <-> 2 lines, y 3 <-> 2).
+		# A change back to a title this axis showed earlier in the run keeps
+		# the one with more lines, and a wrap kept against a join holds
+		# until the room grows past the one it was kept at (a larger export,
+		# a shorter text joins again).
+		seen = get!(() -> Set{String}(), ctx.wrap_seen, key)
+		hold = get(holds, String(key), nothing)
+		held = hold !== nothing && hold[1] == text
+		if wrapped != text && text != plain && _fin_wrap_lines(wrapped) < _fin_wrap_lines(text)
+			if held && room <= hold[2] + 0.5
+				wrapped = text
+				new_holds[String(key)] = hold
+			elseif wrapped in seen
+				new_holds[String(key)] = (text, held ? max(hold[2], room) : room)
+				wrapped = text
+			end
+		elseif held && wrapped == text
+			new_holds[String(key)] = hold
+		end
+		push!(seen, text)
 		wrapped == plain || (push!(wrapped_keys, key); new_record[String(key)] = (plain, wrapped))
 		wrapped == text && continue
 		title = _cmn_mapping_get(axis, :title)
@@ -2795,6 +3210,10 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	end
 	wrote = _fin_relayout!(ctx, updates)
 	wrote |= _fin_wrap_record_write!(layout, record, new_record)
+	if new_holds != holds
+		wrote |= _fin_meta_set!(layout, _FIN_WRAP_HOLD_KEY,
+			isempty(new_holds) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v[1], v[2]] for (k, v) in new_holds))
+	end
 	# Export copies only (`size` given): a margin grown on the figure itself
 	# would outlive the wrap (a later font or size change joins the lines
 	# again; composite_2x2 kept a 155 px left margin).
@@ -2912,7 +3331,11 @@ function _fin_bar_nticks(layout::Layout, item::_FinBar, Wp::Float64, Hp::Float64
 	end
 	default = clamp(axis_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	# Two ticks at least: a bar shows where its colour range starts and how it grows.
-	wanted = max(2, floor(Int, axis_px / spacing))
+	# A count at or past plotly's own needs nothing (and a bar or font of
+	# 1e308 px gives a ratio no Int holds: errors-inputs-r2-03).
+	ratio = axis_px / spacing
+	(isfinite(ratio) && ratio < default) || return nothing
+	wanted = max(2, floor(Int, ratio))
 	wanted < default || return nothing
 	# plotly rounds the step up (`_fin_auto_tick_step`), so more ticks may
 	# still be `spacing` apart (chama_a5: a 84 px bar over 0.17 holds the
@@ -3509,12 +3932,17 @@ function _request_room!(plan, area::Symbol, side::Symbol, px::Real; owner::Symbo
 	side in _ROOM_SIDES || throw(ArgumentError(
 		"_request_room!: `side` must be :top, :bottom, :left or :right; got $(repr(side)).",
 	))
-	(px isa Real && !(px isa Bool) && isfinite(px) && px >= 0) || throw(ArgumentError(
-		"_request_room!: `px` must be a finite number >= 0; got $(repr(px)).",
+	(px isa Real && !(px isa Bool) && !isnan(px) && px >= 0) || throw(ArgumentError(
+		"_request_room!: `px` must be a number >= 0; got $(repr(px)).",
 	))
 	(area === :figure || haskey(plan.areas, area)) || return nothing
-	push!(plan.requests, _RoomRequest(area, side, Float64(px), owner, String(key), Int(order), anchored,
-		margin_pushed))
+	# A decoration measured from a size the user gave that overflows (a
+	# `fontsize` of 1e308: errors-inputs-r2-03) needs more room than any
+	# figure has: at most the largest figure plotly draws, so the solve stays
+	# finite (the plot is then given up to the decoration, as for any room
+	# past the figure).
+	push!(plan.requests, _RoomRequest(area, side, min(Float64(px), _STYLE_MAX_FIGURE_PX), owner, String(key),
+		Int(order), anchored, margin_pushed))
 	return nothing
 end
 
@@ -3993,6 +4421,11 @@ end
 
 _room_box_vector(box::_RoomBox) = Float64[box[1][1], box[1][2], box[2][1], box[2][2]]
 
+# Whether the room record can be kept in `layout.meta` (no `meta`, or one
+# that is a mapping: `_room_record_write!`).
+_room_record_kept(layout::Layout) = (meta = get(layout.fields, :meta, nothing);
+	meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute)
+
 function _room_recorded(plan::_RoomPlan, a::_RoomArea)
 	# One parse of the record per plan (the solve asks for every area).
 	record = get!(() -> _room_record(plan.layout), plan.memo, :room_record)
@@ -4215,11 +4648,20 @@ function _room_solve!(plan::_RoomPlan)
 		end
 		a.managed || continue
 		edges = Dict{Symbol, Float64}()
+		recorded = _room_recorded(plan, a)
+		# Every domain the solve writes is recorded (`_room_record_write!`):
+		# with a record kept, a shrunk side of a domain that is not the
+		# recorded one was set by someone else, and a decoration of ours
+		# against it is no evidence that the shrink is ours (sm2-10: a
+		# `relayout!(sf; yaxis2_domain = [0.2, 0.8])` went back to [0, 1]
+		# on the next `title!` of that cell). Without a record to read (a
+		# `meta` of the user's that is not a mapping), the evidence decides.
+		theirs = !recorded && _room_record_kept(plan.layout)
 		for side in _ROOM_SIDES
 			ref_edge = _room_edge(a.ref, side)
 			cur_edge = _room_edge(a.current, side)
-			a.writable[side] = abs(cur_edge - ref_edge) <= 1e-9 || _room_evidence(plan, a, side) ||
-				_room_label_evidence(plan, a, side) || _room_recorded(plan, a)
+			a.writable[side] = abs(cur_edge - ref_edge) <= 1e-9 || recorded ||
+				(!theirs && (_room_evidence(plan, a, side) || _room_label_evidence(plan, a, side)))
 			edges[side] = a.writable[side] ? solved[side] : cur_edge
 		end
 		# A domain the user set never inverts.
@@ -4570,6 +5012,17 @@ function _room_edge_needs(plan::_RoomPlan)
 		list === nothing && continue
 		out[side] += sum(r.px + _ROOM_GAP for r in list)
 	end
+	# A push at an edge where a legend referenced to the container keeps its
+	# strip is drawn inside that strip (`_fin_margins`), unless that legend is
+	# one of the figure's requests there (stacked on the captions).
+	reserve = _fin_legend_reserve(plan.ctx, plan.W, plan.H, plan.Wp)
+	for side in _ROOM_SIDES
+		R = getfield(reserve, Symbol(String(side)[1]))
+		(R > 0 && out[side] > 0) || continue
+		list = get(by_side, (:figure, side), nothing)
+		(list !== nothing && any(r -> startswith(r.key, "figure_legend:"), list)) && continue
+		out[side] += R
+	end
 	return out
 end
 
@@ -4598,7 +5051,7 @@ function _room_build(ctx::_FinContext, accs, bars, W::Float64, H::Float64, aspec
 		compress = nothing, fits = nothing, domains = nothing)
 	layout = ctx.p.layout
 	margins = _fin_margins(layout, accs, W, H,
-		domains === nothing ? Dict{Symbol, NTuple{2, Float64}}() : domains, Any[])
+		domains === nothing ? Dict{Symbol, NTuple{2, Float64}}() : domains, Any[]; reserve = _fin_reserve_of(ctx, W, H))
 	skip = Set{Int}()
 	for (xkey, ykey) in aspect, item in _fin_hug_items(ctx, layout, bars[1], xkey, ykey)
 		push!(skip, item.index)
@@ -4727,6 +5180,23 @@ function _room_margin_record(layout::Layout)
 		out[letter] = (Float64(v[1]), Float64(v[2]))
 	end
 	return out
+end
+
+# The px of `margin.<letter>` before the room engine raised it: the recorded
+# base while the margin still holds the recorded raise, else the margin as it
+# is (the user's or the style's, or plotly's default when unset). The room a
+# colorbar may take from the margin at the paper edge (`_fin_right_allowance`)
+# counts from it: counted from a margin raised for that very bar (plotly
+# pushes the margin for a bar, and `_lt_hold_pushed_margins!` holds what it
+# pushes), the bar kept the margin it had and gave back 2 px of it per pass
+# while its cell shrank by as much (layout-fuzz-r2-02: an :ieee 2 x 1 grid
+# with an equal-aspect field under a plain one, 69 -> 4 px over a dozen
+# finalizes, each of which reported a write).
+function _fin_unraised_margin(layout::Layout, letter::Symbol)
+	current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
+	have = _fin_isfinite_real(current) ? Float64(current) : getfield(_fin_margins_base(layout), letter)
+	rec = get(_room_margin_record(layout), letter, nothing)
+	return rec !== nothing && abs(have - rec[2]) <= 0.5 ? min(have, rec[1]) : getfield(_fin_margins_base(layout), letter)
 end
 
 # Note the px a decoration of this pass needs on a margin side (whether or
@@ -4874,7 +5344,21 @@ function _fin_hbar_above(plan, item::_FinBar)
 	end
 	found = _fin_bar_title_annotation(plan.p, item)
 	(found === nothing || found.side !== :top) && return 0.0
-	return _FIN_MATH_TITLE_H * plan.font + 4
+	return _fin_hbar_math_title_px(plan, item, :top)
+end
+
+# Px a horizontal bar's math title annotation on `side` (:top or :bottom)
+# takes across its rows: measured as for a vertical bar's title
+# (`_fin_math_title_depth`), at least the 1.8 em of one row, and the 4 px
+# between it and the bar. A fixed 1.8 em cut a two-line or a fraction title
+# at the page bottom and ran a two-line top title into the x title (seams-26:
+# :default, the title reached 527 px on a 500 px page).
+function _fin_hbar_math_title_px(plan, item::_FinBar, side::Symbol)
+	height = _FIN_MATH_TITLE_H * plan.font
+	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	annotation = key === nothing ? nothing : _fin_title_annotation(plan.layout, key, side)
+	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
+	return height + 4
 end
 
 # Px a vertical bar's math title (`title_side = :top`/`:bottom`: an annotation
@@ -4912,7 +5396,7 @@ function _fin_hbar_depth(plan, item::_FinBar)
 		depth += _fin_hbar_above(plan, item)
 	else
 		found = _fin_bar_title_annotation(plan.p, item)
-		found !== nothing && found.side in (:top, :bottom) && (depth += _FIN_MATH_TITLE_H * font + 4)
+		found !== nothing && found.side in (:top, :bottom) && (depth += _fin_hbar_math_title_px(plan, item, found.side))
 	end
 	return depth
 end
@@ -4970,16 +5454,27 @@ const _ROOM_MIN_BAR_LINES = 3
 # title above or below it takes its height from the bar's length, and plotly
 # fails on a bar left without length ("Something went wrong with axis
 # scaling", G63). Room for the title and `_ROOM_MIN_BAR_LINES` tick label
-# lines is kept.
-function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64)
-	need = _ROOM_MIN_BAR_LINES * _CBAR_LINE_EM * _fin_mapping_font_size(bar, :tickfont, font) + 2
+# lines is kept, at most `cap` (paper, of the same `extent_px`): the height
+# of the plot areas the bar sits beside (docs/src/subplots.md, "at most the
+# plot height"). Capped at the whole extent only, the floor of a bar beside
+# a 25 px tall bottom-row cell was 49 px, and the bar ran 21 px below the
+# plot and into the tick labels of the bar above it (layout-fuzz-r2-05).
+function _room_min_bar_len(font::Float64, bar::AbstractDict, extent_px::Float64; cap::Float64 = 1.0)
+	line = _CBAR_LINE_EM * _fin_mapping_font_size(bar, :tickfont, font)
+	title_px = 0.0
 	text = _cbar_title_text(bar)
 	if text !== nothing && !isempty(text)
 		title = get(bar, :title, nothing)
 		side = something(_fin_string(_cmn_mapping_get(title, :side)), "top")
-		side in ("top", "bottom") && (need += _CBAR_LINE_EM * _fin_mapping_font_size(title, :font, font) + 4)
+		side in ("top", "bottom") && (title_px = _CBAR_LINE_EM * _fin_mapping_font_size(title, :font, font) + 4)
 	end
-	return min(need / max(extent_px, 1.0), 1.0)
+	extent = max(extent_px, 1.0)
+	need = _ROOM_MIN_BAR_LINES * line + 2 + title_px
+	# The cap never takes the bar below its title and one label line: plotly
+	# draws nothing shorter (D12 acceptance grid under :ieee, a 20 px cell
+	# with a titled bar: "Something went wrong with axis scaling").
+	least = line + 2 + title_px
+	return min(max(min(need, cap * extent), least) / extent, 1.0)
 end
 
 # Shortest length (paper, of `extent_px` px) a horizontal bar is drawn with:
@@ -5105,9 +5600,9 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 					_fin_hbar_depth(plan, item)
 				reserve && (px += _FIN_AUTOMARGIN_EXTRA)
 				_request_room!(plan, area_key, side, px; owner = :colorbar, key = key, order = 10,
-					anchored = anchored, margin_pushed = !reserve)
+					anchored = anchored, margin_pushed = !reserve && !_fin_bar_end_math_title(layout, item))
 				if side === :right
-					len = max(_room_bar_len(item.bar, span, span), _room_min_bar_len(plan.font, item.bar, span * plan.Hp))
+					len = max(_room_bar_len(item.bar, span, span), _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = span))
 					_room_request_vbar_title!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 					_room_request_vbar_title_below!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 				end
@@ -5131,13 +5626,14 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 		for k in entry.edge_areas
 			reserve = occursin(_FIN_MARGIN_FIRST_SUBPLOT, String(k))
 			_request_room!(plan, k, entry.side, entry.px + (reserve ? _FIN_AUTOMARGIN_EXTRA : 0.0); owner = :colorbar,
-				key = key, order = 10, anchored = entry.anchored, margin_pushed = !reserve)
+				key = key, order = 10, anchored = entry.anchored,
+				margin_pushed = !reserve && !_fin_bar_end_math_title(plan.layout, item))
 		end
 		if entry.side === :right
 			top = maximum(plan.areas[k].current[2][2] for k in entry.areas)
 			bottom = minimum(plan.areas[k].current[2][1] for k in entry.areas)
 			extent = top - bottom
-			len = max(entry.ratio * extent, _room_min_bar_len(plan.font, item.bar, extent * plan.Hp))
+			len = max(entry.ratio * extent, _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = extent))
 			_room_request_vbar_title!(plan, item,
 				[k for k in entry.areas if abs(plan.areas[k].current[2][2] - top) <= 1e-9], key,
 				(extent - len) / 2 * plan.Hp)
@@ -5314,7 +5810,8 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 			x = maximum(slot.edge + (slot.offset - _ROOM_GAP) / plan.Wp for slot in slots) + entry.pad
 			return Dict{Symbol, Any}(:x => x, :xanchor => "left", :xref => release ? nothing : "paper",
 				:y => (y0 + y1) / 2, :yanchor => "middle",
-				:len => max(entry.ratio * (y1 - y0), _room_min_bar_len(plan.font, item.bar, plan.Hp)), :lenmode => "fraction",
+				:len => max(entry.ratio * (y1 - y0), _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = y1 - y0)),
+				:lenmode => "fraction",
 				:ypad => _room_bar_end_ypad(plan, item, entry.areas))
 		end
 		low = argmin(slot -> slot.edge - slot.offset / plan.Hp, slots)
@@ -5332,13 +5829,13 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 			placement[:y] = default[:y]
 			placement[:yanchor] = default[:yanchor]
 			placement[:len] = _room_bar_len(item.bar, default[:len], default[:len];
-				floor = _room_min_bar_len(plan.font, item.bar, plan.Hp))
+				floor = _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = Float64(default[:len])))
 		else
 			yd = slot.domain_y
 			placement[:y] = (yd[1] + yd[2]) / 2
 			placement[:yanchor] = "middle"
 			area = plan.areas[slot.area]
-			floor = _room_min_bar_len(plan.font, item.bar, plan.Hp)
+			floor = _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = _room_span(yd))
 			wrote = _room_cbar_wrote(plan, key)
 			_room_bar_len_ours(item.bar, _room_span(area.current[2]); floor = floor, wrote = wrote) ||
 				push!(_room_user_len_bars(plan), key)
@@ -5430,8 +5927,22 @@ function _room_place!(plan::_RoomPlan, ::Val{:colorbar})
 	end
 	for (key, entry) in plan.bar_items
 		item = entry.item
-		_fin_item_writable(plan.ctx, item) || continue
+		writable = _fin_item_writable(plan.ctx, item)
 		placement = _room_colorbar_placement(plan, key, entry)
+		# A bar the append-only fast path shares with the live figure is
+		# not written; one already at its placement is recorded all the
+		# same (the record is ours, in `layout.meta`), or the next finalize
+		# wrote the record the call left out (sm2-08: `plot_bar!` after an
+		# equal-aspect `plot_heatmap`, whose bar the plan places once the
+		# bars' autorange leaves the field unfitted). One that would move is
+		# frozen (`_room_freeze!`) and keeps its entry.
+		if !writable
+			id = item.coloraxis === nothing ? key : item.coloraxis
+			if placement === nothing || !_room_same_place(item.bar, placement)
+				haskey(record, id) && (new_record[id] = record[id])
+				continue
+			end
+		end
 		if placement === nothing
 			id = item.coloraxis === nothing ? key : item.coloraxis
 			haskey(record, id) && (new_record[id] = record[id])
@@ -5448,6 +5959,7 @@ function _room_place!(plan::_RoomPlan, ::Val{:colorbar})
 				new_record[key] = Float64[1.0, Float64(placement[:len])]
 			end
 		end
+		writable || continue
 		_room_same_place(item.bar, placement) && !_room_needs_mark(plan, key, item, placement) && continue
 		plan.wrote |= _fin_place_bar!(plan.ctx, plan.updates, item, placement)
 		push!(plan.moved, (item, placement))
@@ -5877,7 +6389,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# (see `_FinAxes`).
 	accs = _fin_collect_axes(p)
 	_fin_sticky_updates!(updates, p, accs)
-	_fin_domain_margin_updates!(updates, p, _fin_figure_size(ctx, p.layout)[2])
+	_fin_domain_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
 	_fin_trace_margin_updates!(updates, p, _fin_figure_size(ctx, p.layout)[2])
 	# Log-axis tick labels and long axis titles at this figure size
 	# (W7/Z70/W5, src/sci/axes.jl).
@@ -5908,14 +6420,14 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 			# whose `pad.t` the fit may just have raised (a math or two-line
 			# title; errors-inputs-01: `plot_scatterpolar(...; title = "\$t\$")`
 			# gained 10 px of top margin on the first finalize after it).
-			_fin_domain_margin_updates!(again, p, _fin_figure_size(ctx, p.layout)[2])
+			_fin_domain_margin_updates!(again, p, reverse(_fin_figure_size(ctx, p.layout))...)
 			refit = !isempty(again) && _fin_relayout!(ctx, again)
 		end
 		# The room solve pins the figure title's pad (`_lt_title_pin`), which
 		# the polar/ternary margin rule reads: grown again here, or the next
 		# run raised margin.t by the pad's change (sm-06: 60 -> 70 px after
 		# `title!` with a math title on a grid with a polar cell).
-		grown = _fin_domain_margin_updates!(Dict{Symbol, Any}(), p, _fin_figure_size(ctx, p.layout)[2])
+		grown = _fin_domain_margin_updates!(Dict{Symbol, Any}(), p, reverse(_fin_figure_size(ctx, p.layout))...)
 		refit = (!isempty(grown) && _fin_relayout!(ctx, grown)) || refit
 		(fitted || refit) || break
 		wrote = true
@@ -5927,15 +6439,6 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	return wrote
 end
 
-# Q26: polar and ternary subplots draw their tick labels outside the disc or
-# triangle, where plotly's automargin does not count them, so a margin of a
-# few px (a journal style's) clips them and lets a title overlap them. The
-# style gives the margin that room when it is applied
-# (`_style_domain_subplot_margin`); a title or a larger font added later
-# needs it again: every side of an explicit margin that is smaller than one
-# line of tick text plus offset (at the top also the title block) is grown.
-# Margins only grow, and a figure without a margin of its own keeps plotly's
-# generous default.
 # Font size (px) of the labels a polar or ternary subplot draws outside its
 # disc or triangle (angular / a, b, c tick labels): the largest tick font of
 # those axes among the layout keys `keys` (read through `lookup`), an axis
@@ -5956,11 +6459,44 @@ function _fin_domain_tick_font(lookup, keys, root::Float64)
 	return tick
 end
 
-function _fin_domain_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height::Float64)
+# Q26: polar and ternary subplots draw their tick labels outside the disc or
+# triangle, where plotly's automargin does not count them, so a margin of a
+# few px (a journal style's) clips them and lets a title overlap them. The
+# style gives the margin that room when it is applied
+# (`_style_domain_subplot_margin`); a title or a larger font added later
+# needs it again: every side of an explicit margin that is smaller than one
+# line of tick text plus offset (at the top also the title block) is grown.
+# Margins only grow, and a figure without a margin of its own keeps plotly's
+# generous default.
+function _fin_domain_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height::Float64,
+		width::Float64 = _fin_layout_size(p.layout)[1])
+	margin = get(p.layout.fields, :margin, nothing)
+	for (side, want) in _fin_domain_margin_needs(p, height, width)
+		have = _cmn_mapping_get(margin, side)
+		_fin_isfinite_real(have) || continue
+		want > have + 1e-9 && (updates[Symbol(:margin_, side)] = _style_number(want))
+	end
+	return updates
+end
+
+# The px each side of an explicit margin needs for the decorations polar and
+# ternary subplots draw outside their discs and triangles (see above), at
+# most `_TIGHT_MAX_MARGIN_FRACTION` of `height`: side letter => px, empty
+# without such a subplot or without an explicit margin. The room engine
+# keeps them when it gives back a margin it raised (`_fin_fit_pass!`): it
+# lowered `margin.t` to what its own decorations need, and this rule raised
+# it again, on every pass (sm2-09: 49 <-> 53 px under :aps). A side never
+# needs more than leaves the plot of the `width` x `height` px figure the
+# least size beside the margin opposite (`_fin_cap_margin_sum!` keeps that
+# size, and lowered what this rule raised in the same sm2-09 figure, at
+# 136 px tall).
+function _fin_domain_margin_needs(p::Plot, height::Float64,
+		width::Float64 = _fin_layout_size(p.layout)[1])
+	out = Dict{Symbol, Float64}()
 	fields = p.layout.fields
-	any(key -> occursin(r"^(polar|ternary)\d*$", String(key)), keys(fields)) || return updates
+	any(key -> occursin(r"^(polar|ternary)\d*$", String(key)), keys(fields)) || return out
 	margin = get(fields, :margin, nothing)
-	margin === nothing && return updates
+	margin === nothing && return out
 	lookup(key) = get(fields, key, nothing)
 	root = _tight_root_font_size(lookup)
 	tick = _fin_domain_tick_font(lookup, keys(fields), root)
@@ -5987,12 +6523,18 @@ function _fin_domain_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height
 	for (side, room) in ((:l, max(label_room, corner[:l])), (:r, max(label_room, corner[:r])),
 			(:b, label_room + corner[:b]),
 			(:t, label_room + corner[:t] + (title_room > 0 ? title_room + 4 : 0)))
-		have = _cmn_mapping_get(margin, side)
-		_fin_isfinite_real(have) || continue
-		want = min(room, cap)
-		want > have + 1e-9 && (updates[Symbol(:margin_, side)] = _style_number(want))
+		out[side] = min(room, cap)
 	end
-	return updates
+	base = _fin_margins_base(p.layout)
+	for (a, b, extent, floor_key) in ((:t, :b, height, :minreducedheight), (:b, :t, height, :minreducedheight),
+			(:l, :r, width, :minreducedwidth), (:r, :l, width, :minreducedwidth))
+		least = get(fields, floor_key, nothing)
+		least = _fin_isfinite_real(least) && least > 0 ? Float64(least) : _FIN_MIN_PLOT_PX
+		other = _cmn_mapping_get(margin, b)
+		other = _fin_isfinite_real(other) ? Float64(other) : getfield(base, b)
+		out[a] = max(min(out[a], floor(extent - min(least, extent / 2) - other)), 0.0)
+	end
+	return out
 end
 
 # Px plotly.js 2.35.2 draws parcoords decorations beyond the axes
@@ -6236,7 +6778,7 @@ function _fin_context(fig, live, size, clone_readonly::Bool; strict::Bool = fals
 	end
 	return _FinContext(target, p, sf, readonly, clone_readonly, checked_size,
 		live === nothing ? nothing : collect(Any, live), insets, hosts, Ref{Any}(nothing), Set{Int}(),
-		strict && readonly !== nothing && !clone_readonly)
+		strict && readonly !== nothing && !clone_readonly, Dict{Symbol, Set{String}}(), Dict{Any, Any}())
 end
 
 """

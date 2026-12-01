@@ -1685,9 +1685,14 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		# The estimate runs short for scripts and delimiters (drawn 1.2-1.53 em
 		# against 1.125 em for a plain line, render probe j4), so a MathJax
 		# title also gets `_AXES_TITLE_GAP_MATH_EM`.
+		# The further rows of a MathJax array (`\\`) have their room already:
+		# the patched plotly.js pushes `_FIN_MATH_ROW_EM` per row
+		# (`_fin_math_title_rows`); counted here too, a wrapped two-row :aps
+		# y title stood 21 px off its tick labels (vm3-05).
 		text = _fin_title_text(axis)
 		extra = occursin('$', text) ?
-			max(0.0, _text_extent(text, size)[2] - _AXES_LINE_HEIGHT_EM * size * (1 + count(_FIN_LINE_BREAK, text))) +
+			max(0.0, _text_extent(text, size)[2] - _AXES_LINE_HEIGHT_EM * size * (1 + count(_FIN_LINE_BREAK, text)) -
+				_FIN_MATH_ROW_EM * size * _fin_math_title_rows(text)) +
 			_AXES_TITLE_GAP_MATH_EM * size : 0.0
 		# Rounded to 0.01 px so the value survives a JSON round trip as it is.
 		want = round((gap_em + _AXES_TITLE_GAP_RESERVE_EM) * size + extra; digits = 2)
