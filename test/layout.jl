@@ -1498,6 +1498,18 @@ end
         end
         @test settles(sf, 2)
     end
+    # Cells sharing a fitted field's x axis are drawn over its x domain.
+    for sty in (:nature, :ieee)
+        sf = with_style(sty) do
+            sf = subplots(3, 1; sync = false, shared_xaxes = true)
+            plot_scatter!(sf, 1:9, sin.(1:9); row = 1, col = 1, ylabel = "top")
+            plot_heatmap!(sf, field(41, 11)...; row = 2, col = 1, equalar = true, colorbar_title = "\$E\$")
+            plot_scatter!(sf, 1:9, cos.(1:9); row = 3, col = 1, xlabel = "x")
+            sf
+        end
+        @test _settled(sf)
+        @test _dom(sf, :xaxis) ≈ _dom(sf, :xaxis2) ≈ _dom(sf, :xaxis3)
+    end
     words = split("applied magnetic field strength in the sample plane measured with the reference probe at room temperature (kA/m)")
     img = with_style(() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3];
         xlabel = join(words[1:11], " "), ylabel = join(words[1:7], " ")), :aip)
@@ -1525,6 +1537,14 @@ end
         panel_labels!(g)
         @test all(isapprox.(_dom(g, key), d; atol = 1e-9)) && _settled(g)
     end
+    # Also on an equal-aspect cell, through a bottom bar of that cell.
+    g = subplots(2, 2; sync = false)
+    foreach(rc -> plot_scatter!(g, 1:5, 1:5; row = rc[1], col = rc[2]), ((1, 1), (1, 2), (2, 1)))
+    plot_heatmap!(g, xx, yy, Z; row = 2, col = 2, equalar = true)
+    relayout!(g; yaxis4_domain = [0.05, 0.3])
+    xlabel!(g, "x"; row = 1, col = 1)
+    colorbar!(g; row = 2, col = 2, side = :bottom)
+    @test all(isapprox.(_dom(g, :yaxis4), [0.05, 0.3]; atol = 1e-9)) && _settled(g)
     # Domains of ours come back when their decoration goes.
     g = subplots(1, 2; sync = false)
     foreach(c -> plot_scatter!(g, 1:5, 1:5; row = 1, col = c), 1:2)

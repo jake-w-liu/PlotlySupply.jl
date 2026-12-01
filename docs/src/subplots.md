@@ -141,8 +141,11 @@ colorbar!(sf2; row = 1, col = 2, title = "level", side = :bottom)
 - `side` defaults to `:right`: calling `colorbar!` without `side` on a bottom
   bar moves it back to the right, so pass `side = :bottom` again.
 - A vertical bar is never drawn shorter than three lines of tick labels plus a
-  title above or below it (at most the plot height); a shorter `len` is
-  raised to that. A `len` longer than the fitted plot box of an equal-aspect
+  title above or below it, and at most the plot height; a shorter `len` is
+  raised to that. Below the plot height plotly.js still needs the title and
+  one label line: beside a plot shorter than that (an overfull grid) the bar
+  keeps that length, centred on the plot, and its colour scale reaches below
+  the plot. A `len` longer than the fitted plot box of an equal-aspect
   cell is cut to the box: the bar is never longer than the field it serves.
 - A bar always shows at least two tick labels: when plotly's step rounding
   would label the range once, two `tickvals` are written (marked by the
