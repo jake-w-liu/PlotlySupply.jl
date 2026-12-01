@@ -2701,19 +2701,52 @@ function _rebase_unchanged_mutation_container!(
 	), false
 end
 
+# Key in a rebase's `seen` under which the staged counterparts of `memo`
+# (its values) are cached, built the first time a replaced mapping is tested.
+const _REBASE_STAGED_COUNTERPARTS = Ref{Nothing}(nothing)
+
+# Whether `staged`, found under the key that held `original`, is a fresh
+# mapping that the mutation wrote in place of the staged copy of `original`
+# (both dicts, of any key type: a writer may rebuild a `Dict{Symbol,Any}` as
+# a `Dict{Any,Any}`; or two attributes of one type): `original` was staged
+# (`memo`), the rebase has not reached it, and `staged` is no staged copy of
+# any original object (a mutation that moved another staged object here is
+# not a replacement).
+function _is_replaced_layout_mapping(
+	original,
+	staged,
+	memo::IdDict{Any,Any},
+	seen::IdDict{Any,Any},
+)
+	original === staged && return false
+	(
+		(original isa _BuiltinMutationDict && staged isa _BuiltinMutationDict) ||
+		(original isa _BuiltinPlotlyAttribute && typeof(original) === typeof(staged))
+	) || return false
+	(haskey(memo, original) && !haskey(seen, original)) || return false
+	counterparts = get!(seen, _REBASE_STAGED_COUNTERPARTS) do
+		IdDict{Any,Nothing}(value => nothing for value in values(memo))
+	end
+	return !haskey(counterparts, staged)
+end
+
 function _rebase_unchanged_mutation_container!(
 	original::_BuiltinMutationDict,
 	staged::_BuiltinMutationDict,
 	memo::IdDict{Any,Any},
 	preserved_roots::Union{Nothing,IdDict} = nothing,
 	seen::IdDict{Any,Any} = IdDict{Any,Any}(),
+	;
+	replaced::Bool = false,
 )
 	if preserved_roots !== nothing &&
 			haskey(preserved_roots, staged)
 		rebased = preserved_roots[staged]
 		return rebased, original === rebased
 	end
-	if !haskey(memo, original) || memo[original] !== staged
+	# `replaced`: `staged` is a fresh container the mutation put where the
+	# staged copy of `original` was (`_is_replaced_layout_mapping`).
+	if !replaced && (!haskey(memo, original) || memo[original] !== staged)
 		return staged, original === staged
 	end
 	if haskey(seen, original)
@@ -2835,6 +2868,30 @@ function _rebase_unchanged_mutation_container!(
 				preserved_roots[staged_child]
 			staged[staged_key] = rebased_child
 			unchanged &= original_child === rebased_child
+		elseif preserved_roots !== nothing &&
+				_is_replaced_layout_mapping(
+					original_child,
+					staged_child,
+					memo,
+					seen,
+				)
+			# A writer that rebuilt this mapping (a style record merged into
+			# a new `meta` Dict) left the staged copies of the user's
+			# entries in it: rebase them against the mapping it replaced, so
+			# an entry aliased elsewhere in the layout commits as the one
+			# object the rest of the layout commits (layout.font and
+			# layout.meta[:font]).
+			rebased_child, child_unchanged =
+				_rebase_unchanged_mutation_container!(
+					original_child,
+					staged_child,
+					memo,
+					preserved_roots,
+					seen;
+					replaced = true,
+				)
+			staged[staged_key] = rebased_child
+			unchanged &= child_unchanged
 		else
 			unchanged &= original_child === staged_child
 		end
@@ -2871,13 +2928,17 @@ function _rebase_unchanged_mutation_container!(
 	memo::IdDict{Any,Any},
 	preserved_roots::Union{Nothing,IdDict} = nothing,
 	seen::IdDict{Any,Any} = IdDict{Any,Any}(),
+	;
+	replaced::Bool = false,
 )
 	if preserved_roots !== nothing &&
 			haskey(preserved_roots, staged)
 		rebased = preserved_roots[staged]
 		return rebased, original === rebased
 	end
-	if !haskey(memo, original) || memo[original] !== staged
+	# `replaced`: `staged` is a fresh container the mutation put where the
+	# staged copy of `original` was (`_is_replaced_layout_mapping`).
+	if !replaced && (!haskey(memo, original) || memo[original] !== staged)
 		return staged, original === staged
 	end
 	if haskey(seen, original)
@@ -2904,7 +2965,8 @@ function _rebase_unchanged_mutation_container!(
 			staged.fields,
 			memo,
 			preserved_roots,
-			seen,
+			seen;
+			replaced = replaced,
 		)
 	rebased_fields === staged.fields ||
 		setfield!(staged, :fields, rebased_fields)

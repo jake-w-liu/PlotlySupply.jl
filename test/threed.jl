@@ -79,6 +79,11 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		plot_surface!(h, rand(3, 3); shared_coloraxis = true)
 		@test all(t -> t.fields[:coloraxis] == "coloraxis", h.data)
 		@test _t3F(_t3lay(h)[:coloraxis])[:colorscale] == _t3resolved("Hot")
+		# ... also when the earlier surface is in another cell of a grid.
+		g2 = subplots(2, 1; sync = false, specs = [Spec(kind = "scene"); Spec(kind = "scene")])
+		plot_surface!(g2, rand(3, 3); row = 1, col = 1, colorscale = "viridis")
+		plot_surface!(g2, rand(3, 3); row = 2, col = 1, shared_coloraxis = true)
+		@test _t3F(_t3lay(g2)[:coloraxis])[:colorscale] == _t3resolved("viridis")
 		# Curvilinear grids are accepted.
 		X = [ρ * cos(θ) for ρ in 1:3, θ in range(0, π; length = 4)]
 		Y = [ρ * sin(θ) for ρ in 1:3, θ in range(0, π; length = 4)]
@@ -772,7 +777,8 @@ end
 @testset "scene framing: flat cells, top bar titles, stock plotly.js documents" begin
 	xs = range(-2, 2; length = 31)
 	Z = [exp(-(x^2 + y^2)) for x in xs, y in xs]
-	# A flat scene cell trims a corner tick of z against an axis of one tick.
+	# A flat scene cell drops the z tick at the corner where the one x and y
+	# ticks are drawn (its short edge holds no finer step).
 	for style in (:nature, :ieee)
 		sf = with_style(style) do
 			sf = subplots(2, 2; sync = false, specs = [Spec() Spec(kind = "scene"); Spec(kind = "scene") Spec()])
@@ -784,7 +790,8 @@ end
 			sf
 		end
 		@test with_style(() -> PlotlySupply._finalize_figure!(sf), style) === false
-		@test _t3ax(sf, :zaxis, :scene2)[:tickvals] == [-0.5, 0.0]
+		@test _t3ax(sf, :zaxis, :scene2)[:tickvals] == [0.0]
+		@test _t3clear(sf, :scene2)
 	end
 	# An :ieee surface with a top colorbar title keeps its camera close.
 	g = range(0, 1; length = 15)
