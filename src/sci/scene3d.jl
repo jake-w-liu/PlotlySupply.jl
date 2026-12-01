@@ -3290,6 +3290,33 @@ function _s3_ticks_extent(values, step::Float64, range, format::Tuple{String, Fl
 	return (clamp(lo, 0.0, 1.0), clamp(hi, 0.0, 1.0), chars)
 end
 
+# Whether every two neighbouring tick labels of axis `d` at `list` (step
+# `step`) lie apart in the label model, and each stays `_S3_TRIM_TITLE_GAP_PX`
+# clear of every axis title, the other axes drawn as `overrides` says;
+# `geometry` is `(box, center, frame, distance, width, height, spans)` of
+# `_s3_label_layout_tagged`.
+function _s3_neighbours_apart(p::Plot, key::Symbol, overrides, d::Int, list::Vector{Float64}, step::Float64, range, format, geometry)
+	trial = copy(overrides)
+	for i in 1:max(length(list) - 1, 1)
+		trial[d] = _s3_ticks_extent(list[i:min(i + 1, length(list))], step, range, format)
+		labels = _s3_axis_labels(p, key; tick_override = trial)
+		_, quads, tags, _ = _s3_label_layout_tagged(geometry[1:6]..., labels, geometry[7])
+		ticks = [t for t in eachindex(tags) if tags[t] in ((d, :tick_lo), (d, :tick_hi))]
+		length(ticks) == 2 && _s3_quads_intersect(quads[ticks[1]], quads[ticks[2]]; tolerance = _S3_LABEL_TOUCH_PX) &&
+			return false
+		for t in ticks, title in eachindex(tags)
+			tags[title][2] === :title || continue
+			_s3_quads_intersect(quads[t], quads[title]; tolerance = -_S3_TRIM_TITLE_GAP_PX) && return false
+		end
+	end
+	return true
+end
+# Clearance (px) a tick label the corner trim adds must keep from the axis
+# titles: the label model places a rotated title up to about 3 px off the
+# ink gl-axes draws (int-2 :nature: the model kept the z tick "-0.5" 1 px
+# clear of the title "v (V)", the render overlapped it by 2 px).
+const _S3_TRIM_TITLE_GAP_PX = 2.0
+
 function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 	key = target.scenekey
 	layout = p.layout
@@ -3357,11 +3384,25 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 			for t in sort([t for t in hit if values[tags[t][1]] !== nothing]; by = t -> (-lengths[tags[t][1]], tags[t][1]))
 				finer = _s3_finer_ticks(ranges[tags[t][1]], steps[tags[t][1]])
 				finer === nothing && continue
+				# A finer step on an edge too short for it stacks the labels
+				# on each other (a 3x2 grid cell's z axis drew nine ticks on
+				# 20 px): refine only where the labels left after the drop
+				# stay apart.
+				kept = tags[t][2] == :tick_lo ? finer[1][2:end] : finer[1][1:(end - 1)]
+				_s3_neighbours_apart(p, key, overrides, tags[t][1], kept, finer[2], ranges[tags[t][1]], formats[tags[t][1]],
+					(box, Tuple(center), frame, distance, width, height, spans)) || continue
 				values[tags[t][1]], steps[tags[t][1]] = finer
 				pick = t
 				break
 			end
-			pick === nothing && break
+			if pick === nothing
+				# No edge holds a finer step (a small grid cell, where plotly.js
+				# already draws x and y at one tick each): the two-tick axis
+				# with the shorter edge keeps the tick away from the corner.
+				pairs = [t for t in hit if values[tags[t][1]] !== nothing && length(values[tags[t][1]]) == 2]
+				isempty(pairs) && break
+				pick = argmin(t -> (lengths[tags[t][1]], tags[t][1]), pairs)
+			end
 		else
 			pick = argmax(t -> (length(values[tags[t][1]]), tags[t][1]), choices)
 		end
@@ -3409,6 +3450,12 @@ const _S3_PAD_GAP_PX = 3.0
 const _S3_PAD_STEPS = (1.0, 1.4, 2.0, 2.8)
 # Overlap (px) between two label rectangles that still counts as apart.
 const _S3_LABEL_TOUCH_PX = 1.0
+# Gap (px) the pad choice prefers between two axis titles: the model places a
+# title turned along its edge a few px off gl-axes's ink, so two titles
+# meeting at a box corner that the model has 0 px apart overlap on the page
+# (vm3-08 :springer: the ")" of "Height (m)" drawn over the "P" of
+# "Position y (mm)").
+const _S3_TITLE_GAP_PX = 2.0
 
 function _s3_pad_candidates(labels)
 	tick_half = 0.0
@@ -3433,15 +3480,24 @@ function _s3_pad_candidates(labels)
 end
 
 # Number of pairs of label rectangles of the drawing at camera centre `c`,
-# distance `distance`, that overlap where one of them is an axis title.
+# distance `distance`, that overlap where one of them is an axis title
+# (`_s3_title_collisions_gap`: and whether two titles come closer than
+# `_S3_TITLE_GAP_PX`).
 function _s3_title_collisions(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
+	return _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = own)[1]
+end
+
+function _s3_title_collisions_gap(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
 	_, quads, tags, _ = _s3_label_layout_tagged(box, c, frame, distance, width, height, labels, spans; own = own)
 	count = 0
+	close = false
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		(tags[i][2] == :title || tags[j][2] == :title) || continue
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (count += 1)
+		(tags[i][2] == :title && tags[j][2] == :title) &&
+			_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_TITLE_GAP_PX) && (close = true)
 	end
-	return count
+	return count, close
 end
 
 # `(distance, camera centre, pads, own)` of `_s3_export_camera` with the best of
@@ -3466,26 +3522,41 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 	spans = _s3_scene_spans(p, target.scenekey)
 	candidates = _S3_STOCK_PADS[] ? [_S3_GL_DEFAULT_PADS] :
 		_s3_pad_candidates(_s3_axis_labels(p, target.scenekey; pads = _S3_GL_DEFAULT_PADS))
+	# The first pads whose titles collide nowhere and keep `_S3_TITLE_GAP_PX`
+	# between them; when none do, the first that collide nowhere, else the
+	# fewest collisions.
 	best = nothing
+	close_best = false
 	for pads in candidates
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads)
 		labels = _s3_axis_labels(p, target.scenekey; pads)
-		collisions = _s3_title_collisions(box, c, frame, distance, width, height, labels, spans)
-		(best === nothing || collisions < best[1]) && (best = (collisions, distance, c, pads, false))
-		collisions == 0 && break
+		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans)
+		if collisions == 0 && !close
+			best = (collisions, distance, c, pads, false)
+			close_best = false
+			break
+		end
+		if best === nothing || collisions < best[1]
+			best = (collisions, distance, c, pads, false)
+			close_best = close
+		end
 	end
 	overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, best[3], frame, best[2], width, height,
 		_s3_axis_labels(p, target.scenekey; pads = best[4]), spans)
-	if best[1] > 0 || overflow > _S3_PAN_TOLERANCE_PX
+	if best[1] > 0 || close_best || overflow > _S3_PAN_TOLERANCE_PX
 		own_pads = (candidates[1][1], _S3_GL_LABEL_PAD)
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads = own_pads, own = true)
 		labels = _s3_axis_labels(p, target.scenekey; pads = own_pads)
-		collisions = _s3_title_collisions(box, c, frame, distance, width, height, labels, spans; own = true)
+		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = true)
+		own_overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, c, frame, distance, width, height, labels, spans; own = true)
 		better = if best[1] > 0
 			collisions < best[1]
+		elseif close_best
+			# Titles that only touch: drawn by PlotlySupply when that keeps
+			# them apart and fits no worse.
+			collisions == 0 && !close && own_overflow <= max(overflow, 0.0) + _S3_PAN_TOLERANCE_PX
 		else
-			collisions == 0 && _s3_fit_overflow(box, c, frame, distance, width, height, labels, spans; own = true) <
-				overflow - _S3_PAN_TOLERANCE_PX
+			collisions == 0 && own_overflow < overflow - _S3_PAN_TOLERANCE_PX
 		end
 		better && (best = (collisions, distance, c, own_pads, true))
 	end
@@ -5297,24 +5368,38 @@ end
 # `_cbar_default_scale`): a colour axis without a colorscale is coloured by
 # plotly.js's autocolorscale, a diverging map for signed data whose neutral
 # colour is not at 0 (threed-live-r2-02).
+# The surfaces of `p` that `shared_coloraxis` links: those without a colour
+# axis of their own (or on "coloraxis") that are not uniformly coloured.
+function _s3_shareable_surfaces(p::Plot)
+	return Iterators.filter(p.data) do trace
+		(trace isa GenericTrace && get(trace.fields, :type, "") == "surface") || return false
+		current = get(trace.fields, :coloraxis, nothing)
+		(current === nothing || current == "coloraxis") || return false
+		scale = get(trace.fields, :colorscale, nothing)
+		if scale isa AbstractVector && length(scale) >= 2 && get(trace.fields, :showscale, true) === false
+			colours = Set(stop[2] for stop in scale if stop isa AbstractVector && length(stop) == 2)
+			length(colours) == 1 && return false  # uniform `color` surface
+		end
+		return true
+	end
+end
+
+# The colorscale the first shareable surface of `p` has; `nothing` for none.
+function _s3_first_shared_scale(p::Plot)
+	for trace in _s3_shareable_surfaces(p)
+		scale = get(trace.fields, :colorscale, nothing)
+		_is_unset_colorscale(scale) || return scale
+	end
+	return nothing
+end
+
 function _s3_link_shared_surfaces!(p::Plot, colorscale_given::Bool)
 	layout = p.layout
 	shared = get(layout.fields, :coloraxis, nothing)
 	inherit = !colorscale_given && _is_unset_colorscale(_cmn_mapping_get(shared, :colorscale))
-	inherited = nothing
+	inherited = inherit ? _s3_first_shared_scale(p) : nothing
 	linked = false
-	for trace in p.data
-		(trace isa GenericTrace && get(trace.fields, :type, "") == "surface") || continue
-		current = get(trace.fields, :coloraxis, nothing)
-		(current === nothing || current == "coloraxis") || continue
-		scale = get(trace.fields, :colorscale, nothing)
-		if scale isa AbstractVector && length(scale) >= 2 && get(trace.fields, :showscale, true) === false
-			colours = Set(stop[2] for stop in scale if stop isa AbstractVector && length(stop) == 2)
-			length(colours) == 1 && continue  # uniform `color` surface
-		end
-		if inherit && inherited === nothing && !_is_unset_colorscale(scale)
-			inherited = scale
-		end
+	for trace in collect(_s3_shareable_surfaces(p))
 		trace.fields[:coloraxis] = "coloraxis"
 		linked = true
 	end
@@ -8294,10 +8379,15 @@ function _s3_subplot!(
 		axis_id === nothing || _s3_style_coloraxis_bar!(staged, Symbol(axis_id))
 		retitle && _cbar_remove_title_annotation!(_cmn_plot(staged), axis_id)
 		# #243: a shared surface without a colorscale keeps the one the colour
-		# axis has. (The delegate's staging figure has no colour axis of its
-		# own, so linking gave it the surface default, which its merge wrote.)
-		if shared && !colorscale_given && !_is_unset_colorscale(prior_scale)
-			_cmn_merge_layout_key!(_cmn_plot(staged), :coloraxis, Dict{Symbol, Any}(:colorscale => prior_scale))
+		# axis has, and with none, the one the first linked surface of the
+		# whole figure has. (The delegate's staging figure holds only the new
+		# traces and no colour axis, so linking gave it the surface default,
+		# which its merge wrote; a viridis surface in another cell is linked
+		# below and must keep viridis, as `plot_surface!` on a Plot does.)
+		if shared && !colorscale_given
+			scale = _is_unset_colorscale(prior_scale) ? _s3_first_shared_scale(_cmn_plot(staged)) : prior_scale
+			scale === nothing ||
+				_cmn_merge_layout_key!(_cmn_plot(staged), :coloraxis, Dict{Symbol, Any}(:colorscale => scale))
 		end
 		shared && _s3_link_shared_surfaces!(_cmn_plot(staged), colorscale_given)
 		cell = _s3_scene_target(staged, who)
