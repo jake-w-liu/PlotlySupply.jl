@@ -631,6 +631,7 @@ function plot_scattermap!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :map, who)
 	push!(_plot_data(fig), built)
 	_apply_map_layout_options!(
 		fig;
@@ -828,6 +829,7 @@ function plot_choroplethmap!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :map, who)
 	push!(_plot_data(fig), built)
 	_apply_map_layout_options!(
 		fig;
@@ -994,6 +996,7 @@ function plot_densitymap!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :map, who)
 	push!(_plot_data(fig), built)
 	_apply_map_layout_options!(
 		fig;

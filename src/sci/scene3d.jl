@@ -8301,7 +8301,7 @@ function _s3_subplot!(
 	args...;
 	row = nothing,
 	col = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	haskey(kwargs, :show) && _s3_reject_kwargs(who, (show = kwargs[:show],))
@@ -8312,7 +8312,7 @@ function _s3_subplot!(
 	axis_value = get(options, :coloraxis, nothing)
 	extra_axis = axis_value === nothing ? nothing : _normalize_coloraxis(axis_value, who)
 	extra_axis == "coloraxis" && (extra_axis = nothing)
-	secondary_y && throw(ArgumentError(
+	_check_secondary_y(who, secondary_y) && throw(ArgumentError(
 		"$(who): a 3-D scene has no secondary y axis; drop `secondary_y = true`.",
 	))
 	target = _s3_scene_target(sf, who; row, col)

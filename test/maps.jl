@@ -148,6 +148,13 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 			@test _mF(fig.data[1].fields[:marker])[:size] == 9 && _mF(fig.data[2].fields[:marker])[:size] == 4
 		end
 		@test !haskey(plot_scattergeo([1.0], [2.0]).data[1].fields, :line)
+		# A Plot holds one subplot kind: a map or ternary trace onto another kind is rejected.
+		for (fig, add!) in ((plot_scatter(1:2, 1:2), f -> plot_scattergeo!(f, [1.0], [2.0])),
+				(plot_scatterpolar([0.0, 90], [1.0, 2]), f -> plot_ternary!(f, [0.2], [0.3], [0.5])),
+				(plot_scattergeo([1.0], [2.0]), f -> plot_scattermap!(f, [1.0], [2.0])),
+				(plot_pie([1.0, 2]), f -> plot_choroplethmapbox!(f, _MAP_SQUARE, ["A"], [1.0])))
+			@test _matomic(fig, () -> add!(fig), "cannot be added")
+		end
 	end
 
 	# (constructor, mutator, data, empty data, cell kind, first argument name, trace subplot key)

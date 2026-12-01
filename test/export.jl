@@ -167,6 +167,11 @@ end
 	@test err isa ErrorException && occursin("timeout", lowercase(sprint(showerror, err)))
 	@test _ex_png_size(savefig(plot_scatter([1.0, 2.0], [1.0, 2.0]); format = "png", width = 300, height = 200)) == (300, 200)
 	@test_throws ErrorException savefig(plot_scatter(1:2, 1:2); format = "png", width = 17_000, height = 17_000)
+	# A PDF export that timed out while printing leaves later PDF exports working.
+	small = plot_scatter(1:3, 1:3)
+	@test startswith(String(savefig(small; format = "pdf")[1:5]), "%PDF-")
+	@test_throws ErrorException savefig(plot_scatter(rand(200_000), rand(200_000)); format = "pdf", timeout = 0.05)
+	@test startswith(String(savefig(small; format = "pdf")[1:5]), "%PDF-")
 
 	# An export interrupted while it draws leaves nothing behind for the next one.
 	big = plot_scatter(collect(1.0:60_000.0), rand(60_000); mode = "markers")

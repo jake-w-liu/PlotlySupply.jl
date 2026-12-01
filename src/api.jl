@@ -7372,12 +7372,26 @@ gets one addTraces/relayout update) unless it may rewrite existing traces
 (`plot_surface!(...; shared_coloraxis = true)`,
 `_subplot_delegate_needs_full_staging`). Returns `sf`.
 """
+# `secondary_y` is true or false. The public SubplotFigure mutators leave the
+# keyword untyped so another value is this ArgumentError (as on a Plot), not a
+# keyword TypeError.
+function _check_secondary_y(who::AbstractString, value)
+	value isa Bool || throw(ArgumentError(
+		"$(who): `secondary_y` must be true or false; got $(repr(value)).",
+	))
+	return value
+end
+
 function _subplot_delegate_mutator!(
 	sf::SubplotFigure,
 	mutator::Function,
 	args...;
 	kwargs...,
 )
+	haskey(kwargs, :secondary_y) && _check_secondary_y(
+		_subplot_delegate_who(mutator, get(kwargs, :delegate_who, nothing), kwargs),
+		kwargs[:secondary_y],
+	)
 	haskey(kwargs, :show) && throw(ArgumentError(
 		"$(_subplot_delegate_who(mutator, get(kwargs, :delegate_who, nothing), kwargs)): " *
 		"mutators do not take `show`; the SubplotFigure " *
@@ -8160,7 +8174,7 @@ function plot_scatter!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8180,7 +8194,7 @@ function plot_scatter!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8200,7 +8214,7 @@ function plot_stem!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8220,7 +8234,7 @@ function plot_stem!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8240,7 +8254,7 @@ function plot_bar!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8261,7 +8275,7 @@ function plot_bar!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8281,7 +8295,7 @@ function plot_histogram!(
 	x::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8302,7 +8316,7 @@ function plot_box!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8323,7 +8337,7 @@ function plot_box!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8344,7 +8358,7 @@ function plot_violin!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8365,7 +8379,7 @@ function plot_violin!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -8386,7 +8400,7 @@ function plot_scatterpolar!(
 	r::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8422,13 +8436,14 @@ function _field2d_subplot!(
 	args::Tuple;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,
 )
 	who = String(get(kwargs, :who, string(nameof(mutator))))
 	haskey(kwargs, :show) && _field2d_reject_keywords(who, kwargs)
+	_check_secondary_y(who, secondary_y)
 	# `xrange`/`yrange` of a mutator that has them are applied to the cell
 	# below; plot_matrix! has none, so there they stay in `forwarded` and the
 	# mutator rejects them as unknown keywords exactly as on a Plot.
@@ -8512,7 +8527,7 @@ function plot_heatmap!(
 	U::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,
@@ -8535,7 +8550,7 @@ function plot_heatmap!(
 	U::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,
@@ -8560,7 +8575,7 @@ function plot_contour!(
 	U::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,
@@ -8583,7 +8598,7 @@ function plot_contour!(
 	U::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,
@@ -8609,7 +8624,7 @@ function plot_quiver!(
 	v::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = true,
 	kwargs...,
@@ -8831,7 +8846,7 @@ function plot_image!(
 	z::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	equalar::Bool = true,
 	kwargs...,
 )
@@ -8857,7 +8872,7 @@ function plot_area!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -8877,7 +8892,7 @@ function plot_area!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _scat_subplot_delegate!(
@@ -10028,11 +10043,12 @@ function _stats_subplot_delegate!(
 	args...;
 	row,
 	col,
-	secondary_y::Bool,
+	secondary_y,
 	who::AbstractString,
 	inset = nothing,
 	kwargs...,
 )
+	_check_secondary_y(who, secondary_y)
 	return lock(getfield(sf, :_lock)) do
 		root = _plot_obj(getfield(sf, :fig))
 		target = _cell_target(
@@ -19929,8 +19945,8 @@ end
 
 # The Cartesian mutators take `secondary_y` for SubplotFigure cells (the
 # SubplotFigure method routes it to the cell's secondary y axis).
-function _extended_secondary_y_guard(who::AbstractString, secondary_y::Bool)
-	secondary_y && throw(ArgumentError(
+function _extended_secondary_y_guard(who::AbstractString, secondary_y)
+	_check_secondary_y(who, secondary_y) && throw(ArgumentError(
 		"$(who): `secondary_y = true` addresses the secondary y axis of a " *
 		"SubplotFigure cell created with `specs = Spec(secondary_y = true)`; " *
 		"it is not available on a single figure.",
@@ -21353,7 +21369,7 @@ function plot_funnel!(
 	yticks = nothing,
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
-	secondary_y::Bool = false,
+	secondary_y = false,
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -21388,7 +21404,7 @@ function plot_funnel!(
 	y::Union{AbstractVector, SubArray};
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	kwargs...,
 )
@@ -21704,7 +21720,7 @@ function plot_waterfall!(
 	yticks = nothing,
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
-	secondary_y::Bool = false,
+	secondary_y = false,
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -21738,7 +21754,7 @@ function plot_waterfall!(
 	y::Union{AbstractVector, SubArray};
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	kwargs...,
 )
@@ -22427,7 +22443,7 @@ function _extended_ohlc_append!(
 	height,
 	fontsize,
 	grid,
-	secondary_y::Bool,
+	secondary_y,
 	row,
 	col,
 	show,
@@ -22644,7 +22660,7 @@ function plot_candlestick!(
 	yticks = nothing,
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
-	secondary_y::Bool = false,
+	secondary_y = false,
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -22691,7 +22707,7 @@ function plot_candlestick!(
 	close::Union{AbstractVector, SubArray};
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	kwargs...,
 )
@@ -22843,7 +22859,7 @@ function plot_ohlc!(
 	yticks = nothing,
 	yticklabels = nothing,
 	ytickformat::AbstractString = "",
-	secondary_y::Bool = false,
+	secondary_y = false,
 	row = nothing,
 	col = nothing,
 	show = nothing,
@@ -22890,7 +22906,7 @@ function plot_ohlc!(
 	close::Union{AbstractVector, SubArray};
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	kwargs...,
 )
@@ -23475,7 +23491,7 @@ function plot_histogram2d!(
 	y::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	kwargs...,
 )
 	return _stats_subplot_delegate!(
@@ -25544,6 +25560,7 @@ function plot_ternary!(
 	corner = _ternary_axis_labels(who; alabel = alabel, blabel = blabel, clabel = clabel)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
+	_check_plot_subplot_kind(fig, :ternary, who)
 	push!(_plot_data(fig), trace)
 	_apply_style_trace_defaults!(fig, length(_plot_data(fig)); explicit = (:mode,))
 	_apply_ternary_labels!(fig; corner...)
@@ -27467,6 +27484,7 @@ function plot_choropleth!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :geo, who)
 	push!(_plot_data(fig), built)
 	_apply_geo_layout_options!(
 		fig;
@@ -27646,6 +27664,7 @@ function plot_scattergeo!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :geo, who)
 	push!(_plot_data(fig), built)
 	_apply_style_trace_defaults!(fig, length(_plot_data(fig)); explicit = (:mode,))
 	_apply_geo_layout_options!(
@@ -27822,6 +27841,7 @@ function plot_scattermapbox!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :mapbox, who)
 	push!(_plot_data(fig), built)
 	_apply_mapbox_layout_options!(
 		fig;
@@ -28023,6 +28043,7 @@ function plot_choroplethmapbox!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :mapbox, who)
 	push!(_plot_data(fig), built)
 	_apply_mapbox_layout_options!(
 		fig;
@@ -28191,6 +28212,7 @@ function plot_densitymapbox!(
 		legend = legend,
 		trace = trace,
 	)
+	_check_plot_subplot_kind(fig, :mapbox, who)
 	push!(_plot_data(fig), built)
 	_apply_mapbox_layout_options!(
 		fig;

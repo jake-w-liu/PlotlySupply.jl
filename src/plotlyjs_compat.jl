@@ -376,10 +376,17 @@ _CapturedPDF(tempdir::String, path::String) =
 	_CapturedPDF(tempdir, path, nothing)
 
 # Raised when a renderer step exceeds `timeout`; the export window is retired
-# because the page may still be busy with the abandoned figure.
+# because the page may still be busy with the abandoned figure. A window whose
+# printToPDF is still in flight must not be closed by request: Chromium then
+# fails every later printToPDF of the application ("Printing failed"). Such a
+# window closes itself once its print settles (`_wait_for_pdf_job`), and
+# `window_closes_itself` tells `_export_outputs` only to forget it.
 struct _ExportTimeoutError <: Exception
 	message::String
+	window_closes_itself::Bool
 end
+
+_ExportTimeoutError(message::String) = _ExportTimeoutError(message, false)
 
 Base.showerror(io::IO, err::_ExportTimeoutError) = print(io, err.message)
 
@@ -1423,11 +1430,27 @@ function _wait_for_pdf_job(ec, app, job_id::String; timeout_s::Real)
 		remaining = timeout - elapsed
 		remaining > 0 && sleep(min(0.05, remaining))
 	end
-	# Like the svg/png/eps renderer timeouts (export-06): the window is retired
-	# by `_export_outputs`, and the caller gets an ErrorException naming savefig.
+	# Abandon the job. If its print is still in flight, the window is asked to
+	# close itself when the print settles (see `_ExportTimeoutError`); the
+	# check and the request run in one main-process turn, so no settle is lost.
+	abandon_js = """
+(function() {
+  const jobs = global.__plotlysupply_pdf_jobs;
+  const job = jobs && jobs.get($job_id_js);
+  if (job === undefined) return 'gone';
+  jobs.delete($job_id_js);
+  if (job.settled) return 'settled';
+  job.retire = true;
+  return 'retiring';
+})()
+"""
+	window_closes_itself = _ec_run(ec, app, abandon_js) == "retiring"
+	# Like the svg/png/eps renderer timeouts: `_export_outputs` retires (or
+	# forgets) the window, and the caller gets an ErrorException naming savefig.
 	throw(_ExportTimeoutError(
 		"savefig: printToPDF timed out after $(timeout) s; pass a larger `timeout` " *
 		"(seconds) to savefig if the figure is just slow to print.",
+		window_closes_itself,
 	))
 end
 
@@ -1883,7 +1906,7 @@ function _capture_pdf_file(
   const jobs = global.__plotlysupply_pdf_jobs;
   const key = $job_id_js;
   if (jobs.has(key)) return 'duplicate';
-  const job = {done: false, error: null};
+  const job = {done: false, error: null, settled: false, retire: false};
   jobs.set(key, job);
   function fail(err) {
     const current = jobs.get(key);
@@ -1891,6 +1914,14 @@ function _capture_pdf_file(
       current.error = String(err);
       current.done = true;
     }
+  }
+  // A job abandoned on timeout (job.retire) closes its window only now that
+  // the print has settled; closing it mid-print breaks later prints.
+  function settle() {
+    job.settled = true;
+    if (!job.retire) return;
+    const w = require('electron').BrowserWindow.fromId($win_id);
+    if (w && !w.isDestroyed()) w.destroy();
   }
   try {
     const browserWindow = require('electron').BrowserWindow.fromId($win_id);
@@ -1909,9 +1940,10 @@ function _capture_pdf_file(
       } catch (err) {
         fail(err);
       }
-    }).catch(fail);
+    }).catch(fail).finally(settle);
   } catch (err) {
     fail(err);
+    job.settled = true;
   }
   return 'started';
 })()
@@ -2275,8 +2307,13 @@ function _export_outputs(
 			)
 		catch err
 			if err isa _ExportTimeoutError
-				# The page may still be drawing the abandoned figure.
-				_retire_export_window_locked!(state; throw_errors = false)
+				# The page may still be drawing the abandoned figure. A window
+				# still printing closes itself when its print settles.
+				_retire_export_window_locked!(
+					state;
+					throw_errors = false,
+					close_window = !err.window_closes_itself,
+				)
 				# A renderer timeout is a renderer failure like the others
 				# (documented as ErrorException), not an internal type.
 				throw(ErrorException(err.message))
