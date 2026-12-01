@@ -546,9 +546,10 @@ end
     end
     fig = plot_scatter(1:3, 1:3)
     @test _pt_rejects(() -> plot_box!(fig, randn(5); secondary_y = "yes"), fig)
-    # Package defect: on a SubplotFigure a non-Bool secondary_y raises TypeError, not ArgumentError.
     sf = subplots(1, 1; sync = false)
-    @test_broken _pt_rejects(() -> plot_box!(sf, randn(5); secondary_y = "yes"), sf)
+    @test _pt_rejects(() -> plot_box!(sf, randn(5); secondary_y = "yes"), sf)
+    @test _pt_rejects(() -> plot_scatter!(sf, 1:3, 1:3; secondary_y = 1), sf)
+    @test _pt_rejects(() -> plot_bar!(sf, [1, 2]; secondary_y = "yes"), sf)
 end
 
 # ─── 2-D fields ─────────────────────────────────────────────────────────────

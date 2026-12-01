@@ -372,7 +372,7 @@ function plot_matrix!(
 	A::AbstractMatrix;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	equalar::Bool = true,
 	kwargs...,
 )
@@ -1528,7 +1528,7 @@ function plot_streamlines!(
 	V::AbstractArray;
 	row::Union{Nothing, Integer} = nothing,
 	col::Union{Nothing, Integer} = nothing,
-	secondary_y::Bool = false,
+	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
 	equalar::Bool = false,
 	kwargs...,

@@ -1779,7 +1779,7 @@ for (name, arity) in (
 		args::Vararg{Any, $arity};
 		row::Union{Nothing, Integer} = nothing,
 		col::Union{Nothing, Integer} = nothing,
-		secondary_y::Bool = false,
+		secondary_y = false,
 		kwargs...,
 	)
 		return _scat_subplot_delegate!(
