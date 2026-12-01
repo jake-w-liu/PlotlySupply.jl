@@ -1236,6 +1236,10 @@ function _colorbar_edit_slots!(p::Plot, slots::Vector{_CbarSlot}, opts, who::Abs
 			slot_opts,
 			_cbar_option_placement(slot_opts, region.xdomain, region.ydomain, _CBAR_CELL_PAD),
 		)
+		# The bar's ticks are now the user's: the build's single tick of a
+		# constant field (`_COLOUR_CONST_TICK_META`) no longer marks them, so
+		# `shared_colorbar!` carries them like any user ticks.
+		slot_opts.ticks === nothing || _colour_meta_delete!(trace, _COLOUR_CONST_TICK_META)
 		_cbar_apply_title!(
 			p,
 			bar,

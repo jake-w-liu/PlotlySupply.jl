@@ -500,4 +500,12 @@ end
 		ca = _c_sd(_c_layout(g)[:coloraxis])
 		@test ca[:cmin] <= 1.0 && 1e17 <= ca[:cmax]
 	end
+	# The user's colorbar! ticks on a huge constant cell survive a wider shared bar.
+	g = subplots(1, 2; sync = false)
+	plot_polygons!(g, xs, ys, [1e17, 1e17]; row = 1, col = 1)
+	colorbar!(g; row = 1, col = 1, ticks = [1e17], ticklabels = ["N_D"])
+	plot_polygons!(g, xs, ys, [0.0, 2e17]; row = 1, col = 2)
+	shared_colorbar!(g)
+	bar = _c_sd(_c_sd(_c_layout(g)[:coloraxis])[:colorbar])
+	@test bar[:tickvals] == [1e17] && bar[:ticktext] == ["N_D"]
 end
