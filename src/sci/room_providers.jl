@@ -242,14 +242,25 @@ end
 
 # The `:inside_legend` decoration (no room) of grid cell legend `id`, which
 # lists no entry, when its box is visible and sits at an inside position of
-# its cell (`_lt_legend_role`); else nothing (a box the user put outside
-# stays where it is and takes no room while it is empty).
+# its cell (`_lt_legend_role`); an `:empty_outside_legend` one (no room
+# either) when it sits where `_legend_placement` puts an `:outside_*` legend
+# of the cell (`subplot_legends!(sf; position = :outside_bottom)` writes one
+# for every cell): it follows the cell's final box as an inside one does, so
+# the call repeated on the finalized figure writes the same place (sm2-03:
+# left where the call put it, the next call moved it to the cell's domain
+# after the room the other legends took). Else nothing (a box the user put
+# elsewhere stays where it is and takes no room while it is empty).
 function _lt_empty_cell_legend!(out, plan, id::String, area::Symbol, boxes)
 	d = _symbol_dict(get(plan.layout.fields, Symbol(id), nothing))
 	(isempty(d) || get(d, :visible, true) === false) && return out
-	role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), false)
-	(role === nothing || role.side !== :none) && return out
-	push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
+	role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), false; id = id)
+	role === nothing && return out
+	if role.side === :none
+		push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
+	elseif !role.legacy && role.canonical
+		push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :empty_outside_legend, id,
+			Symbol(:outside_, role.side)))
+	end
 	return out
 end
 
@@ -295,7 +306,7 @@ const _LT_INSIDE_POSITIONS = (:topright, :topleft, :bottomleft, :bottomright, :r
 # How legend box `d` sits relative to plot area `a`: `(side, …)` for a box
 # anchored outside one of its edges (`:top`, `:bottom`, `:right`, `:left`),
 # `(side = :none, position)` for one at an inside position, or `nothing`.
-function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool)
+function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Union{Nothing, String} = nothing)
 	_fin_string(get(d, :xref, "paper")) == "paper" || return nothing
 	x = _lt_real(get(d, :x, nothing))
 	y = _lt_real(get(d, :y, nothing))
@@ -317,12 +328,18 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool)
 		# (centred above/below, top-aligned beside); any other box outside an
 		# edge is the user's (a tuple position): it is only moved outward.
 		top_y = _legend_placement(:outside_right, xd, yd, inset; figure = false)[:y]
-		if yanchor == "bottom" && y >= yd[2] - tol && _lt_within(x, xd, tol)
-			return (side = :top, box = box, tol = tol, legacy = false,
-				canonical = xanchor == "center" && abs(x - _lt_mid(xd)) <= tol)
-		elseif yanchor == "top" && y <= yd[1] + tol && _lt_within(x, xd, tol)
-			return (side = :bottom, box = box, tol = tol, legacy = false,
-				canonical = xanchor == "center" && abs(x - _lt_mid(xd)) <= tol)
+		# Centred above or below the plot area, or kept on the paper there
+		# (`_lt_on_paper_x`): moved towards the middle of the paper by at most
+		# the box's width (twice what keeps it on at this plot width; a
+		# resize changes it). A wider shift is a box the user centred
+		# elsewhere (under the whole figure).
+		centred = xanchor == "center" && (abs(x - _lt_mid(xd)) <= tol ||
+			(id !== nothing && _lt_kept_on_paper(x, _lt_mid(xd), "center", tol) &&
+				abs(x - _lt_mid(xd)) <= _lt_box_paper_width(plan, id) + tol))
+		if yanchor == "bottom" && y >= yd[2] - tol && (_lt_within(x, xd, tol) || centred)
+			return (side = :top, box = box, tol = tol, legacy = false, canonical = centred)
+		elseif yanchor == "top" && y <= yd[1] + tol && (_lt_within(x, xd, tol) || centred)
+			return (side = :bottom, box = box, tol = tol, legacy = false, canonical = centred)
 		elseif xanchor == "left" && x >= xd[2] - tol && _lt_within(y, yd, tol)
 			return (side = :right, box = box, tol = tol, legacy = false, canonical = yanchor == "top" && abs(y - top_y) <= tol)
 		elseif xanchor == "right" && x <= xd[1] + tol && _lt_within(y, yd, tol)
@@ -332,10 +349,88 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool)
 	for (box, tol) in boxes, position in _LT_INSIDE_POSITIONS
 		want = _legend_placement(position, box[1], box[2], inset; figure = false)
 		(want[:xanchor] == xanchor && want[:yanchor] == yanchor) || continue
-		(abs(want[:x] - x) <= tol && abs(want[:y] - y) <= tol) || continue
+		abs(want[:y] - y) <= tol || continue
+		# As `_legend_placement` puts it, or kept on the paper
+		# (`_lt_inside_placement`) for a box wider than the room it has there.
+		(abs(want[:x] - x) <= tol ||
+			(id !== nothing && _lt_kept_on_paper(x, Float64(want[:x]), want[:xanchor], tol))) || continue
 		return (side = :none, position = position)
 	end
 	return nothing
+end
+
+# layout-fuzz-r2-09 / r2-07: the paper `x` of legend `id` anchored at
+# `anchor` ("left", "center", "right") moved from `x` along its edge just as
+# far as keeps its box within the paper, or the page (`page`, below). plotly.js
+# pushes the figure margins for a legend box that reaches past them while it
+# draws, which the plan does not know about: an :aps 1 x 2 grid with a 206 px
+# legend at the top right of its left cell (anchored at the cell's right
+# edge, wider than the cell) was drawn with plot areas of 29 px instead of
+# the 136 px planned, the x titles over each other; a column legend centred
+# below the right cell pushed the right margin by 58 px. Kept on the page,
+# such a box overflows into the neighbouring cell instead (the docs: a
+# legend wider than its cell overflows it). A box wider than the page is
+# left at `x` (no place keeps it on). Grid cell legends only.
+function _lt_on_paper_x(plan, id::String, x::Float64, anchor; page::Bool = false)
+	# A single plot's legend wider than its plot area is the user's to fix.
+	plan.layout.subplots.rows * plan.layout.subplots.cols == 1 && return x
+	w = _lt_box_paper_width(plan, id)
+	w > 0 || return x
+	# plotly.js pushes a margin for the legend only when the box reaches
+	# farther past the paper than that margin less its pad (plots.js
+	# `autoMargin`: the push is the overhang plus `pad = min(12, margin.l,
+	# margin.r, margin.t, margin.b)`). A box above or below the plot areas
+	# (`page`) may use the margins the page is drawn with (`_lt_page_band`)
+	# less that pad; one inside a cell is kept on the paper, clear of the y
+	# tick labels and titles in the margins.
+	page_lo, page_hi = 0.0, 1.0
+	if page
+		base = _fin_margins_base(plan.layout)
+		pad = min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b)
+		left, right = _lt_page_band(plan)
+		page_lo, page_hi = (left + pad) / plan.Wp, (right - pad) / plan.Wp
+	end
+	page_hi - page_lo > w || return x
+	lo, hi = anchor == "right" ? (page_lo + w, page_hi) : anchor == "left" ? (page_lo, page_hi - w) :
+		(page_lo + w / 2, page_hi - w / 2)
+	return lo <= x <= hi ? x : round(clamp(x, lo, hi); digits = 6)
+end
+
+# Width of the box of legend `id` in paper fractions of the plot width (0
+# when it is not known), with the estimate's slack
+# (`_LEGEND_CELL_SLACK_PX`: the drawn box is within about 5 px of
+# `_legend_box_size`), in the orientation it is drawn in: the one this pass
+# writes when it changes it (`_lt_follow_rule!` turns a row below the cell
+# into a column).
+function _lt_box_paper_width(plan, id::String)
+	key = Symbol(id, :_orientation)
+	o = haskey(plan.updates, key) ? plan.updates[key] : _room_current(plan.layout, key)
+	o = o isa AbstractString ? String(o) : "v"
+	size = get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp, orientation = o), _lt_plan_memo(plan),
+		(:box_size, String(id), o))
+	size === nothing && return 0.0
+	return (size[1] + _LEGEND_CELL_SLACK_PX[1]) / plan.Wp
+end
+
+# Whether paper `x` of a legend anchored at `anchor` is `want` (where
+# `_legend_placement` puts it) moved along its edge towards the inside of
+# the paper, as `_lt_on_paper_x` moves a box that reaches past the paper:
+# right of `want` for a right-anchored box, left of it for a left-anchored
+# one, between it and the middle of the paper for a centred one. The amount
+# depends on the plot width the box was kept on, which a resize changes, so
+# any such `x` is taken for the position (its `y` and anchors match exactly).
+function _lt_kept_on_paper(x::Float64, want::Float64, anchor, tol::Float64)
+	anchor == "right" && return want - tol <= x <= 1 + tol
+	anchor == "left" && return -tol <= x <= want + tol
+	return min(want, 0.5) - tol <= x <= max(want, 0.5) + tol
+end
+
+# `_legend_placement` of legend `id` at inside position `position` of plot
+# box `box` (paper), kept on the paper (`_lt_on_paper_x`).
+function _lt_inside_placement(plan, id::String, position::Symbol, box)
+	want = _legend_placement(position, box[1], box[2], _lt_legend_inset(plan); figure = false)
+	want[:x] = _lt_on_paper_x(plan, id, Float64(want[:x]), want[:xanchor])
+	return want
 end
 
 # Depth (px) of a legend box perpendicular to `side`.
@@ -478,11 +573,121 @@ function _lt_decorations(plan)
 			:line, String(key), entries))
 	end
 
+	# Row titles (`subplots(...; row_titles)`) beside their rows, outermost.
+	_lt_row_title_decorations!(out, plan, cells, items)
 	# The captions at the bottom of the figure, under everything else.
 	_lt_caption_decorations!(out, plan)
 	# The figure title above everything placed at the top of the figure.
 	_lt_title_decoration!(out, plan)
+	# What plotly.js pushes the figure margins for by itself.
+	_lt_pushed_decorations!(out, plan)
 	return out
+end
+
+# ── What plotly.js pushes the margins for (layout-fuzz-r2-08) ───────────────
+#
+# A container-referenced figure title with `title.automargin` that these
+# providers do not give a band (`_lt_title_decoration!`: nothing of ours at
+# the top of the figure, a one-line title): plotly.js reserves the top
+# margin for it while drawing (its `_reservedMargin`, on top of the layout
+# margin). The plan estimated its plot px without it, so every px of room
+# the providers and the colorbars took was converted to paper on a plot
+# region taller than the one drawn: under :ieee (336 x 252) a figure title
+# and a bottom figure legend left 153 of the 201 px planned, the 100 px
+# planned between two rows were drawn as 76, and a column legend below a
+# cell lay on the plot of the cell below. The title band is requested at the
+# top of the figure as pushed (`margin_pushed`: the engine raises no margin
+# for it, and `_lt_hold_pushed_margins!` holds none: plotly.js reserves and
+# gives back), so the top margin of the plan grows by it
+# (`_room_edge_needs`). The engine grows a positive margin to the need plus
+# `_FIN_AUTOMARGIN_EXTRA`, which plotly.js does not add to a reserved band:
+# the plan holds up to that much more than is drawn (more room between the
+# rows, never less). Only while something takes room (a request of the
+# colorbars or of these providers): a figure without decorations is not
+# solved. Role `:pushed`: nothing is placed for it.
+#
+# An `:outside_bottom` figure legend is reserved the same way, but its band
+# is not requested: the layout margin the legend's own placement wrote
+# (`set_legend!`) already holds part of it, which this model cannot tell
+# apart (the gallery's mdd_regimes: requested in full, the plan was 23 px
+# short of the drawn plot height and moved two fitting inside legends below
+# their cells).
+const _LT_PUSHED_PREFIX = "pushed:"
+
+function _lt_pushed_decorations!(out, plan)
+	(isempty(out) && !any(r -> r.owner === :colorbar, plan.requests)) && return out
+	any(d -> d.role === :figure_title, out) && return out
+	d = _lt_title_dict(plan)
+	(d !== nothing && get(d, :automargin, false) === true && get(d, :yref, "container") == "container") || return out
+	pad = _symbol_dict(get(d, :pad, nothing))
+	band = something(_legend_real(get(pad, :t, nothing)), 0.0) +
+		_text_extent(d[:text], _legend_title_font_size(plan.p, d))[2] + _TEXT_PANEL_GAP +
+		something(_legend_real(get(pad, :b, nothing)), 0.0)
+	band > 0 && push!(out, _LtDecor(_LT_PUSHED_PREFIX * "figure_title", :figure, :top, band, _LT_ORDER_TITLE,
+		false, true, :pushed, "title", nothing))
+	return out
+end
+
+# ── Row titles (layout-fuzz-r2-03) ──────────────────────────────────────────
+#
+# `subplots(...; row_titles)` writes each row title as an annotation named
+# "plotlysupply:title!:<row>:<col>:row" (":row:<k>" for row k of a cell
+# spanning rows) at the right edge of the right-most cell of the row, rotated
+# 90 degrees, `xshift` = `_TEXT_PANEL_GAP` px. Placed there it was drawn over
+# whatever the engine puts right of that cell (its colorbar, the colorbar's
+# tick labels and title, an outside legend, a right y axis). It takes the
+# outermost room on the right of its cell (`_LT_ORDER_TITLE`; at the figure
+# edge the right margin grows) and is placed at its slot; a title of a whole
+# cell stays centred on the cell's final height.
+const _LT_ROW_TITLE_NAME = r"^plotlysupply:title!:(\d+):(\d+):row(:\d+)?$"
+const _LT_ORDER_ROW_TITLE = _LT_ORDER_TITLE
+
+function _lt_row_title_decorations!(out, plan, cells, items)
+	items isa AbstractVector || return out
+	found = Dict{Symbol, Vector{String}}()
+	widest = Dict{Symbol, Float64}()
+	for item in items
+		name = _cmn_item_name(item)
+		name isa AbstractString || continue
+		m = match(_LT_ROW_TITLE_NAME, name)
+		m === nothing && continue
+		_cmn_mapping_get(item, :visible) === false && continue
+		text = _cmn_mapping_get(item, :text)
+		(text isa AbstractString && !isempty(strip(text))) || continue
+		# Placed by us: paper x, anchored on its left, rotated a quarter turn.
+		_fin_string(_cmn_mapping_get(item, :xref, "paper")) == "paper" || continue
+		_fin_string(_cmn_mapping_get(item, :xanchor, "auto")) == "left" || continue
+		angle = _lt_real(_cmn_mapping_get(item, :textangle, 0))
+		(angle !== nothing && abs(abs(angle) - 90) <= 1e-9) || continue
+		key = get(cells, (parse(Int, m.captures[1]), parse(Int, m.captures[2])), nothing)
+		key === nothing && continue
+		# Rotated: its width on the page is the height of its lines, plus
+		# plotly's frame, plus an `xshift` beyond the gap.
+		shift = something(_lt_real(_cmn_mapping_get(item, :xshift, 0)), 0.0)
+		px = _text_extent(text, _lt_font(plan, item))[2] + _TEXT_ANNOTATION_FRAME + max(shift - _TEXT_PANEL_GAP, 0.0)
+		push!(get!(Vector{String}, found, key), String(name))
+		widest[key] = max(get(widest, key, 0.0), px)
+	end
+	for (key, names) in found
+		push!(out, _LtDecor("row_title:" * String(key), key, :right, widest[key], _LT_ORDER_ROW_TITLE, false, false,
+			:row_title, String(key), sort!(names)))
+	end
+	return out
+end
+
+# Places the row titles of decoration `d` at its slot: `x` past what is
+# nearer the axes (their own `xshift` keeps the gap). `y` stays where
+# `subplots` put it (the middle of the row's grid band, or of the cell).
+function _lt_place_row_titles!(plan, d::_LtDecor)
+	slot = _room_slot(plan, _LT_OWNER, d.key)
+	slot === nothing && return nothing
+	# Unrounded (`_lt_outside` rounds to 6 decimals): with nothing nearer the
+	# axes the title stays exactly at the cell's edge where `subplots` put it.
+	x = slot.edge + (slot.offset - _ROOM_GAP) / plan.Wp
+	for name in d.data
+		_lt_update_annotation!(plan, name, Dict{Symbol, Any}(:x => x))
+	end
+	return nothing
 end
 
 # (bottom, top) px from the bottom of the figure of an annotation placed in
@@ -621,8 +826,13 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 			single || _lt_empty_cell_legend!(out, plan, id, area, boxes)
 			continue
 		end
-		role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), single)
-		role === nothing && continue
+		role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), single; id = id)
+		if role === nothing
+			# At none of the positions the package gives a cell legend: the
+			# user's (`_lt_release_user_placed!`).
+			single || push!(get!(Set{String}, _lt_plan_memo(plan), :user_placed), id)
+			continue
+		end
 		if role.side === :none
 			push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
 			continue
@@ -649,6 +859,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 			:cell_legend, id, merge(role, (attached = attached, lift = lift))))
 	end
 	single && return out
+	_lt_tier_cell_legends!(out, plan)
 	# Figure legends of a grid: "legend" without cell legends, and the
 	# reserved figure legend of `legend_entry!(…; legend_target = :figure)`.
 	figure_ids = String[]
@@ -663,6 +874,93 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 		px > 0 || continue
 		push!(out, _LtDecor("figure_legend:" * id, :figure, side, px, _LT_ORDER_LEGEND, false, false,
 			:figure_legend, id, side))
+	end
+	return out
+end
+
+# layout-fuzz-r2-07: the cell legends centred below their cells (the
+# best-position rule's `:outside_bottom`, or `set_legend!`/`subplot_legends!`
+# there) of cells side by side whose boxes reach into each other (each wider
+# than its cell: a column of long entries, kept on the page) were drawn over
+# each other: an :aps 1 x 2 grid with three long entries per cell had the two
+# 206 px columns overlap by 105 px. The boxes of one grid row (one bottom
+# edge) are taken from left to right, each on the first tier clear of the
+# boxes before it that it would meet (`_ROOM_GAP` between them, compared where
+# they are drawn: centred on the cell and kept on the page, `_lt_on_paper_x`);
+# a box that meets none stays where it is (tier 0, below its cell). A legend
+# the rule placed (`_legend_cell_auto_ids`) alternates: tier 1 goes centred
+# above its cell (the legend's place in the stack above the axes), tier 2 a
+# level farther below, tier 3 a level farther above, and so on. A legend the
+# user placed below stays below, a level farther out per tier. Alternating
+# keeps a box within what plotly.js can place: a paper `y` of a legend is
+# limited to [-2, 3] plot heights, and two levels of 67 px columns below a
+# 3.4 in cell asked for 2.8 (plotly.js then drew the legend at the top of
+# its plot). A level farther out is `lift` px from the slot's edge
+# (`_lt_place_cell_legend!`) and the cell's room on that side grows by it;
+# the row's band holds every level (D17 gives a grid row the deepest need of
+# its cells). A legend moved above its cell this way is still at the rule's
+# `:outside_bottom` (`_lt_follow_rule!`, `_apply_subplot_legends!`).
+function _lt_tier_cell_legends!(out, plan)
+	auto = _legend_cell_auto_ids(plan.p)
+	picks = Int[]
+	for (k, d) in enumerate(out)
+		(d.role === :cell_legend && d.data.canonical && !d.data.legacy && d.data.attached) || continue
+		(d.side === :bottom || (d.side === :top && auto !== nothing && d.id in auto)) || continue
+		push!(picks, k)
+	end
+	isempty(picks) && return out
+	# (row: the cell's bottom edge, left, right) in paper fractions, and the
+	# depth (px) of the box itself
+	spans = Dict{Int, NTuple{3, Float64}}()
+	depth = Dict{Int, Float64}()
+	for k in picks
+		d = out[k]
+		a = plan.areas[d.area]
+		w = _lt_box_paper_width(plan, d.id)
+		x = _lt_on_paper_x(plan, d.id, round(_lt_mid(a.current[1]); digits = 6), "center"; page = true)
+		spans[k] = (_room_edge(a.current, :bottom), x - w / 2, x + w / 2)
+		depth[k] = _lt_legend_depth(plan, d.id, :bottom)
+	end
+	sort!(picks; by = k -> (spans[k][2], k))
+	gap = _ROOM_GAP / plan.Wp
+	tiers = Dict{Int, Int}()
+	lifts = Dict{Int, Float64}()
+	for (i, k) in enumerate(picks)
+		edge, lo, hi = spans[k]
+		meets = Int[]
+		for j in view(picks, 1:(i - 1))
+			edge_j, lo_j, hi_j = spans[j]
+			(abs(edge_j - edge) <= _LT_EDGE_TOL && min(hi, hi_j) - max(lo, lo_j) > -gap) && push!(meets, j)
+		end
+		alternate = auto !== nothing && out[k].id in auto
+		tier = 0
+		while any(j -> tiers[j] == tier, meets)
+			tier += alternate ? 1 : 2
+		end
+		tiers[k] = tier
+		# the levels of this side nearer the axes that it reaches into
+		lift = 0.0
+		for j in meets
+			(tiers[j] < tier && iseven(tiers[j]) == iseven(tier)) || continue
+			lift = max(lift, lifts[j] + depth[j] + _ROOM_GAP)
+		end
+		lifts[k] = lift
+	end
+	for k in picks
+		d = out[k]
+		side = isodd(tiers[k]) ? :top : :bottom
+		(side === d.side && lifts[k] == 0) && continue
+		a = plan.areas[d.area]
+		lift = lifts[k]
+		if side === :top
+			# Rising clear of the top tick labels it reaches over, as a box
+			# placed above the axes (`_lt_legend_decorations!`).
+			box = _lt_legend_box(plan, d.id)
+			expected = _lt_expected_offset(plan, out, d.area, :top, _LT_ORDER_LEGEND)
+			box === nothing || (lift += max(0.0, _lt_legend_tick_clearance(plan, a, d.id, box) - expected - lift))
+		end
+		out[k] = _LtDecor(d.key, d.area, side, depth[k] + lift, d.order, d.anchored, d.margin_pushed, d.role, d.id,
+			merge(d.data, (side = side, lift = lift)))
 	end
 	return out
 end
@@ -703,7 +1001,7 @@ end
 # of the figure, and for a pinned title of several lines or with math.
 function _lt_title_decoration!(out, plan)
 	p = plan.p
-	d = _text_title_dict(p)
+	d = _lt_title_dict(plan)
 	d === nothing && return out
 	get(d, :yref, "container") == "container" || return out
 	tops = [a.current[2][2] for a in values(plan.areas)]
@@ -1167,10 +1465,106 @@ function _lt_title_wrap_band(plan, key::Symbol, cells, boxes, labels)
 	return (left, right)
 end
 
+# ── The figure title wider than the page (layout-fuzz-r2-15) ─────────────────
+#
+# A figure title (`title!(fig, text)`, a constructor `title`) at our place
+# (plotly's automatic height, or pinned to the top, `_lt_title_pin`) wider
+# than the page around its anchor was cut at both page edges. It is broken
+# between words like a panel title (`_lt_wrap_title_text`, measured in the
+# family it is drawn in) to the room the page leaves around its anchor, less
+# `_TEXT_PANEL_GAP` at each page edge, and the break is recorded under
+# `_LT_FIGURE_TITLE_WRAP_NAME` in the wrap record (`_LT_WRAP_RECORD_KEY`), so
+# a title that fits again (a wider export) is joined again and a title the
+# user changed is theirs. Math titles and titles with markup other than
+# `<b>`, `<i>` and line breaks are left as written.
+const _LT_FIGURE_TITLE_WRAP_NAME = "plotlysupply:figure_title"
+
+# The figure title of the plan (`_text_title_dict`) with its text as the
+# figure draws it: broken to the page when it is wider; `nothing` without a
+# title. Memoized per plan; records `(as written, as wrapped)` in the memo.
+function _lt_title_dict(plan)
+	memo = _lt_plan_memo(plan)
+	haskey(memo, :figure_title) && return memo[:figure_title]
+	d = _text_title_dict(plan.p)
+	memo[:figure_title] = d
+	d === nothing && return d
+	text = String(d[:text])
+	rec = get(_lt_wrap_record(plan.layout), _LT_FIGURE_TITLE_WRAP_NAME, nothing)
+	plain = rec !== nothing && text == rec[2] ? rec[1] : text
+	wrapped = plain
+	room = _lt_figure_title_room(plan, d)
+	if room !== nothing && !occursin('$', plain) && !occursin(_LT_WRAP_MARKUP, plain)
+		font = _legend_title_font_size(plan.p, d)
+		family = _lt_item_family(plan, d)
+		bold = occursin(r"<b>"i, plain)
+		_text_drawn_extent(plain, font; family = family, bold = bold)[1] > room + 1e-9 &&
+			(wrapped = _lt_wrap_title_text(plain, font, room, bold; family = family))
+	end
+	memo[:figure_title_wrap] = (plain, wrapped)
+	wrapped == text && return d
+	out = copy(d)
+	out[:text] = wrapped
+	memo[:figure_title] = out
+	return out
+end
+
+# Px of page width figure title `d` may take around its anchor; `nothing`
+# for a title the user placed (`_lt_title_pin`: another height, anchor or
+# reference) or at an anchor this does not read.
+function _lt_figure_title_room(plan, d)
+	y = get(d, :y, "auto")
+	if !(y === nothing || y == "auto")
+		(_legend_real(y) == 1 && get(d, :yanchor, nothing) == "top" &&
+			get(d, :yref, "container") == "container") || return nothing
+	end
+	x = _lt_real(get(d, :x, 0.5))
+	x === nothing && return nothing
+	xref = something(_fin_string(get(d, :xref, nothing)), "container")
+	xref in ("paper", "container") || return nothing
+	W = plan.W
+	ml = _fin_isfinite_real(plan.margins.l) ? Float64(plan.margins.l) : 0.0
+	anchor = xref == "paper" ? ml + x * plan.Wp : x * W
+	xanchor = something(_fin_string(get(d, :xanchor, nothing)), "auto")
+	xanchor == "auto" && (xanchor = x < 1 / 3 ? "left" : x > 2 / 3 ? "right" : "center")
+	pad = _symbol_dict(get(d, :pad, nothing))
+	gap = Float64(_TEXT_PANEL_GAP)
+	room = if xanchor == "left"
+		W - (anchor + something(_legend_real(get(pad, :l, nothing)), 0.0)) - gap
+	elseif xanchor == "right"
+		anchor - something(_legend_real(get(pad, :r, nothing)), 0.0) - gap
+	elseif xanchor == "center"
+		2 * (min(anchor, W - anchor) - gap)
+	else
+		return nothing
+	end
+	return room > 0 ? room : nothing
+end
+
+# Writes the figure title's text as `_lt_title_dict` breaks (or joins) it.
+function _lt_place_figure_title_text!(plan)
+	d = _lt_title_dict(plan)
+	d === nothing && return nothing
+	title = get(plan.layout.fields, :title, nothing)
+	current = title isa AbstractString ? String(title) : _cmn_mapping_get(title, :text)
+	current == d[:text] && return nothing
+	if title isa AbstractString
+		_room_relayout!(plan, :title, d[:text])
+	else
+		_room_relayout!(plan, :title_text, d[:text])
+	end
+	return nothing
+end
+
 # Writes the wrap record of `_lt_wrap_panel_titles!` to `layout.meta` when it
 # changed (place phase). Returns whether it wrote.
 function _lt_write_wrap_record!(plan)
-	record, now = _lt_wrap_panel_titles!(plan)
+	record, panels = _lt_wrap_panel_titles!(plan)
+	now = panels
+	figure = get(_lt_plan_memo(plan), :figure_title_wrap, nothing)
+	if figure !== nothing && figure[1] != figure[2]
+		now = copy(panels)
+		now[_LT_FIGURE_TITLE_WRAP_NAME] = figure
+	end
 	now == record && return false
 	value = isempty(now) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v[1], v[2]] for (k, v) in now)
 	return _fin_meta_set!(plan.layout, _LT_WRAP_RECORD_KEY, value)
@@ -1257,7 +1651,13 @@ function _room_place!(plan, ::Val{:legend_titles})
 	single = plan.layout.subplots.rows * plan.layout.subplots.cols == 1
 	decorations = _lt_decorations(plan)
 	items = _lt_items(plan)
+	_lt_place_figure_title_text!(plan)
 	_lt_write_wrap_record!(plan) && (plan.wrote = true)
+	_lt_release_user_placed!(plan) && (plan.wrote = true)
+	# A title the user removed (`""`, also with `relayout!`) leaves no pin
+	# record behind; the top margin raised for its band is given back by
+	# `_room_settle_margins!` (sm2-05).
+	_text_title_dict(plan.p) === nothing && _text_drop_title_shift!(plan.p) && (plan.wrote = true)
 	cells = _lt_cell_areas(plan)
 	# A grid holds them always: its cells' legends come and go with their
 	# entries, and a hold that followed them gave a grid of fields without
@@ -1311,11 +1711,20 @@ function _room_place!(plan, ::Val{:legend_titles})
 			_lt_follow_rule!(plan, d) && continue
 			a = plan.areas[d.area]
 			box = _lt_final_box(a)
-			want = _legend_placement(d.data, box[1], box[2], _lt_legend_inset(plan); figure = false)
+			want = _lt_inside_placement(plan, d.id, d.data, box)
 			_room_relayout!(plan, Symbol(d.id, :_x), round(want[:x]; digits = 6))
 			_room_relayout!(plan, Symbol(d.id, :_y), round(want[:y]; digits = 6))
+		elseif d.role === :empty_outside_legend
+			box = _lt_final_box(plan.areas[d.area])
+			# Unrounded: the value `subplot_legends!` computes for the
+			# finalized domain, so repeating the call writes the same.
+			want = _legend_placement(d.data, box[1], box[2], _lt_legend_inset(plan); figure = false)
+			_room_relayout!(plan, Symbol(d.id, :_x), Float64(want[:x]))
+			_room_relayout!(plan, Symbol(d.id, :_y), Float64(want[:y]))
+		elseif d.role === :row_title
+			_lt_place_row_titles!(plan, d)
 		elseif d.role === :figure_title
-			_lt_pin_title!(plan)
+			_lt_pin_title!(plan) && (plan.wrote = true)
 		elseif d.role === :bottom_figure_legend
 			# Container-referenced: its bottom on the caption band, whatever
 			# the margins (plotly.js 2.35.2 reserves the legend's height plus
@@ -1337,6 +1746,31 @@ function _room_place!(plan, ::Val{:legend_titles})
 	end
 	_lt_place_figure_annotations!(plan)
 	return nothing
+end
+
+# dependents-r2-01: a cell legend of a grid that the best-position rule
+# placed (`_legend_cell_auto_ids`) and that the user has moved since with
+# `relayout!` (its box is at none of the positions the package gives a cell
+# legend, `_lt_legend_role`; noted by `_lt_legend_decorations!`) is the
+# user's from then on, as `_apply_subplot_legends!` finds on the next append:
+# the rule's record of it goes, and so does the `orientation = "h"` the rule
+# writes for its row below the cell (the record says the rule wrote it; the
+# user's box is drawn as plotly's default column, as in 1.x). Returns
+# whether it changed the figure; a later pass finds nothing to release.
+function _lt_release_user_placed!(plan)
+	moved = get(_lt_plan_memo(plan), :user_placed, nothing)
+	moved === nothing && return false
+	auto = _legend_cell_auto_ids(plan.p)
+	auto === nothing && return false
+	released = false
+	for id in sort!(collect(moved))
+		id in auto || continue
+		_legend_cell_auto!(plan.p, id, false)
+		released = true
+		_room_current(plan.layout, Symbol(id, :_orientation)) == "h" &&
+			_room_relayout!(plan, Symbol(id, :_orientation), nothing)
+	end
+	return released
 end
 
 # Every annotation placed in figure fractions (`coords = :figure`, named
@@ -1381,6 +1815,8 @@ function _lt_hold_pushed_margins!(plan)
 	need = Dict{Symbol, Float64}()
 	for request in plan.requests
 		request.margin_pushed || continue
+		# Pushed and given back by plotly.js as it draws (`_lt_pushed_decorations!`).
+		(request.owner === _LT_OWNER && startswith(request.key, _LT_PUSHED_PREFIX)) && continue
 		for slot in _room_slots(plan, request.owner, request.key)
 			(slot.area === request.area && slot.side === request.side) || continue
 			if slot.area !== :figure
@@ -1413,19 +1849,27 @@ end
 # (`y = 1`, `yanchor = "top"`, `pad.t = _TEXT_TITLE_TOP_PAD` unless it has a
 # `pad.t`), so the band `_lt_title_decoration!` requests is where it is drawn.
 # The `pad.t` of a pinned title includes `_lt_title_shift`.
+#
+# The `[pad.t, shift]` record goes into `layout.meta` in place (a new
+# mapping), like the room engine's own records: queued as a `meta` update it
+# replaced the whole mapping after `_room_settle_margins!` had recorded the
+# top margin raised for the title band, so the margin was never given back
+# when the title went (sm2-05). Returns whether it wrote the record.
 function _lt_pin_title!(plan)
-	d = _text_title_dict(plan.p)
-	d === nothing && return nothing
+	d = _lt_title_dict(plan)
+	d === nothing && return false
 	pin = _lt_title_pin(plan, d)
-	pin === nothing && return nothing
+	pin === nothing && return false
 	_room_relayout!(plan, :title_y, 1)
 	_room_relayout!(plan, :title_yanchor, "top")
 	_room_relayout!(plan, :title_pad_t, pin.pad)
-	if pin.shift > 0 || pin.recorded
-		meta = _lt_meta_with_title_shift(plan.layout, [pin.pad, pin.shift])
-		meta === nothing || _room_relayout!(plan, :meta, meta)
-	end
-	return nothing
+	(pin.shift > 0 || pin.recorded) || return false
+	own = _style_meta_get(get(plan.layout.fields, :meta, nothing), _STYLE_META_KEY)
+	isequal(_style_meta_get(own, _LT_TITLE_SHIFT_META_KEY), [pin.pad, pin.shift]) && return false
+	meta = _lt_meta_with_title_shift(plan.layout, [pin.pad, pin.shift])
+	meta === nothing && return false
+	plan.layout.fields[:meta] = meta
+	return true
 end
 
 # A copy of `layout.meta` with `plotlysupply.titleshift = value`; `nothing`
@@ -1510,7 +1954,10 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	else
 		role = d.data
 		(role.legacy || !role.canonical) && return false
-		role.side === :bottom ? :outside_bottom : role.side === :right ? :outside_right : return false
+		# Above its cell: a tier of the rule's `:outside_bottom`
+		# (`_lt_tier_cell_legends!`; a legend the rule owns is above its
+		# cell only there).
+		role.side in (:bottom, :top) ? :outside_bottom : role.side === :right ? :outside_right : return false
 	end
 	box = _lt_final_box(plan.areas[d.area])
 	# Scored on the plot area and plot px the figure has without the room of
@@ -1544,7 +1991,11 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 		now == want[:orientation] || _room_relayout!(plan, Symbol(d.id, :_orientation), want[:orientation])
 		return false
 	end
-	_room_relayout!(plan, Symbol(d.id, :_x), round(Float64(want[:x]); digits = 6))
+	# Kept on the paper inside the cell, on the page centred below it; beside
+	# the cell it is at the edge of the room reserved for it.
+	x = round(Float64(want[:x]); digits = 6)
+	best === :outside_right || (x = _lt_on_paper_x(plan, d.id, x, want[:xanchor]; page = best === :outside_bottom))
+	_room_relayout!(plan, Symbol(d.id, :_x), x)
 	_room_relayout!(plan, Symbol(d.id, :_y), round(Float64(want[:y]); digits = 6))
 	_room_relayout!(plan, Symbol(d.id, :_xanchor), want[:xanchor])
 	_room_relayout!(plan, Symbol(d.id, :_yanchor), want[:yanchor])
@@ -1614,6 +2065,14 @@ function _lt_place_cell_legend!(plan, d::_LtDecor, slot)
 	from = role.box
 	to = (slot.domain_x, slot.domain_y)
 	index = vertical ? 1 : 2
+	if vertical && role.canonical
+		# Its edge facing the axes on the slot (a tier of
+		# `_lt_tier_cell_legends!` may have moved it to the other side).
+		_room_relayout!(plan, Symbol(d.id, :_yanchor), role.side === :top ? "bottom" : "top")
+		# Centred on the final plot area, kept on the paper.
+		_room_relayout!(plan, Symbol(d.id, :_x), _lt_on_paper_x(plan, d.id, round(_lt_mid(to[1]); digits = 6), "center"; page = true))
+		return nothing
+	end
 	exact = !vertical || (from == plan.areas[d.area].current && !plan.areas[d.area].aspect)
 	_room_relayout!(plan, Symbol(d.id, :_, along_key), _lt_along(Float64(box[along_key]), from[index], to[index], exact))
 	return nothing
