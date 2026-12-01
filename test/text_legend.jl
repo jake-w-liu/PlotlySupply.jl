@@ -1148,4 +1148,59 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test d[:x] == 0.97 && d[:y] == 0.70 && get(d, :orientation, "v") == "v"
 		@test PS._finalize_figure!(p) === false
 	end
+
+	@testset "cell legends below side-by-side cells, figure legend and title on the page" begin
+		ts = collect(range(0, 1; length = 12))
+		curves = [[sin(4v + i) + 3i for v in ts] for i in 1:3]
+		below(sf, key, ydom) = (d = lg(sf, key); d[:yanchor] == "top" && d[:y] < ydom[1])
+		above(sf, key, ydom) = (d = lg(sf, key); d[:yanchor] == "bottom" && d[:y] > ydom[2])
+		ydom(sf, axis) = collect(Float64, _lookup(pl(sf).layout, axis, :domain))
+		# two long column legends that would overlap below a 1 x 2 grid: one goes above its cell
+		sf = with_style(:aps) do
+			sf = subplots(1, 2; sync = false)
+			for c in 1:2
+				plot_scatter!(sf, ts, curves; row = 1, col = c, legend = ["series 1", "series 2 measured", "series 3 a long legend entry name"])
+			end
+			sf
+		end
+		@test below(sf, :legend, ydom(sf, :yaxis)) && above(sf, :legend2, ydom(sf, :yaxis2))
+		@test PS._finalize_figure!(sf) === false
+		# legends that do not meet, and legends of a grid with several rows, stay below their cells
+		for (rows, cols) in ((1, 3), (2, 3))
+			sg = with_style(:ieee) do
+				sg = subplots(rows, cols; sync = false)
+				for r in 1:rows, c in 1:cols
+					plot_scatter!(sg, ts, curves[1:2]; row = r, col = c, legend = ["measured $r$c", "model $r$c"], xlabel = "time t (s)")
+				end
+				sg
+			end
+			for k in 1:(rows * cols)
+				@test below(sg, Symbol(:legend, k == 1 ? "" : k), ydom(sg, Symbol(:yaxis, k == 1 ? "" : k)))
+			end
+		end
+		# an :outside_top figure legend above a tall wrapped panel title gets a y plotly.js draws
+		Z = [sin(3a) * cos(2b) for a in range(0, 4; length = 20), b in range(0, 1; length = 10)]
+		sh = with_style(:elsevier) do
+			sh = subplots(1, 3; sync = false)
+			plot_heatmap!(sh, Z; row = 1, col = 1)
+			plot_bar!(sh, ["alpha", "beta", "gamma"], [3.0, 7.5, 5.2]; row = 1, col = 2, ylabel = "error")
+			plot_histogram!(sh, [sin(37.0i) for i in 1:100]; row = 1, col = 3)
+			title!(sh, "Convergence of the mixed method on the unit square"; row = 1, col = 3)
+			legend_entry!(sh, "model"; legend_target = :figure, color = "red")
+			set_legend!(sh; legend_target = :figure, position = :outside_top)
+			sh
+		end
+		d = lg(sh, Symbol(PS._FIGURE_LEGEND_ID))
+		@test get(d, :yref, "paper") == "container" ? (d[:yanchor] == "top" && 0.5 < d[:y] <= 1) : d[:y] <= 3
+		@test PS._finalize_figure!(sh) === false
+		# a figure title with math wider than the page is broken into rows
+		f = with_style(:ieee) do
+			f = plot_scatter(1:5, [1, 3, 2, 5, 4])
+			title!(f, "Convergence of the mixed method for \$\\alpha = 0.5\$ on the unit square domain")
+			figsize!(f, 2.5, 2.0; units = :in)
+			f
+		end
+		@test occursin("\\\\", sd(pl(f).layout.fields[:title])[:text])
+		@test PS._finalize_figure!(f) === false
+	end
 end

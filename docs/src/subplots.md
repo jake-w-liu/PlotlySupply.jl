@@ -292,7 +292,10 @@ put; setting another default position turns the rule off. When no position is
 free, the legend goes below the cell when its entries fit in one row of the
 cell's width (the layout engine reserves the room); a legend wider than that
 keeps the position that covers least and can cross data: give it `ncols`, a
-`position`, or `legend_target = :figure`. To get the 1.x look back, place the
+`position`, or `legend_target = :figure`. In a grid of one row, legends below
+neighbouring cells that would overlap alternate between below and above
+their cells; in a grid of several rows they stay below their cells and can
+overlap. To get the 1.x look back, place the
 legend yourself: `set_legend!(sf; position = :topright)` or
 `subplot_legends!(sf; position = :topright)`. Bars, boxes and violins, and
 category or date coordinates, are scored like the other data, and so are

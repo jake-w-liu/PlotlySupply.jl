@@ -389,6 +389,12 @@ function _lt_on_paper_x(plan, id::String, x::Float64, anchor; page::Bool = false
 		pad = min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b)
 		left, right = _lt_page_band(plan)
 		page_lo, page_hi = (left + pad) / plan.Wp, (right - pad) / plan.Wp
+		# The page band already is plotly's limit (`autoMargin` pushes only for
+		# a box past the page less `pad`): the box is the estimate without its
+		# slack, or a box drawn up to that limit (a column below the right
+		# cell of an :aps 2 x 3 grid, 4 px past the paper) was moved onto its
+		# neighbour's (layout-fuzz-r2-07 reverify sweep).
+		w -= _LEGEND_CELL_SLACK_PX[1] / plan.Wp
 	end
 	page_hi - page_lo > w || return x
 	lo, hi = anchor == "right" ? (page_lo + w, page_hi) : anchor == "left" ? (page_lo, page_hi - w) :
@@ -885,9 +891,10 @@ end
 # each other: an :aps 1 x 2 grid with three long entries per cell had the two
 # 206 px columns overlap by 105 px. The boxes of one grid row (one bottom
 # edge) are taken from left to right, each on the first tier clear of the
-# boxes before it that it would meet (`_ROOM_GAP` between them, compared where
-# they are drawn: centred on the cell and kept on the page, `_lt_on_paper_x`);
-# a box that meets none stays where it is (tier 0, below its cell). A legend
+# boxes before it that it would overlap (compared where they are drawn:
+# centred on the cell and kept on the page, `_lt_on_paper_x`); a box that
+# meets none, or whose cell has a grid row above or below it, stays where it
+# is (tier 0, below its cell). A legend
 # the rule placed (`_legend_cell_auto_ids`) alternates: tier 1 goes centred
 # above its cell (the legend's place in the stack above the axes), tier 2 a
 # level farther below, tier 3 a level farther above, and so on. A legend the
@@ -916,13 +923,32 @@ function _lt_tier_cell_legends!(out, plan)
 	for k in picks
 		d = out[k]
 		a = plan.areas[d.area]
-		w = _lt_box_paper_width(plan, d.id)
 		x = _lt_on_paper_x(plan, d.id, round(_lt_mid(a.current[1]); digits = 6), "center"; page = true)
+		# the drawn box: the estimate without its slack
+		w = _lt_box_paper_width(plan, d.id) - _LEGEND_CELL_SLACK_PX[1] / plan.Wp
 		spans[k] = (_room_edge(a.current, :bottom), x - w / 2, x + w / 2)
 		depth[k] = _lt_legend_depth(plan, d.id, :bottom)
 	end
 	sort!(picks; by = k -> (spans[k][2], k))
-	gap = _ROOM_GAP / plan.Wp
+	# Only the boxes of a cell with no grid row above it and none below it
+	# (a one-row grid, or a cell spanning every row) are tiered: there a tier
+	# takes the room of the figure's top or bottom margin. Between two rows a
+	# tier shares the gap with the other row's legends, x tick labels and
+	# titles, and every row pays for it (D17): the room it asked for squeezed
+	# the rows of :ieee/:aps/:elsevier 2 x 3 and 3 x 3 grids to 6-10 px with
+	# legends drawn over the next row's plots and tick labels (layout-fuzz-r2-07
+	# reverify sweep: 871 rendered defects on 7 styles x 15 grids before the
+	# tiers, 1611 with them in every row, 2834 with them in the outer rows
+	# only). Such a box stays below its cell, as it was drawn before.
+	tops = [plan.areas[key].current[2][2] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
+	bottoms = [plan.areas[key].current[2][1] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
+	# Boxes meet when they overlap by more than the estimate's error (a box
+	# is drawn within `_LEGEND_CELL_SLACK_PX` of `_legend_box_size`, and
+	# where the page clamp puts it moves with the margins between passes):
+	# boxes side by side with a gap, or just touching, are left where they
+	# are (layout-fuzz-r2-07 reverify: tiering boxes 1-12 px apart halved the
+	# plot height of grids that were drawn clean).
+	overlap = _LEGEND_CELL_SLACK_PX[1] / plan.Wp
 	tiers = Dict{Int, Int}()
 	lifts = Dict{Int, Float64}()
 	for (i, k) in enumerate(picks)
@@ -930,11 +956,13 @@ function _lt_tier_cell_legends!(out, plan)
 		meets = Int[]
 		for j in view(picks, 1:(i - 1))
 			edge_j, lo_j, hi_j = spans[j]
-			(abs(edge_j - edge) <= _LT_EDGE_TOL && min(hi, hi_j) - max(lo, lo_j) > -gap) && push!(meets, j)
+			(abs(edge_j - edge) <= _LT_EDGE_TOL && min(hi, hi_j) - max(lo, lo_j) > overlap) && push!(meets, j)
 		end
 		alternate = auto !== nothing && out[k].id in auto
+		box = plan.areas[out[k].area].current[2]
+		outer = !isempty(tops) && box[2] >= maximum(tops) - _LT_EDGE_TOL && box[1] <= minimum(bottoms) + _LT_EDGE_TOL
 		tier = 0
-		while any(j -> tiers[j] == tier, meets)
+		while outer && any(j -> tiers[j] == tier, meets)
 			tier += alternate ? 1 : 2
 		end
 		tiers[k] = tier
@@ -1475,8 +1503,9 @@ end
 # `_TEXT_PANEL_GAP` at each page edge, and the break is recorded under
 # `_LT_FIGURE_TITLE_WRAP_NAME` in the wrap record (`_LT_WRAP_RECORD_KEY`), so
 # a title that fits again (a wider export) is joined again and a title the
-# user changed is theirs. Math titles and titles with markup other than
-# `<b>`, `<i>` and line breaks are left as written.
+# user changed is theirs. A math title is broken into a MathJax array of
+# rows; titles with markup other than `<b>`, `<i>` and line breaks are left
+# as written.
 const _LT_FIGURE_TITLE_WRAP_NAME = "plotlysupply:figure_title"
 
 # The figure title of the plan (`_text_title_dict`) with its text as the
@@ -1493,7 +1522,16 @@ function _lt_title_dict(plan)
 	plain = rec !== nothing && text == rec[2] ? rec[1] : text
 	wrapped = plain
 	room = _lt_figure_title_room(plan, d)
-	if room !== nothing && !occursin('$', plain) && !occursin(_LT_WRAP_MARKUP, plain)
+	if room !== nothing && occursin(r"\$[^$]*\$", plain)
+		# A math title (mathtext writes a title with `$...$` as one MathJax
+		# expression) is broken between its words into the centred MathJax
+		# array the axis titles use (`_fin_wrap_math_title`): a title with
+		# inline math was cut at both page edges (layout-fuzz-r2-15 reverify:
+		# drawn over [-34, 281] px on a 240 px :ieee page).
+		font = _legend_title_font_size(plan.p, d)
+		_text_extent(plain, font)[1] * _FIN_WRAP_WIDTH_SHARE > room + 1e-9 &&
+			(wrapped = _fin_wrap_math_title(plain, room, font))
+	elseif room !== nothing && !occursin('$', plain) && !occursin(_LT_WRAP_MARKUP, plain)
 		font = _legend_title_font_size(plan.p, d)
 		family = _lt_item_family(plan, d)
 		bold = occursin(r"<b>"i, plain)
@@ -1736,9 +1774,7 @@ function _room_place!(plan, ::Val{:legend_titles})
 			slot === nothing && continue
 			box = _lt_legend_box(plan, d.id)
 			if d.data === :top
-				_room_relayout!(plan, Symbol(d.id, :_y), _lt_outside(plan, 1.0, slot.offset, :top))
-				_room_relayout!(plan, Symbol(d.id, :_yanchor), "bottom")
-				get(box, :yref, "paper") == "paper" || _room_relayout!(plan, Symbol(d.id, :_yref), "paper")
+				_lt_place_top_figure_legend!(plan, d, slot, box)
 			else
 				_room_relayout!(plan, Symbol(d.id, :_x), _lt_outside(plan, 1.0, slot.offset, :right))
 			end
@@ -1747,6 +1783,43 @@ function _room_place!(plan, ::Val{:legend_titles})
 	_lt_place_figure_annotations!(plan)
 	return nothing
 end
+
+# An `:outside_top` figure legend at its slot above the plot area: its
+# bottom `slot.offset` px above the paper (paper `y`, `yanchor = "bottom"`).
+# plotly.js 2.35.2 takes a paper `y` of a legend only within [-2, 3]
+# (legend defaults: `min: -2, max: 3`) and draws one beyond at its default
+# (`y = -0.1`, under the plot area): an :elsevier 1 x 3 grid with a long
+# panel title wrapped in a narrow cell asked for y = 3.35, and the legend was
+# drawn over the middle cell's y tick labels and title (layout-fuzz-r2-12).
+# A slot beyond that, or one that the top margin does not hold (the room
+# was capped: the box would leave the page), is written in container
+# fractions instead: the top of the box `max(0, t - offset - depth)` px under
+# the top of the figure (`yanchor = "top"`, the form `_lt_figure_legend_side`
+# reads as `:top`), on the page whatever plotly.js does with the margins.
+function _lt_place_top_figure_legend!(plan, d::_LtDecor, slot, box)
+	y = _lt_outside(plan, 1.0, slot.offset, :top)
+	# the top margin this pass writes (it holds the slot unless capped)
+	_room_margin_updates!(plan)
+	queued = get(plan.updates, :margin_t, nothing)
+	t = Float64(plan.margins.t)
+	_fin_isfinite_real(queued) && (t = max(t, Float64(queued)))
+	depth = _lt_legend_depth(plan, d.id, :top)
+	if y <= _LT_LEGEND_PAPER_Y_MAX && slot.offset + depth <= t + _LT_ANCHOR_TOL
+		_room_relayout!(plan, Symbol(d.id, :_y), y)
+		_room_relayout!(plan, Symbol(d.id, :_yanchor), "bottom")
+		get(box, :yref, "paper") == "paper" || _room_relayout!(plan, Symbol(d.id, :_yref), "paper")
+		return nothing
+	end
+	top = max(0.0, t - slot.offset - depth)
+	_room_relayout!(plan, Symbol(d.id, :_y), round(1 - top / plan.H; digits = 6))
+	_room_relayout!(plan, Symbol(d.id, :_yanchor), "top")
+	get(box, :yref, "paper") == "container" || _room_relayout!(plan, Symbol(d.id, :_yref), "container")
+	return nothing
+end
+
+# The largest paper `y` plotly.js 2.35.2 takes for a legend (legend
+# defaults coerce `y` with `min: -2, max: 3` when `yref = "paper"`).
+const _LT_LEGEND_PAPER_Y_MAX = 3.0
 
 # dependents-r2-01: a cell legend of a grid that the best-position rule
 # placed (`_legend_cell_auto_ids`) and that the user has moved since with
