@@ -1669,6 +1669,24 @@ function _colour_meta_put!(trace::GenericTrace, key::Symbol, value)
 	return trace
 end
 
+# `trace` without `meta[key]` (Symbol or String key), in a new Dict as
+# `_colour_meta_put!`; a meta left empty is removed.
+function _colour_meta_delete!(trace::GenericTrace, key::Symbol)
+	_colour_meta_get(trace, key) === nothing && return trace
+	old = get(trace.fields, :meta, nothing)
+	old isa PlotlyBase.PlotlyAttribute && (old = old.fields)
+	meta = Dict{Symbol, Any}()
+	for (k, v) in old
+		Symbol(k) === key || (meta[Symbol(k)] = v)
+	end
+	if isempty(meta)
+		delete!(trace.fields, :meta)
+	else
+		trace.fields[:meta] = meta
+	end
+	return trace
+end
+
 """
 	_colour_mark_bins!(traces, first, bins, tvals, cmin, cmax, ncolors, colours, carrier) -> nothing
 
