@@ -100,13 +100,11 @@ format. Check a file with `pdffonts figure.pdf`.
   background; `:transparent` clears the paper and plot backgrounds.
 - `tight = true` applies [`tight_layout!`](@ref) to the exported copy.
 - `deterministic = true` (default): no creation dates and fixed element ids.
-<!-- PENDING platform-deps-r2-02 -->
-  Repeated PDF, SVG, EPS, HTML and JSON exports of the same 2-D figure are
-  byte-identical. Rasters (PNG, JPEG, TIFF) and the WebGL bitmap of a 3-D
-  scene show the same picture each time, but a few anti-aliased edge pixels
-  can differ between exports of one session, so their bytes are not
-  guaranteed to match.
-<!-- /PENDING -->
+  Repeated exports of the same 2-D figure are byte-identical in every format
+  (PDF, SVG, EPS, PNG, JPEG, TIFF, HTML, JSON). The WebGL bitmap of a 3-D
+  scene shows the same picture each time, but a few anti-aliased edge pixels
+  can differ between exports, so the bytes of a figure with a 3-D scene are
+  not guaranteed to match.
 - `timeout = 300`: seconds allowed for each renderer step.
 - An unwritable destination directory, an unsupported `format` and an invalid
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` raise an `ArgumentError` before anything is

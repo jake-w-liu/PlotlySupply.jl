@@ -57,7 +57,7 @@ The price of the workload:
 - `using PlotlySupply` takes 0.6 s longer (1.49 s against 0.89 s).
 
 Loading the export backend no longer invalidates compiled PlotlySupply methods
-(0 now, 3021 before; counted by `test/regression_perf.jl`), so the second export
+(0 now, 3021 before), so the second export
 of a session is as fast as the third.
 
 ### Turning it off
@@ -74,7 +74,7 @@ set_preferences!(PlotlySupply, "precompile_workload" => false; force = true)
 
 ## Scaling
 
-Pinned by `test/regression_perf.jl` (allocated bytes, not wall-clock time):
+Measured by `benchmark/scaling.jl` (allocated bytes, not wall-clock time):
 
 - Constructors reference your arrays instead of copying them: `plot_scatter`,
   `plot_bar` and `plot_histogram` allocate the same 0.2 to 1.8 MB (depending on

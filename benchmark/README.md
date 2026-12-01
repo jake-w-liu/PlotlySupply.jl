@@ -40,8 +40,7 @@ as the baseline.
 
 Timings are minima over fresh processes (TTFX) or repeated calls (scaling),
 reported with the median/maximum so the noise is visible. Allocated bytes are
-deterministic and are what `test/regression_perf.jl` pins: wall-clock bounds
-would fail on a busy machine.
+deterministic, unlike wall-clock times, which depend on the machine's load.
 
 ## Recorded results (wave 6, 2026-11-19)
 
@@ -87,7 +86,7 @@ costs 0.2 ms; the time was the per-call integrity check of the compatibility-
 patched plotly.js (read and SHA-256 of the source, the patched copy and both
 licences, about 90 ms under load). The check now runs once per session per
 asset (and again when a file's size or mtime changes), and the inline script is
-memoised; test/regression_perf.jl guards the cost.
+memoised.
 
 Second calls in the same process (load 9): scatter 0.017 s (1.9.4: 0.035 s),
 heatmap 0.058 s (0.058 s), subplots 0.108 s (0.107 s); at load 100 png
@@ -105,9 +104,8 @@ The second export of a session used to cost 0.7-1.0 s more than it should
 loads ElectronCall, whose dependency URIs defines `isvalid(::URI)`, and an
 untyped closure in `src/sci/scene3d.jl` had compiled `isvalid(::Any)`, so that
 loading invalidated about 3000 compiled methods (`savefig` among them) and
-the second export recompiled them. The closure is typed now (`c::Char`) and
-`test/regression_perf.jl` counts the PlotlySupply methods that loading the
-export backend invalidates (0 now, 3021 before).
+the second export recompiled them. The closure is typed now (`c::Char`), and
+loading the export backend invalidates no PlotlySupply method (3021 before).
 
 Cost of the workload: building the package image takes 483 s at this load
 (158 s at load 23-27 in an interrupted earlier run of the same tree) instead of
@@ -120,7 +118,7 @@ window as 76 MiB of JSON text. Dense numeric arrays of 50 000 elements or more
 arrays (base64 of the raw bytes): 40.7 MiB, 589 -> 332 MiB allocated, and the
 whole `savefig` png took 3.4-4.4 s before and 2.0-2.4 s after (load 14-23; the
 JSON text took 0.8-1.5 s to build and 1.3-2.2 s to send and parse, the bytes
-0.26-0.67 s and 0.6-1.2 s). The picture is byte-identical (`test/regression_export.jl`).
+0.26-0.67 s and 0.6-1.2 s). The picture is byte-identical.
 
 What was kept, and why (each measured with a variant of `src/precompile.jl`
 built in a scratch copy, minimum of 2 fresh processes):
@@ -163,7 +161,7 @@ set_preferences!(PlotlySupply, "precompile_workload" => false; force = true)
 
 ### Scaling and memory
 
-Good (pinned by `test/regression_perf.jl`):
+Good (measured by `benchmark/scaling.jl`):
 
 - Constructors reference the caller's arrays (`===`; a heatmap's `z` is a lazy
   transpose of the caller's matrix), so `plot_scatter`, `plot_bar` and
@@ -183,7 +181,7 @@ Findings (sent to the owners of the code, with the measured causes):
 | finding | measured |
 |---|---|
 | legend best-position search (`plot_scatter` family with a legend) allocates about 8.6 KB per data point (up to 1e5 scored points per trace) in a type-unstable loop, and runs twice per append | `plot_scatter(1e5 points; legend)` 640 ms, 865 MB; a named `plot_scatter!` on a figure with a named 1e6-point trace 1.81 GB per call; 200 named appends: 7.8 ms -> 276 ms and 10.7 MB -> 348 MB per call (27 s in all) |
-| `plot_heatmap(field)`/`plot_contour(field)` with a 1e6-long coordinate | 59 MB per call (test/lazy_payloads.jl:770 allows 2 MB): the finalizer materializes the coordinates |
+| `plot_heatmap(field)`/`plot_contour(field)` with a 1e6-long coordinate | 59 MB per call (other constructors about 2 MB): the finalizer materializes the coordinates |
 | every constructor's fixed cost | 1.76-2.2 MB, most of it from transactional `relayout!`/`update_*axes!` on the figure under construction |
 | `SubplotFigure` mutators stage every trace by default (`per_subplot_legends = true`) | 200 `plot_scatter!` into one cell: 1.33 ms -> 10.2 ms per call (0.23 -> 3.3 ms with `per_subplot_legends = false`) |
 | every mutation scans the extent of every trace's data, twice | 200 unnamed `plot_scatter!`: 0.17 ms -> 2.8 ms per call; `xlabel!` on a 1e6-point figure about 8-11 ms |

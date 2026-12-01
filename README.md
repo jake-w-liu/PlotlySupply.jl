@@ -249,11 +249,9 @@ constructor except `show`. A keyword a function does not take raises an error.
   outlines.
 - `background = :transparent`, `tight = true` (trim the margins), and
   `deterministic = true` (the default: no creation dates, fixed element ids).
-<!-- PENDING platform-deps-r2-02 -->
-  Repeated PDF, SVG, EPS, HTML and JSON exports of a 2-D figure are
-  byte-identical; rasters and 3-D scenes show the same picture, but a few
-  anti-aliased edge pixels can differ.
-<!-- /PENDING -->
+  Repeated exports of a 2-D figure are byte-identical in every format; a
+  3-D scene shows the same picture each time, but a few anti-aliased edge
+  pixels of its WebGL bitmap can differ.
 - A 3-D scene is a WebGL bitmap of at most 4 px per CSS px (384 ppi at
   `scale = 1`, 384 / `scale` ppi on a page enlarged by `scale`); rasters
   above 384 dpi draw the scene resampled.

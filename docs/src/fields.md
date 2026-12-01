@@ -52,11 +52,9 @@ plot_contour!(fig, xs, ys, U; levels = [0.0], coloring = "none",
 `origin = :upper` puts the first row of `y` at the top (image convention);
 `text`/`texttemplate` write values into the cells.
 
-<!-- PENDING D23 vm3-10 -->
 Contour labels (`showlabels = true`) are drawn whole, on a drawn part of their
 line, also next to `NaN` or `missing` gaps of the field (plotly.js alone clips
 the labels there together with the lines).
-<!-- /PENDING -->
 
 ## Tight axes and equal aspect
 
@@ -70,11 +68,12 @@ an explicit size, the figure height follows the field's aspect ratio, so no
 blank space is left around the field and the colorbar is as tall as the
 field.
 
-<!-- PENDING O1 -->
 On an autoranged equal-aspect plot without a field (`plot_complex`,
-`plot_scatter(...; equalar = true)`) the layout engine fits the plot box the
-same way: the default legend and `annotate!(...; coords = :axes)` refer to
-the box that is drawn, not to the whole plot area.
+`plot_scatter(...; equalar = true)`) the plot box is fitted the same way, and
+`annotate!(...; coords = :axes)` refers to the box that is drawn, not to the
+whole plot area.
+<!-- PENDING O1 -->
+The default legend of such a plot is placed in the drawn box too.
 <!-- /PENDING -->
 
 ```julia
