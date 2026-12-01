@@ -17,8 +17,7 @@ yup, ylo, hh = 0.75, 0.25, 0.1                           # strip centres and hal
 fig = with_style(:ieee) do
 	sf = subplots(2, 1; sync = false, height_ratios = [1.1, 0.9])
 	figsize!(sf, :ieee; columns = 2, aspect = 0.62)
-	# PENDING V2: once the layout engine centres a grid of fitted rows (V2), use
-	# `figsize!(sf, :ieee; columns = 2)` here; the page then shrinks to the content.
+	# `aspect` sets the page height: without it the page is taller, with a blank band above panel (a).
 	A = (row = 1, col = 1)
 	plot_scatter!(sf, Float64[], Float64[]; A..., xrange = (-0.6, L + 1.3), yrange = (-0.3, W + 0.12), equalar = true)
 	for yc in (yup, ylo)                                 # shaded design strips with dashed rectangles
