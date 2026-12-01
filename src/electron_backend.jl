@@ -5834,6 +5834,22 @@ _check_update_argument(update) = update isa AbstractDict || throw(ArgumentError(
 
 _trace_splice_tovec(value::AbstractVector{<:AbstractVector}) = value
 
+# The keys of a restyle!/relayout!/update! Dict name attributes: Symbols or
+# Strings (`:opacity`, `"marker.color"`). Any other key reached internal
+# helpers as a MethodError.
+function _check_setter_keys(verb::AbstractString, args...)
+	for arg in args
+		arg isa AbstractDict || continue
+		for key in keys(arg)
+			key isa Union{Symbol, AbstractString} || throw(ArgumentError(
+				"$(verb): attribute names must be Symbols or Strings " *
+				"(`:opacity`, `\"marker.color\"`); got the key $(repr(key)).",
+			))
+		end
+	end
+	return nothing
+end
+
 function _trace_splice_keyword_update(update)
 	return Dict(
 		key => _trace_splice_tovec(value)
@@ -7699,6 +7715,7 @@ function PlotlyBase.react!(sp::SyncPlot, p::Plot; kwargs...)
 end
 
 function PlotlyBase.relayout!(sp::SyncPlot, args...; kwargs...)
+	_check_setter_keys("relayout!", args...)
 	prepare = (target, current) ->
 		_prepare_relayout_transaction(
 			target,
@@ -7710,6 +7727,7 @@ function PlotlyBase.relayout!(sp::SyncPlot, args...; kwargs...)
 end
 
 function PlotlyBase.restyle!(sp::SyncPlot, ind::Int, update::AbstractDict = Dict(); kwargs...)
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -7723,6 +7741,7 @@ function PlotlyBase.restyle!(sp::SyncPlot, ind::Int, update::AbstractDict = Dict
 end
 
 function PlotlyBase.restyle!(sp::SyncPlot, inds::AbstractVector{Int}, update::AbstractDict = Dict(); kwargs...)
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -7736,6 +7755,7 @@ function PlotlyBase.restyle!(sp::SyncPlot, inds::AbstractVector{Int}, update::Ab
 end
 
 function PlotlyBase.restyle!(sp::SyncPlot, update::AbstractDict = Dict(); kwargs...)
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -9430,6 +9450,7 @@ function PlotlyBase.update!(
 	layout = _CURRENT_PLOT_LAYOUT,
 	kwargs...,
 )
+	_check_setter_keys("update!", update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -9451,6 +9472,7 @@ function PlotlyBase.update!(
 	kwargs...,
 )
 	_check_update_argument(update)
+	_check_setter_keys("update!", update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -9464,6 +9486,10 @@ function PlotlyBase.update!(
 	end
 	return _syncplot_transaction!(sp, prepare)
 end
+
+# `update!(fig, ind, x)` with `x` not a Dict: an ArgumentError, not a MethodError.
+PlotlyBase.update!(::SyncPlot, ::Union{AbstractVector{Int},Int}, update; kwargs...) =
+	_check_update_argument(update)
 
 function PlotlyBase.update_xaxes!(sp::SyncPlot, args...; kwargs...)
 	# `row`/`col`/`secondary_y`/`inset`/`show` would become layout attributes (Y31).
@@ -10254,6 +10280,7 @@ function PlotlyBase.react!(
 end
 
 function PlotlyBase.relayout!(p::_RefreshablePlot, args...; kwargs...)
+	_check_setter_keys("relayout!", args...)
 	prepare = (target, current) ->
 		_prepare_relayout_transaction(
 			target,
@@ -10271,6 +10298,7 @@ function PlotlyBase.restyle!(
 	update::AbstractDict = Dict();
 	kwargs...,
 )
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -10290,6 +10318,7 @@ function PlotlyBase.restyle!(
 	update::AbstractDict = Dict();
 	kwargs...,
 )
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -10308,6 +10337,7 @@ function PlotlyBase.restyle!(
 	update::AbstractDict = Dict();
 	kwargs...,
 )
+	_check_setter_keys("restyle!", update)
 	prepare = (target, current) ->
 		_prepare_restyle_transaction(
 			target,
@@ -10500,6 +10530,7 @@ function PlotlyBase.update!(
 	layout = _CURRENT_PLOT_LAYOUT,
 	kwargs...,
 )
+	_check_setter_keys("update!", update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -10531,6 +10562,7 @@ function PlotlyBase.update!(
 	kwargs...,
 )
 	_check_update_argument(update)
+	_check_setter_keys("update!", update)
 	prepare = function (target, current)
 		resolved_layout = _resolve_update_layout(current, layout)
 		return _prepare_update_transaction(
@@ -10553,6 +10585,10 @@ function PlotlyBase.update!(
 	end
 	return _transactional_plot_mutation!(p, prepare, local_mutation)
 end
+
+# `update!(fig, ind, x)` with `x` not a Dict: an ArgumentError, not a MethodError.
+PlotlyBase.update!(::_RefreshablePlot, ::Union{AbstractVector{Int}, Int}, update; kwargs...) =
+	_check_update_argument(update)
 
 function PlotlyBase.update_xaxes!(
 	p::_RefreshablePlot,
@@ -11475,9 +11511,12 @@ function _cleanup_owned_export_tempdirs_locked!(
 	return nothing
 end
 
+# `close_window = false` only forgets the window: it is closing itself (a
+# printToPDF abandoned on timeout, see `_ExportTimeoutError`).
 function _retire_export_window_locked!(
 	state::_ExportState;
 	throw_errors::Bool,
+	close_window::Bool = true,
 )
 	win = state.window
 	win === nothing && return nothing
@@ -11511,12 +11550,9 @@ function _retire_export_window_locked!(
 			throw_errors = throw_errors,
 		)
 	end
-# `close_window = false` only forgets the window: it is closing itself (a
-# printToPDF abandoned on timeout, see `_ExportTimeoutError`).
 	return nothing
 end
 
-	close_window::Bool = true,
 # Bound (seconds) on waiting for a running export at exit: an export holds the
 # lock for at most its renderer timeouts, but exit must never hang on it.
 const _EXPORT_EXIT_LOCK_TIMEOUT_S = Ref(30.0)

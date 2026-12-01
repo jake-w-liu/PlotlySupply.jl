@@ -500,7 +500,9 @@ end
             (p -> update!(p, [1, 4], Dict(:name => ["x"]); layout = Layout(title = "new")), ArgumentError),
             (p -> movetraces!(p, [1, 9], [3, 1]), ArgumentError), (p -> movetraces!(p, [1, 2], [3]), ArgumentError),
             (p -> movetraces!(p, 9), ArgumentError), (p -> restyle!(p; y = Float64[]), ArgumentError),
-            (p -> update!(p; y = Float64[]), ArgumentError), (p -> restyle!(p, 1; y = Float64[]), ArgumentError))
+            (p -> update!(p; y = Float64[]), ArgumentError), (p -> restyle!(p, 1; y = Float64[]), ArgumentError),
+            (p -> update!(p, 1, "abc"), ArgumentError), (p -> restyle!(p, 1, Dict(2.5 => 1)), ArgumentError),
+            (p -> relayout!(p, Dict(1 => 2)), ArgumentError))
         p = _mu_three()
         before = json(p)
         @test_throws E call(p)
