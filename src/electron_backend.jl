@@ -11485,7 +11485,7 @@ function _retire_export_window_locked!(
 	tempdir = state.tempdir
 
 	try
-		_close_export_window(ec, win)
+		close_window && _close_export_window(ec, win)
 	catch err
 		state.ready = false
 		if throw_errors
@@ -11511,9 +11511,12 @@ function _retire_export_window_locked!(
 			throw_errors = throw_errors,
 		)
 	end
+# `close_window = false` only forgets the window: it is closing itself (a
+# printToPDF abandoned on timeout, see `_ExportTimeoutError`).
 	return nothing
 end
 
+	close_window::Bool = true,
 # Bound (seconds) on waiting for a running export at exit: an export holds the
 # lock for at most its renderer timeouts, but exit must never hang on it.
 const _EXPORT_EXIT_LOCK_TIMEOUT_S = Ref(30.0)
