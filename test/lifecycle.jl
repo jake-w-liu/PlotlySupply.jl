@@ -303,7 +303,7 @@ end
 	sp, r = _lc_syncplot(p)
 	@test_throws ArgumentError deletetraces!(sp, 3)
 	@test_throws ArgumentError addtraces!(sp, 4, scatter(y = [1]))
-	@test_throws DimensionMismatch movetraces!(sp, [1], [1, 2])
+	@test_throws ArgumentError movetraces!(sp, [1], [1, 2])
 	r.open = false
 	@test_throws InvalidStateException relayout!(sp; title = "closed")
 	@test isempty(r.scripts) && json(p) == before
@@ -353,7 +353,19 @@ end
 		@test _lc_argerr(call, "plot: ")
 	end
 	@test occursin("plot_scatter", _lc_err(() -> plot(sin, 0, 1)).msg)   # names the accepted forms
-	@test_throws TypeError plot(t1; show = "yes")
+	# Wrong types are user errors naming the keyword.
+	for (kw, needle) in (((show = "yes",), "plot: `show`"), ((width = "wide",), "plot: `width`"), ((sync = "yes",), "plot: `sync`"),
+			((config = 1,), "plot: `config`"), ((layout = 1,), "plot: `layout`"), ((timeout_s = "5",), "plot: `timeout_s`"),
+			((title = 3,), "plot: `title`"), ((height = true,), "plot: `height`"))
+		@test _lc_argerr(() -> plot(t1; kw...), needle)
+	end
+	@test _lc_argerr(() -> plot([t1]; frames = 1), "plot: `frames`")
+	pf = plot_scatter(1:3, 1:3)
+	before = json(pf)
+	for kw in ((width = "wide",), (show = 1,), (autoplay = "no",), (title = :t,))
+		@test _lc_argerr(() -> to_syncplot(pf; kw...), "to_syncplot: `$(first(keys(kw)))`")
+	end
+	@test json(pf) == before
 	for value in (42, subplots(1, 1; sync = false), nothing)
 		@test _lc_argerr(() -> to_syncplot(value), "to_syncplot: ")
 	end
@@ -446,6 +458,19 @@ end
 		(() -> plot_scattergeo([0.0], [0.0]; projection = "zzqq"), "plot_scattergeo: `projection` must be one of"),
 		(() -> plot_choropleth(["USA"], [1.0]; scope = "mars"), "plot_choropleth: `scope`"),
 		(() -> plot_bar(["a", "b"], [1, 2]; base = "zzqq"), "plot_bar: `base` entries must be finite numbers"),
+		# option types and sizes past what plotly draws
+		(() -> subplots(1, 1; sync = false, show = 1), "subplots: "),
+		(() -> subplots(typemax(Int128), 1; sync = false), "subplots: `rows`"),
+		(() -> make_subplots(rows = typemax(Int128), cols = 1), "make_subplots: `rows`"),
+		(() -> plot_scatter(1:3, 1:3; width = 1e19), "plot_scatter: `width`"),
+		(() -> plot_heatmap(Z; height = 1e308), "plot_heatmap: `height`"),
+		(() -> plot_surface(Z; fontsize = 1e308), "plot_surface: `fontsize`"),
+		(() -> xlabel!(sf, "x"; row = typemax(Int128), col = 1), "xlabel!: `row`"),
+		(() -> set_default_legend_position!(:nowhere), "set_default_legend_position!: unknown legend position :nowhere"),
+		(() -> update!(fig, Inf), "update!:"),
+		(() -> json(fig; bogus = 1), "json:"),
+		(() -> savefig(fig, ""), "savefig: the file name is empty"),
+		(() -> savejson(fig, joinpath(tempdir(), "no-such-dir-$(getpid())", "x.json")), "savejson:"),
 		# utilities
 		(() -> mathtext("a"; bogus = 1), "mathtext: unsupported keyword"),
 		(() -> colormap_colors("viridis", 3; bogus = 1), "colormap_colors: unsupported keyword"),

@@ -728,3 +728,82 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test length(scripts) == 5
 	end
 end
+
+@testset "colour axes, cone ranges and colorbars of scenes" begin
+	xs = range(-2, 2; length = 31)
+	Z = [exp(-(x^2 + y^2)) * cos(2x) * cos(2y) for x in xs, y in xs]
+	# A shared coloraxis without a colorscale is drawn with the surface default,
+	# not plotly.js's diverging autocolorscale; a given one is the axis's.
+	shared = plot_surface(xs, xs, Z; shared_coloraxis = true)
+	@test _t3F(_t3lay(shared)[:coloraxis])[:colorscale] isa AbstractVector
+	given = plot_surface(xs, xs, Z; shared_coloraxis = true, colorscale = "viridis")
+	@test _t3F(_t3lay(given)[:coloraxis])[:colorscale] == _t3resolved("viridis")
+	# Arrows of one length get a colour range around that length.
+	t = range(0, 2π; length = 20)
+	cone = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), cos.(t), zero(t)).data[1].fields
+	@test cone[:cmin] < 1 < cone[:cmax]
+	varied = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), 2 .* cos.(t), zero(t)).data[1].fields
+	@test !haskey(varied, :cmin) && !haskey(varied, :cmax)
+	# Beside a lone scene the bar keeps its end labels on the page (ypad > 0).
+	g = collect(range(0, 1; length = 10))
+	sf = with_style(:ieee) do
+		sf = _t3sf(1)
+		plot_surface!(sf, g, g, [a * b for a in g, b in g]; row = 1, col = 1)
+		sf
+	end
+	@test _t3F(sf.plot.data[1].fields[:colorbar])[:ypad] > 0
+	# Several bars in one scene: the math title belongs to the first bar.
+	n = 4
+	node(i, j) = j * (n + 1) + i + 1
+	px = [i / n for j in 0:n for i in 0:n]; py = [j / n for j in 0:n for i in 0:n]
+	tris = reduce(vcat, [[node(i, j) node(i + 1, j) node(i + 1, j + 1); node(i, j) node(i + 1, j + 1) node(i, j + 1)]
+		for j in 0:(n - 1) for i in 0:(n - 1)])
+	vals(z0) = [sin(3sum(px[tris[k, :]]) / 3) * (1 + z0) for k in axes(tris, 1)]
+	f = with_style(:ieee) do
+		f = plot_polygons3d(px, py, fill(0.2, length(px)), tris, vals(0.2); colorbar_title = "\$|u|\$", crange = (-2, 2))
+		plot_polygons3d!(f, px, py, fill(0.8, length(px)), tris, vals(0.8); crange = (-2, 2))
+		f
+	end
+	title = only(a for a in _t3lay(f)[:annotations] if startswith(string(get(_t3F(a), :name, "")), "plotlysupply:colorbar_title:"))
+	@test _t3F(title)[:x] == _t3F(f.data[1].fields[:colorbar])[:x]
+	@test with_style(() -> PlotlySupply._finalize_figure!(f), :ieee) === false
+end
+
+@testset "scene framing: flat cells, top bar titles, stock plotly.js documents" begin
+	xs = range(-2, 2; length = 31)
+	Z = [exp(-(x^2 + y^2)) for x in xs, y in xs]
+	# A flat scene cell trims a corner tick of z against an axis of one tick.
+	for style in (:nature, :ieee)
+		sf = with_style(style) do
+			sf = subplots(2, 2; sync = false, specs = [Spec() Spec(kind = "scene"); Spec(kind = "scene") Spec()])
+			plot_heatmap!(sf, xs, xs, Z; row = 1, col = 1, colorbar_title = "u", xlabel = "x (m)", ylabel = "y (m)")
+			plot_surface!(sf, xs, xs, Z; row = 1, col = 2, showscale = false, xlabel = "x (m)", ylabel = "y (m)", zlabel = "u")
+			plot_surface!(sf, xs, xs, -Z; row = 2, col = 1, showscale = false, xlabel = "x (m)", ylabel = "y (m)", zlabel = "v (V)")
+			plot_scatter!(sf, xs, xs .^ 2; row = 2, col = 2, xlabel = "t", ylabel = "s")
+			panel_labels!(sf)
+			sf
+		end
+		@test with_style(() -> PlotlySupply._finalize_figure!(sf), style) === false
+		@test _t3ax(sf, :zaxis, :scene2)[:tickvals] == [-0.5, 0.0]
+	end
+	# An :ieee surface with a top colorbar title keeps its camera close.
+	g = range(0, 1; length = 15)
+	f = with_style(:ieee) do
+		f = plot_surface(g, g, [a * b for a in g, b in g]; xlabel = "Wavelength of the probe (nm)",
+			ylabel = "Incidence angle (deg)", zlabel = "Power")
+		colorbar!(f; title = "Normalised power density", title_side = :top)
+		f
+	end
+	@test with_style(() -> PlotlySupply._finalize_figure!(f), :ieee) === false
+	@test _t3dist(f) < 4.0
+	# HTML and JSON documents, read by a plotly.js without PlotlySupply's
+	# patch, carry no compact label pads; `json` of the figure keeps them.
+	s = with_style(() -> plot_surface(xs, xs, Z; xlabel = "x (m)", ylabel = "y (m)", zlabel = "u"), :ieee)
+	before = _t3state(s)
+	@test occursin("plotlysupply:gl3d", json(s))
+	@test !occursin("plotlysupply:gl3d", sprint(show, MIME"text/html"(), s))
+	io = IOBuffer()
+	savefig(io, s; format = "json")
+	@test !occursin("plotlysupply:gl3d", String(take!(io)))
+	@test _t3state(s) == before
+end

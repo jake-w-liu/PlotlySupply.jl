@@ -238,7 +238,9 @@ end
     shared = plot_surface(X, Y, Z; surfacecolor = C, shared_coloraxis = true, colorscale = "Viridis")
     @test only(shared.data)[:coloraxis] == "coloraxis" && !haskey(only(shared.data).fields, :colorscale)
     @test _lookup(shared.layout, :coloraxis, :colorscale) == _api_scale("Viridis")
-    @test !_api_has(get(plot_surface(Z; shared_coloraxis = true, colorscale = "").layout.fields, :coloraxis, nothing), :colorscale)
+    # An empty colorscale gives the shared axis the default surface scale (not plotly's diverging autocolorscale).
+    @test _lookup(plot_surface(Z; shared_coloraxis = true, colorscale = "").layout, :coloraxis, :colorscale) ==
+        _lookup(plot_surface(Z; shared_coloraxis = true).layout, :coloraxis, :colorscale)
 
     fig = plot_scatter3d(1:10, 1:10, rand(10); mode = "markers", color = "red", legend = "t", perspective = false)
     tr = only(fig.data)
@@ -1157,4 +1159,17 @@ end
     savefig(IOBuffer(), fig; format = "json")
     savefig(IOBuffer(), fig; format = "html")
     @test json(fig) == before
+end
+
+@testset "add_trace! checks row, col and secondary_y" begin
+    for make in (() -> plot_scatter(1:3, 1:3), () -> make_subplots(rows = 1, cols = 2))
+        fig = make()
+        tr = scatter(x = 1:3, y = 3:-1:1)
+        for kw in ((row = 0,), (col = 0,), (row = "a",), (row = 1.5,), (secondary_y = true,), (row = 5,))
+            @test _api_atomic(fig, () -> add_trace!(fig, tr; kw...), "add_trace!:")
+        end
+        n = length(fig.data)
+        add_trace!(fig, tr; row = 1, col = 1)
+        @test length(fig.data) == n + 1
+    end
 end

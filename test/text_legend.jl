@@ -1027,6 +1027,16 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 				(sf, () -> subplot_legends!(sf; position = :nowhere), "subplot_legends!: unknown legend position"),
 				(sf, () -> subplot_legends!(sf; row = 1, col = 1), "subplot_legends!: "),
 				(sf, () -> tight_layout!(sf; pad = "4"), "tight_layout!: "),
+				(fig, () -> title!(fig, "t"; bold = "yes"), "title!: `bold` must be true or false"),
+				(sf, () -> title!(sf, "t"; row = 1, col = 1, bold = 1), "title!: `bold` must be true or false"),
+				(fig, () -> title!(fig, 1), "title!: the title text must be a string"),
+				(sf, () -> title!(sf, "t"; row = 1.5, col = 1), "title!: `row` must be an integer"),
+				(sf, () -> panel_labels!(sf; bold = "yes"), "panel_labels!: `bold` must be true or false"),
+				(sf, () -> panel_labels!(sf; outside = "no"), "panel_labels!: `outside` must be true or false"),
+				(sf, () -> panel_labels!(sf; format = 1), "panel_labels!: `format` must be a string"),
+				(fig, () -> annotate!(fig, Dict(:a => 1), 1, "label"), "annotate!: `x` must be"),
+				(fig, () -> annotate!(fig, 1, (1, 2), "label"), "annotate!: `y` must be"),
+				(fig, () -> annotate!(fig, 1 + 2im, 1, "label"), "annotate!: `x` must be"),
 				(fig, () -> tight_layout!(fig; pad = -1), "tight_layout!: "))
 			before = (data_json(target), layout_json(target))
 			@test throws_arg(call, needle)
@@ -1065,5 +1075,77 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		before = layout_json(sf)
 		@test PS._finalize_figure!(sf) === false
 		@test layout_json(sf) == before
+	end
+
+	@testset "title! keeps its records: empty titles, column titles, moved titles" begin
+		# title!(fig, "") gives back the top margin a title took.
+		for style in (:default, :ieee)
+			with_style(style) do
+				fresh = plot_scatter(1:5, [1, 3, 2, 5, 4])
+				f = plot_scatter(1:5, [1, 3, 2, 5, 4])
+				title!(f, "A two-line\ntitle")
+				@test margin(f, :t) > margin(fresh, :t)
+				title!(f, "")
+				@test margin(f, :t) == margin(fresh, :t)
+				@test PS._finalize_figure!(f) === false
+			end
+		end
+		# title! on a column_titles cell replaces the column title; row titles stay.
+		sf = subplots(2, 2; sync = false, column_titles = ["col 1", "col 2"], row_titles = ["row 1", "row 2"])
+		for r in 1:2, c in 1:2
+			plot_scatter!(sf, 1:3, (1:3) .* (r + c); row = r, col = c)
+		end
+		title!(sf, "Error"; row = 1, col = 1)
+		names = [get(a, :name, nothing) for a in annotations(sf)]
+		@test isempty(named(sf, "plotlysupply:title!:1:1:column")) && length(named(sf, "plotlysupply:title!:1:2:column")) == 1
+		@test length(named(sf, "plotlysupply:title:1:1")) == 1
+		@test count(n -> n isa String && endswith(n, ":row"), names) == 2
+		@test PS._finalize_figure!(sf) === false
+		# title! places a title the user moved again.
+		fig = plot_scatter(1:3, [1, 2, 3]; title = "Run 3")
+		relayout!(fig; title_x = 0.05, title_xref = "container", title_xanchor = "left")
+		title!(fig, "Run 4")
+		t = sd(pl(fig).layout.fields[:title])
+		@test (t[:x], t[:xref]) == (0.5, "paper")
+		# A figure title wider than the page is broken into lines; math titles stay whole.
+		long = "A rather long figure title for the whole multi-panel figure"
+		gtext(f) = string(sd(pl(f).layout.fields[:title])[:text])
+		w = plot_scatter(1:5, [1, 3, 2, 5, 4]; title = long)
+		figsize!(w, 3.5, 2.6; units = :in)
+		@test PS._finalize_figure!(w) === false
+		@test occursin("<br>", gtext(w)) && replace(gtext(w), "<br>" => " ") == long
+		title!(w, "Short")
+		@test gtext(w) == "Short"
+		m = plot_scatter(1:5, 1:5; title = "\$\\alpha\$ " * long)
+		figsize!(m, 3.5, 2.6; units = :in)
+		@test !occursin("<br>", gtext(m)) && PS._finalize_figure!(m) === false
+	end
+
+	@testset "cell legends: repeated subplot_legends!, legends the user moved" begin
+		Z = [sin(i / 3) * cos(j / 4) for i in 1:12, j in 1:10]
+		places(sf) = Dict(k => (sd(v)[:x], sd(v)[:y]) for (k, v) in pl(sf).layout.fields if occursin(r"^legend\d*$", String(k)))
+		for pos in (:outside_right, :outside_bottom)
+			sf = subplots(2, 2; sync = false)
+			plot_scatter!(sf, 1:5, (1:5) .^ 2; row = 1, col = 1, legend = "a")
+			plot_heatmap!(sf, Z; row = 1, col = 2, colorbar_title = "\$u\$")
+			plot_scatter!(sf, 1:5, 1:5; row = 2, col = 2, legend = "b")
+			subplot_legends!(sf; position = pos)
+			first_call = places(sf)
+			@test PS._finalize_figure!(sf) === false
+			subplot_legends!(sf; position = pos)
+			@test places(sf) == first_call
+		end
+		# A rule legend the user moves inside its cell stays where it was put.
+		t = collect(range(-0.15, 0.15; length = 60))
+		p = subplots(2, 1; sync = false, per_subplot_legends = true, legend_position = :topright, legend_inset = (0.02, 0.45))
+		for (k, name) in enumerate(("cross, signed", "cross, |a_m|", "co, -g/10", "floor"))
+			plot_scatter!(p, t, k .* sin.(2pi .* t ./ 0.3); row = 1, col = 1, legend = name)
+		end
+		plot_scatter!(p, t, cos.(60 .* t); row = 2, col = 1, legend = "weights")
+		relayout!(p; legend = PB.attr(x = 0.97, y = 0.70, xanchor = "right", yanchor = "top"))
+		xrange!(p, [-0.2, 0.2]; row = 1, col = 1)
+		d = lg(p)
+		@test d[:x] == 0.97 && d[:y] == 0.70 && get(d, :orientation, "v") == "v"
+		@test PS._finalize_figure!(p) === false
 	end
 end

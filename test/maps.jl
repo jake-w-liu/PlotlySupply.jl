@@ -458,3 +458,9 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 		@test occursin("https://cdn.plot.ly/plotly-2.35.2.min.js", html) && occursin("\"type\":\"scattermap\"", html)
 	end
 end
+
+@testset "the projections of the bundled plotly.js 2.35.2" begin
+	f = plot_scattergeo([10.0, 20.0], [0.0, 30.0]; projection = "equal earth")
+	@test _mF(_mroot(f, :geo)[:projection])[:type] == "equal earth"
+	@test _mthrows(() -> plot_scattergeo([10.0], [0.0]; projection = "equal mars"), "plot_scattergeo: `projection` must be one of")
+end

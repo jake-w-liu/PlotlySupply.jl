@@ -313,3 +313,68 @@ end
 		end
 	end
 end
+
+@testset "savefig: round-2 export behaviour" begin
+	# A figure made without a style is exported at 700 x 500 px, also inside with_style.
+	plain = plot_scatter(1:3, 1:3)
+	@test _ex_png_size(with_style(() -> savefig(plain; format = "png"), :ieee)) == (700, 500)
+	# Label text an SVG cannot hold is refused before drawing; a PDF holds it.
+	mktempdir() do dir
+		bad = plot_scatter(1:3, 1:3; xlabel = "\e[31mred\e[0m")
+		before = _EX_JSON.json(bad)
+		for fmt in ("svg", "png")
+			path = joinpath(dir, "f.$fmt")
+			err = _ex_err(() -> savefig(bad, path))
+			@test err isa ArgumentError && startswith(err.msg, "savefig:") && !isfile(path)
+		end
+		@test occursin("U+001B", _ex_err(() -> savefig(bad; format = "svg")).msg)
+		@test startswith(String(savefig(bad; format = "pdf")[1:5]), "%PDF") && _EX_JSON.json(bad) == before
+	end
+	@test occursin("中文", String(savefig(plot_scatter(1:3, 1:3; xlabel = "a\tb", title = "µ, 中文"); format = "svg")))
+	# Repeated exports of a 2-D journal grid with math are byte-identical.
+	xs = collect(range(-2, 2; length = 21)); ys = collect(range(-1, 1; length = 11))
+	U = [exp(-x^2 - 3y^2) for x in xs, y in ys]
+	grid = with_style(:nature) do
+		s = subplots(1, 2; sync = false)
+		plot_scatter!(s, 1:10, sin.(1:10); row = 1, col = 1, xlabel = raw"$t$", legend = "u")
+		plot_heatmap!(s, xs, ys, U; row = 1, col = 2, colorbar_title = raw"$|E|$")
+		panel_labels!(s)
+		s
+	end
+	first_png = savefig(grid; format = "png")
+	savefig(plot_scatter(1:3, 1:3); format = "svg")
+	@test savefig(grid; format = "png") == first_png
+	for fmt in ("pdf", "json")
+		@test savefig(grid; format = fmt) == savefig(grid; format = fmt)
+	end
+	# A legend frame keeps its width and opacity in a PDF.
+	framed = plot_scatter(1:10, (1:10) .^ 2; legend = "series")
+	set_legend!(framed; borderwidth = 1, bordercolor = "black")
+	pdf = _ex_ascii(savefig(framed; format = "pdf"))
+	widths = [parse(Float64, m.captures[1]) for m in eachmatch(r"/LW ([0-9.]+)", pdf)]
+	@test !isempty(widths) && minimum(widths) >= 1 - 1e-6
+	@test all(m -> parse(Float64, m.captures[1]) == 1.0, eachmatch(r"/CA ([0-9.]+)", pdf))
+	# An over-full 1 x 3 journal figure still exports, keeping plotly's least plot height.
+	xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 8))
+	full = with_style(:elsevier) do
+		sf = subplots(1, 3; sync = false)
+		plot_scatter!(sf, 1:12, sin.(1:12); row = 1, col = 1)
+		title!(sf, "Convergence of the mixed method on the unit square"; row = 1, col = 1)
+		plot_heatmap!(sf, xx, yy, [sin(3a) * cos(2b) for a in xx, b in yy]; row = 1, col = 2, equalar = true, colorbar_title = "I")
+		plot_scatter!(sf, 1:12, cos.(1:12); row = 1, col = 3)
+		xlabel!(sf, "normalised propagation distance along the guide (mm)"; row = 1, col = 3)
+		panel_labels!(sf)
+		sf
+	end
+	@test occursin("<svg", String(savefig(full; format = "svg")))
+	doc = _EX_JSON.parse(String(savefig(full; format = "json")))["layout"]
+	@test doc["height"] - doc["margin"]["t"] - doc["margin"]["b"] >= 64 - 0.5   # plotly.js minreducedheight
+	# An export interrupted while it writes its request leaves the channel usable.
+	fig = plot_scatter(1:10, sin.(1:10); title = "R2-INTERRUPT")
+	reference = savefig(fig; format = "png")
+	task = @async savefig(fig; format = "svg")
+	yield()
+	istaskdone(task) || schedule(task, InterruptException(); error = true)
+	_ex_err(() -> wait(task))
+	@test savefig(fig; format = "png") == reference
+end

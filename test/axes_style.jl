@@ -1052,3 +1052,56 @@ end
 	@test length(sf.plot.data) == 8 && all(t -> t[:xaxis] == "x2" && t[:yaxis] == "y2", sf.plot.data)
 	@test _a_rejects(() -> plot_ecdf!(sf, [1.0, 2.0]; row = 1, col = 2, show = true), sf, "show")
 end
+
+@testset "equal-aspect fields on shared y axes, log axes after vector fields" begin
+	# The constraint of an equal-aspect field moves to the cell's x axis
+	# (plotly.js ignores scaleanchor on a matched axis), also from a relayout!.
+	xs = range(0, 4; length = 41); ys = range(0, 2; length = 21)
+	F = [sin(2x) * cos(3y) for x in xs, y in ys]
+	for st in (:default, :aps)
+		sf = with_style(st) do
+			g = subplots(1, 3; sync = false, shared_yaxes = true)
+			foreach(c -> plot_heatmap!(g, xs, ys, c .* F; row = 1, col = c, equalar = true), 1:3)
+			g
+		end
+		@test _A._finalize_figure!(sf) === false
+		for k in (2, 3)
+			@test _a_ax(sf, Symbol("yaxis$k"), :scaleanchor) === nothing
+			@test _a_ax(sf, Symbol("xaxis$k"), :scaleanchor) == "y$k"
+		end
+	end
+	sf = subplots(1, 2; sync = false, shared_yaxes = true)
+	foreach(c -> plot_scatter!(sf, [0.0, 4], [0.0, 2]; row = 1, col = c), 1:2)
+	relayout!(sf; yaxis2_scaleanchor = "x2", yaxis2_scaleratio = 2)
+	_A._finalize_figure!(sf)
+	@test _a_ax(sf, :xaxis2, :scaleanchor) == "y2" && _a_ax(sf, :xaxis2, :scaleratio) ≈ 0.5
+	@test _a_ax(sf, :yaxis2, :scaleanchor) === nothing && _A._finalize_figure!(sf) === false
+	# A log axis added after a vector field is settled by the call itself.
+	U = [-(j - 2.5) for i in 1:5, j in 1:4]; V = [(i - 3.0) for i in 1:5, j in 1:4]
+	lx = collect(range(0.5, 10; length = 8)); ly = 10 .^ range(0, 4; length = 8)
+	for st in (:aps, :ieee)
+		f = with_style(() -> plot_streamlines(collect(1.0:5), collect(1.0:4), U, V), st)
+		plot_scatter!(f, lx, ly; yscale = "log", legend = "log")
+		@test _a_ax(f, :yaxis, :dtick) == 1 && _A._finalize_figure!(f) === false
+		g = with_style(() -> subplots(1, 1; sync = false), st)
+		plot_quiver!(g, [1.0, 2, 3], [1.0, 2, 3], [1.0, 0, -1], [0.5, 1, 0.2])
+		plot_scatter!(g, lx, ly; yscale = "log", legend = "log")
+		@test _A._finalize_figure!(g) === false
+	end
+end
+
+@testset "axis label flags of the wrong type are ArgumentErrors" begin
+	f = plot_scatter(1:3, 1:3)
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1)
+	s3 = plot_scatter3d([1.0, 2], [1.0, 2], [1.0, 2])
+	for (call, fig, needle) in ((() -> xlabel!(f, "x"; wrap = 1), f, "xlabel!: `wrap` must be true or false"),
+			(() -> ylabel!(f, "y"; secondary_y = 1), f, "ylabel!: `secondary_y` must be true or false"),
+			(() -> xlabel!(f, 3), f, "xlabel!: the title must be a string"),
+			(() -> ylabel!(sf, :y; row = 1, col = 1), sf, "ylabel!: the title must be a string"),
+			(() -> zlabel!(s3, 1.5), s3, "zlabel!: the title must be a string"))
+		@test _a_rejects(call, fig, needle)
+	end
+	@test xlabel!(f, "time (s)"; wrap = false) === nothing
+	@test replace(_a_ax(f, :xaxis, :title, :text), " " => " ") == "time (s)"
+end

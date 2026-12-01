@@ -412,3 +412,92 @@ end
 	shared_colorbar!(both_log)
 	@test haskey(_c_layout(both_log), :coloraxis)
 end
+
+@testset "colormap keywords are checked" begin
+	for (kw, needle) in (((reversed = true,), "unsupported keyword argument(s) `reversed`"), ((n = 2.5,), "`n`"),
+			((n = 1,), "`n`"), ((n = typemax(Int128),), "`n`"), ((reverse = 1,), "`reverse`"))
+		msg = _c_msg(() -> colormap("viridis"; kw...))
+		@test startswith(msg, "colormap: ") && occursin(needle, msg)
+	end
+	@test length(colormap("viridis"; n = 5, reverse = true)) == 5
+end
+
+@testset "shared colour axes over mesh builds" begin
+	X = [[0.0, 1, 1, 0], [1.0, 2, 2, 1]]
+	Y = [[0.0, 0, 1, 1], [0.0, 0, 1, 1]]
+	fills(sf) = [t[:fillcolor] for t in sf.plot.data if get(t.fields, :fill, nothing) == "toself"]
+	function build()
+		sf = subplots(1, 2; sync = false)
+		plot_polygons!(sf, X, Y, [1.0, 2.0]; row = 1, col = 1)
+		plot_polygons!(sf, X, Y, [10.0, 20.0]; row = 1, col = 2)
+		return sf
+	end
+	# Carrier builds are recoloured for the shared limits.
+	sf = build()
+	before = fills(sf)
+	shared_colorbar!(sf)
+	ca = _c_sd(_c_layout(sf)[:coloraxis])
+	@test (ca[:cmin], ca[:cmax]) == (1.0, 20.0)
+	@test fills(sf) != before && length(unique(fills(sf))) == 4
+	@test _C._finalize_figure!(sf) === false
+	sf = build()
+	snapshot = _c_json(sf)
+	@test startswith(_c_msg(() -> shared_colorbar!(sf; cmid = 5)), "shared_colorbar!: ")
+	@test _c_json(sf) == snapshot
+	# A log mesh of one decade joins a log colour axis; a linear one does not.
+	x = collect(range(0, 4; length = 21)); y = collect(range(0, 2; length = 11))
+	r = range(1, 2; length = 5); th = range(0, pi; length = 9)
+	MX = [ri * cos(t) for ri in r, t in th]; MY = [ri * sin(t) for ri in r, t in th]
+	mesh = [10.0^((i - 1) / 3) for i in 1:4, j in 1:8]
+	heat = [10.0^(a / 4) for a in x, b in y]
+	for mesh_first in (false, true)
+		g = subplots(1, 2; sync = false)
+		steps = [() -> plot_heatmap!(g, x, y, heat; row = 1, col = 1, colornorm = :log),
+			() -> plot_pcolormesh!(g, MX, MY, mesh; row = 1, col = 2, colornorm = :log)]
+		foreach(s -> s(), mesh_first ? reverse(steps) : steps)
+		@test shared_colorbar!(g) === g
+		@test _C._finalize_figure!(g) === false
+	end
+	g = subplots(1, 2; sync = false)
+	plot_heatmap!(g, x, y, heat; row = 1, col = 1, colornorm = :log)
+	plot_pcolormesh!(g, MX, MY, mesh; row = 1, col = 2, crange = (1, 10))
+	@test occursin("continuous linear scale", _c_msg(() -> shared_colorbar!(g)))
+end
+
+@testset "constant and huge mesh colour values" begin
+	xs = [[0.0, 1.0, 0.5], [1.0, 2.0, 1.5]]; ys = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
+	tx = [0.0, 1.0, 0.0, 1.0]; ty = [0.0, 0.0, 1.0, 1.0]; tri = [1 2 3; 2 4 3]
+	carrier(f) = only(t for t in f.data if _C._cbar_is_carrier(t))
+	limits(f) = (m = _c_sd(carrier(f).fields[:marker]); (m[:cmin], m[:cmax]))
+	fills(f) = Set(t.fields[:fillcolor] for t in f.data if haskey(t.fields, :fillcolor))
+	# A constant field gets a bar around its value and one colour.
+	for v in (1.0, 1e17, -3e18, 1e300)
+		for f in (plot_polygons(xs, ys, [v, v]), plot_tripcolor(tx, ty, tri, fill(v, 4)))
+			lo, hi = limits(f)
+			@test isfinite(lo) && isfinite(hi) && lo < v < hi
+			@test length(fills(f)) == 1
+			@test _C._finalize_figure!(f) === false
+		end
+	end
+	# Limits past what plotly.js draws are refused before the figure changes.
+	M = floatmax(Float64)
+	@test occursin("plot_polygons: the colour limits", _c_msg(() -> plot_polygons(xs, ys, [M, M])))
+	@test occursin("plot_tripcolor: the colour limits", _c_msg(() -> plot_tripcolor(tx, ty, tri, [-1e308, 1e308, 0, 0])))
+	sf = subplots(1, 1; sync = false)
+	before = _c_json(sf)
+	@test occursin("plot_polygons!: the colour limits", _c_msg(() -> plot_polygons!(sf, xs, ys, [M, M]; row = 1, col = 1)))
+	@test _c_json(sf) == before
+	# A huge constant beside other values shares a colour axis.
+	for st in (:default, :ieee)
+		g = with_style(st) do
+			g = subplots(1, 2; sync = false)
+			plot_polygons!(g, xs, ys, [1e17, 1e17]; row = 1, col = 1)
+			plot_polygons!(g, xs, ys, [1.0, 2.0]; row = 1, col = 2)
+			g
+		end
+		@test with_style(() -> shared_colorbar!(g), st) === g
+		@test with_style(() -> _C._finalize_figure!(g), st) === false
+		ca = _c_sd(_c_layout(g)[:coloraxis])
+		@test ca[:cmin] <= 1.0 && 1e17 <= ca[:cmax]
+	end
+end

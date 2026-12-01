@@ -310,7 +310,8 @@ end
         @test g.layout.fields[:template] == PlotlySupply._resolve_template(:plotly_dark)
     end
     # Pie-like mutators add the legend styling.
-    pf = Plot(scatter(y = [1, 2, 3]))
+    # (A pie joins a domain figure only: a Cartesian Plot refuses it.)
+    pf = Plot(GenericTrace("pie"; values = [1, 2, 3]))
     plot_pie!(pf, [3, 2, 1]; labels = ["a", "b", "c"])
     @test pf.layout.fields[:showlegend] === true && haskey(pf.layout.fields, :legend)
 end
@@ -497,7 +498,7 @@ end
     # Invalid calls change nothing.
     for (call, E) in ((p -> restyle!(p, [1, 4], Dict(:name => ["x"])), ArgumentError),
             (p -> update!(p, [1, 4], Dict(:name => ["x"]); layout = Layout(title = "new")), ArgumentError),
-            (p -> movetraces!(p, [1, 9], [3, 1]), ArgumentError), (p -> movetraces!(p, [1, 2], [3]), DimensionMismatch),
+            (p -> movetraces!(p, [1, 9], [3, 1]), ArgumentError), (p -> movetraces!(p, [1, 2], [3]), ArgumentError),
             (p -> movetraces!(p, 9), ArgumentError), (p -> restyle!(p; y = Float64[]), ArgumentError),
             (p -> update!(p; y = Float64[]), ArgumentError), (p -> restyle!(p, 1; y = Float64[]), ArgumentError))
         p = _mu_three()
@@ -835,4 +836,54 @@ end
     s3 = PlotlySupply._create_syncplot_window(un, Plot(scatter(y = [1])); app = :fake, show = false)
     @test !isopen(s3)
     @test close(s3) === nothing && !only(un.windows).exists
+end
+
+@testset "shape verbs, compat verbs and structural verbs check their input" begin
+    p = plot_scatter(1:10, sin.(1:10))
+    sf = subplots(1, 2; sync = false)
+    plot_scatter!(sf, 1:10, cos.(1:10); row = 1, col = 2)
+    # Shape and image coordinates, attribute names and values.
+    for fig in (p, sf)
+        cell = fig isa SubplotFigure ? (row = 1, col = 2) : (;)
+        @test _mu_atomic(fig, () -> add_shape!(fig, line(x0 = NaN, x1 = 2, y0 = 0, y1 = 1); cell...), "add_shape!:")
+        @test _mu_atomic(fig, () -> add_shape!(fig, rect(x0 = 1, x1 = 2, y0 = 0, y1 = nothing); cell...), "add_shape!:")
+        @test _mu_atomic(fig, () -> add_layout_image!(fig, attr(source = "a.png", x = 0, y = 1, sizex = -1, sizey = 0.3); cell...), "add_layout_image!:")
+        @test _mu_atomic(fig, () -> add_hline!(fig, 0.5; line_colour = "red", cell...), "add_hline!:")
+        @test _mu_atomic(fig, () -> add_hline!(fig, 0.5; opacity = 2, cell...), "add_hline!:")
+        @test _mu_atomic(fig, () -> add_vrect!(fig, 2, 4; fill_color = "gray", cell...), "add_vrect!:")
+        @test _mu_atomic(fig, () -> add_vline!(fig, 2; x0 = 3, cell...), "add_vline!:")
+        @test _mu_atomic(fig, () -> add_hline!(fig, 'a'; cell...), "add_hline!:")
+        add_shape!(fig, rect(x0 = PlotlySupply.Dates.Date(2020, 1, 1), x1 = PlotlySupply.Dates.Date(2020, 2, 1), y0 = 0, y1 = 1); cell...)
+        add_shape!(fig, attr(type = "path", path = "M 0 0 L 1 1 Z"); cell...)
+        add_hline!(fig, 0.5; line_color = "red", line_dash = "dash", opacity = 0.5, cell...)
+        s = _mu_fields(_mu_fields(PlotlySupply._plot_obj(fig).layout)[:shapes][end])
+        @test _mu_fields(s[:line])[:color] == "red" && s[:opacity] == 0.5
+        @test PlotlySupply._finalize_figure!(fig) === false
+    end
+    dates = PlotlySupply.Dates.Date(2007, 1, 1):PlotlySupply.Dates.Month(1):PlotlySupply.Dates.Date(2010, 12, 1)
+    pr = plot_scatter(collect(dates), rand(length(dates)))
+    for kw in ((fillcolor = "nocolor",), (opacity = 2,), (line_bogus = 1,))
+        @test _mu_atomic(pr, () -> add_recession_bands!(pr; kw...), "add_recession_bands!:")
+    end
+    # String-keyed attribute Dicts work like Symbol-keyed ones.
+    q = plot_scatter(1:3, 1:3)
+    restyle!(q, 1, Dict("opacity" => 0.5))
+    restyle!(q, Dict("marker.color" => "red"))
+    relayout!(q, Dict("title.text" => "t"))
+    @test q.data[1][:opacity] == 0.5 && q.data[1][:marker][:color] == "red" && q.layout[:title][:text] == "t"
+    @test _mu_atomic(q, () -> movetraces!(q, [1, 2], [3]), "movetraces!:")
+    # react! with a layout the figure cannot hold changes nothing.
+    odd = _MU_PB.Layout(IdDict{Symbol, Any}(:title => "odd"))
+    @test _mu_atomic(q, () -> react!(q, [_MU_PB.scatter(y = [1, 2])], odd), "react!: the layout is a ")
+    # Removing a heatmap leaves a settled figure, the same as its JSON export.
+    x3 = [1.0, 2, 3]
+    g = subplots(1, 2; sync = false)
+    plot_scatter!(g, x3, x3; row = 1, col = 1)
+    plot_heatmap!(g, x3, x3, [1.0 2 3; 4 5 6; 7 8 9]; row = 1, col = 2)
+    deletetraces!(g.plot, 2)
+    @test PlotlySupply._finalize_figure!(g) === false
+    @test _MU_PB.JSON.parse(json(g.plot))["layout"]["margin"] == _MU_PB.JSON.parse(String(savefig(g; format = "json")))["layout"]["margin"]
+    h = plot_scatter(x3, x3)
+    addtraces!(h, heatmap(x = x3, y = x3, z = [1.0 2 3; 4 5 6; 7 8 9]))
+    @test PlotlySupply._finalize_figure!(h) === false
 end

@@ -48,7 +48,7 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 
 	@testset "the export window and the live window load the patched asset" begin
 		uri = PS._plotlyjs_render_asset_uri()
-		@test uri != PS._plotlyjs_asset_uri()
+		@test uri != PS._file_uri(PS._plotlyjs_asset_path())
 		@test occursin(uri, PS._export_window_html("font-export"))
 		@test occursin(uri, PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
 	end
@@ -75,4 +75,12 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		update!(p, 1, Dict(:opacity => 0.25))
 		@test p.data[1][:opacity] == 0.25 && p.data[1][:y] == [1.0, 2.0]
 	end
+end
+
+@testset "the export window typesets only figures with math" begin
+	PS = PlotlySupply
+	# A fresh export window draws a plain figure first.
+	lock(() -> PS._retire_export_window_locked!(PS._EXPORT_STATE; throw_errors = false), PS._EXPORT_STATE.lock)
+	@test !occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = "plain"); format = "svg")))
+	@test occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = raw"$\alpha_1$"); format = "svg")))
 end

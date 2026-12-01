@@ -1461,4 +1461,113 @@ end
     @test _json(mb) == snapshot
 end
 
+@testset "settling: equal-aspect fields, bars, polar margins and wrapped titles" begin
+    settles(f, n = 3) = all(_ -> _settled(f), 1:n)
+    # An equal-aspect field with a colorbar fits once.
+    Z = [sin(i / 4) + j / 10 for i in 1:30, j in 1:10]
+    for sty in (:default, :ieee)
+        @test settles(with_style(() -> plot_heatmap(1:30, 1:10, Z; equalar = true), sty))
+        @test settles(with_style(() -> plot_pcolormesh(collect(0.0:30), collect(0.0:10), Z; equalar = true), sty))
+    end
+    @test settles(plot_quiver([0.0, 1.0, 2.0], [0.0, 0.0, 0.0], [1.0, 0.0, -4.0], [0.0, 2.0, 0.0]; colorby = :magnitude))
+    # A bar added after an equal-aspect field is recorded by that call.
+    f = plot_heatmap([mod(7i + 3j, 5) / 5 for i in 1:6, j in 1:3]; equalar = true)
+    plot_bar!(f, [1.0, 2.0], [1.0, 2])
+    @test _settled(f)
+    # A plain heatmap above an equal-aspect one keeps its right margin.
+    field(nx, ny) = (xx = collect(range(0, 2; length = nx)); yy = collect(range(0, 1; length = ny));
+        (xx, yy, [sin(3a) * cos(2b) for a in xx, b in yy]))
+    for sty in (:default, :ieee, :aps)
+        sf = with_style(sty) do
+            sf = subplots(2, 1; sync = false)
+            plot_heatmap!(sf, field(8, 10)...; row = 1, col = 1)
+            plot_heatmap!(sf, field(8, 5)...; row = 2, col = 1, equalar = true)
+            sf
+        end
+        r = _margin(sf, :r)
+        @test settles(sf, 4) && _margin(sf, :r) == r
+    end
+    # Titles wrapped against each other settle in one call.
+    long = "Displacement of the free end of the beam (mm)"
+    for sty in (:aps, :ieee)
+        sf = with_style(sty) do
+            sf = subplots(2, 2; sync = false)
+            xlabel!(sf, long; row = 1, col = 2)
+            ylabel!(sf, long; row = 1, col = 1)
+            sf
+        end
+        @test settles(sf, 2)
+    end
+    words = split("applied magnetic field strength in the sample plane measured with the reference probe at room temperature (kA/m)")
+    img = with_style(() -> plot_image([mod(i + 2j + 3c, 9) / 9 for i in 1:8, j in 1:8, c in 1:3];
+        xlabel = join(words[1:11], " "), ylabel = join(words[1:7], " ")), :aip)
+    @test settles(img)
+end
+
+@testset "room: bars beside short cells, domains of the user's, long titles" begin
+    # A bar beside a short bottom cell is at most as long as that cell.
+    xx = collect(range(0, 4; length = 20)); yy = collect(range(0, 1; length = 10))
+    Z = [sin(3a) * cos(2b) for a in xx, b in yy]
+    sf = subplots(4, 1; sync = false)
+    for r in 1:3
+        plot_scatter!(sf, 1:12, sin.(1:12); row = r, col = 1, xlabel = "first line<br>second line")
+    end
+    plot_heatmap!(sf, xx, yy, Z; row = 4, col = 1, colorbar_title = "normalised power density")
+    @test _settled(sf)
+    @test _bar(_lplot(sf).data[end])[:len] <= _span(_dom(sf, :yaxis4)) + 1e-9
+    # A domain set with relayout! survives later cell decorations.
+    for (key, d) in ((:yaxis2, [0.2, 0.8]), (:xaxis2, [0.6, 0.9]))
+        g = subplots(1, 2; sync = false)
+        foreach(c -> plot_heatmap!(g, Z; row = 1, col = c, colorbar_title = "\$u\$"), 1:2)
+        relayout!(g; Dict(Symbol(key, :_domain) => d)...)
+        xlabel!(g, "x"; row = 1, col = 1)
+        title!(g, "T"; row = 1, col = 2)
+        panel_labels!(g)
+        @test all(isapprox.(_dom(g, key), d; atol = 1e-9)) && _settled(g)
+    end
+    # Domains of ours come back when their decoration goes.
+    g = subplots(1, 2; sync = false)
+    foreach(c -> plot_scatter!(g, 1:5, 1:5; row = 1, col = c), 1:2)
+    before = _dom(g, :yaxis2)
+    title!(g, "T"; row = 1, col = 2)
+    title!(g, ""; row = 1, col = 2)
+    @test all(isapprox.(_dom(g, :yaxis2), before; atol = 1e-6))
+    # A long y title above an :outside_bottom legend wraps to a few lines.
+    k = collect(0:60)
+    res = [max.(10.0 .^ (-r .* k ./ 10), 1e-14) for r in (0.8, 1.3, 2.0, 2.9, 4.1)]
+    f = with_style(:ieee) do
+        plot_scatter(k, res; yscale = "log", legend = ["Jacobi", "Gauss-Seidel", "SOR", "CG", "PCG (ILU)"],
+            xlabel = "Iteration", ylabel = "Relative residual norm ratio r_k/r_0 (l2)")
+    end
+    @test _settled(f)
+    @test 1 <= count("<br>", _title_text(_ax(f, :yaxis))) <= 2
+    # Long math axis titles wrap into rows like plain ones.
+    xs = collect(range(0, 1; length = 50))
+    m = with_style(:aps) do
+        sf = subplots(1, 3; sync = false, shared_yaxes = true)
+        for c in 1:3
+            plot_scatter!(sf, xs, sin.(c .* xs); row = 1, col = c)
+            xlabel!(sf, "normalised position \$\\xi\$"; row = 1, col = c)
+        end
+        sf
+    end
+    @test _settled(m)
+    @test all(key -> occursin("\\begin{array}", _title_text(_ax(m, key))), (:xaxis2, :xaxis3))
+end
+
+@testset "tight_layout! keeps a title placed by the package pinned" begin
+    for make in (() -> plot_scatter(1:10, (1:10) .^ 2; xlabel = "x", ylabel = "y", title = "Tight"),
+            () -> (f = plot_scatter(1:10, (1:10) .^ 2; xlabel = "x", ylabel = "y"); title!(f, "Tight"); f)), pad in (0, 30)
+        f = make()
+        tight_layout!(f; pad = pad)
+        @test _lf(_lf(_lay(f)[:title])[:pad])[:t] == 10 && _margin(f, :t) == pad
+        @test _settled(f)
+    end
+    # A title set with relayout! takes `pad` as its own.
+    f = plot_scatter(1:10, (1:10) .^ 2)
+    relayout!(f; title = "Tight")
+    tight_layout!(f; pad = 30)
+    @test _lf(_lf(_lay(f)[:title])[:pad])[:t] == 30
+end
+
 end

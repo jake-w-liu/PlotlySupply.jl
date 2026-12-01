@@ -327,7 +327,8 @@ end
     @test occursin("plot_complex", _pt_msg(() -> plot_scatter([1 + 2im, 3 + 4im])))
     for (mutate!, args) in ((plot_scatter!, (1:3, [1, 2, 3])), (plot_stem!, (1:3, [1, 2, 3])),
             (plot_area!, (1:3, [1, 2, 3])), (plot_scatterpolar!, ([0, 90, 180], [1, 2, 3])), (plot!, (1:3, [1, 2, 3])))
-        p = plot_scatter(1:3, [1, 2, 3])
+        # A polar trace joins a polar figure only.
+        p = mutate! === plot_scatterpolar! ? plot_scatterpolar([0, 90, 180], [1, 2, 3]) : plot_scatter(1:3, [1, 2, 3])
         @test _pt_rejects(() -> mutate!(p, args[1], [1.0]), p)
         @test _pt_rejects(() -> mutate!(p, args...; show = true), p)
         @test _pt_rejects(() -> mutate!(p, args...; colour = "red"), p)
@@ -532,7 +533,7 @@ end
         @test _pt_err(call) isa ArgumentError
     end
     @test occursin("eachcol", _pt_msg(() -> plot_bar(M)))
-    @test _pt_err(() -> plot_bar([1, 2]; colour = "red")) isa MethodError
+    @test startswith(_pt_msg(() -> plot_bar([1, 2]; colour = "red")), "plot_bar: unsupported keyword argument(s) `colour`")
     for mutate! in (f -> plot_bar!(f, [1, 2]; yrange = (1, 2, 3)), f -> plot_histogram!(f, [randn(5), randn(5)]; bins = (1, 0, 1)),
             f -> plot_box!(f, randn(5); width = -5), f -> plot_violin!(f, randn(5); yscale = "log", yrange = (-1, 1)),
             f -> plot_histogram2d!(f, randn(5), randn(5); colorscale = "nope"), f -> plot_bar!(f, [1, 2]; show = true),
@@ -960,7 +961,7 @@ end
     @test _pt_rejects(() -> plot_heatmap!(p, _PT_X, _PT_Y, permutedims(_PT_U)), p)
     @test _pt_rejects(() -> plot_heatmap!(p, G; xrange = (10, nothing)), p)
     @test _pt_rejects(() -> plot_quiver!(p, [1.0], [1.0], [1.0], [1.0]; pivot = 1), p)
-    @test _pt_err(() -> plot_heatmap(G; bogus = 1)) isa MethodError
+    @test startswith(_pt_msg(() -> plot_heatmap(G; bogus = 1)), "plot_heatmap: unsupported keyword argument(s) `bogus`")
 end
 
 # ─── 2-D meshes ─────────────────────────────────────────────────────────────
@@ -1209,7 +1210,8 @@ end
         @test _pt_rejects(() -> mutate!(cell, args...; row = 1), cell)
     end
     p3 = Plot(PlotlySupply.PlotlyBase.scatter3d(x = [1], y = [1], z = [1]))
-    @test occursin("Cartesian x/y axes", _pt_msg(() -> plot_polygons!(p3, [[0.0, 1.0, 0.5]], [[0.0, 0.0, 1.0]])))
+    @test occursin("plot_polygons!: this figure is a 3-D scene plot; a Cartesian (x/y) trace cannot be added",
+        _pt_msg(() -> plot_polygons!(p3, [[0.0, 1.0, 0.5]], [[0.0, 0.0, 1.0]])))
 end
 
 # ─── shared mutator transaction on a live window ────────────────────────────
@@ -1237,4 +1239,72 @@ end
         @test _pt_rejects(() -> bad(sp), sp)
     end
     @test isempty(scripts)
+end
+
+@testset "constructors: unknown keywords, kinds of figure, bins and coordinates" begin
+    x = [1.0, 2.0, 3.0]; y = [1.0, 3.0, 2.0]
+    Z = [1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]
+    o = [1.0, 2.0, 3.0]; h = o .+ 1; l = o .- 0.5; c = o .+ 0.5
+    # Every constructor rejects an unknown keyword itself, naming it.
+    calls = ((plot_stem, (x, y)), (plot_area, (x, y)), (plot_bar, (y,)), (plot_histogram, (y,)), (plot_box, (y,)),
+        (plot_violin, (y,)), (plot_histogram2d, (x, y)), (plot_scatterpolar, (x, y)), (plot_heatmap, (Z,)),
+        (plot_contour, (Z,)), (plot_quiver, (x, y, y, x)), (plot_image, (zeros(UInt8, 2, 2, 3),)),
+        (plot_candlestick, (x, o, h, l, c)), (plot_ohlc, (x, o, h, l, c)), (plot_waterfall, (["a", "b"], [1.0, 2.0])),
+        (plot_funnel, ([3.0, 2.0], ["a", "b"])), (plot_funnelarea, ([3.0, 2.0],)), (plot_pie, ([1.0, 2.0],)),
+        (plot_sunburst, (["a", "b"], ["", "a"])), (plot_treemap, (["a", "b"], ["", "a"])), (plot_indicator, (3.0,)),
+        (plot_sankey, ([0], [1], [1.0])), (plot_parcoords, (["a" => x, "b" => y],)), (plot_ternary, (x, y, x)),
+        (plot_band, (x, y .- 0.5, y .+ 0.5)), (plot_segments, (x, y, x .+ 0.5, y .+ 0.5)), (plot_vlines, (x, 1.0, 2.0)),
+        (plot_hlines, (y, 1.0, 2.0)), (plot_ecdf, (y,)), (plot_kde, (y,)), (plot_complex, (cis.(x),)),
+        (plot_matrix, (Z,)), (plot_streamlines, (x, x, Z, Z')))
+    for (ctor, args) in calls
+        @test startswith(_pt_msg(() -> ctor(args...; bogus_kw = 1)), "$(nameof(ctor)): unsupported keyword argument(s) `bogus_kw`")
+    end
+    # A trace of another subplot kind is refused by a Plot of one kind.
+    s = plot_surface(x, x, Z)
+    pol = plot_scatterpolar([0.0, 90, 180], [1.0, 2, 3])
+    cart = plot_scatter(x, y)
+    pie = plot_pie([1.0, 2, 3])
+    for (call, fig) in ((() -> plot_scatter!(s, x, y), s), (() -> plot_scatter!(pol, x, y), pol),
+            (() -> plot_heatmap!(pie, x, x, Z), pie), (() -> plot_scatterpolar!(cart, [0.0, 90], [1.0, 2]), cart),
+            (() -> plot_pie!(cart, [1.0, 2]), cart), (() -> plot_sunburst!(cart, ["a", "b"], ["", "a"]), cart))
+        @test _pt_rejects(call, fig)
+    end
+    sun = plot_sunburst(["a", "b"], ["", "a"])
+    plot_treemap!(sun, ["c", "d"], ["", "c"])
+    @test length(sun.data) == 2
+    # Explicit bins count only the samples inside them, also far outside ones.
+    for (v, scale) in (([0.5, 1.5, 1e300], ""), ([0.5, 1.5, -1e300], ""), ([0.5, 1.5, 1e300], "log"))
+        f = plot_histogram(v; bins = (scale == "log" ? 0.1 : 0, 3, 1), xscale = scale)
+        @test sum(f.data[1][:y]) == 2
+        @test PlotlySupply._finalize_figure!(f) === false
+    end
+    # Automatic bin counts are bounded like explicit bins.
+    lx = exp.(range(-2, 2; length = 200))
+    @test startswith(_pt_msg(() -> plot_histogram(lx; xscale = "log", nbinsx = 10^6)), "plot_histogram:")
+    @test 1 <= length(plot_histogram(lx; xscale = "log", nbinsx = 40).data[1][:y]) <= 41
+    # Time and Period values are not coordinates; dates are.
+    D = _PT_Dates
+    for (who, call) in (("plot_bar", () -> plot_bar(["a", "b", "c"], [D.Day(1), D.Day(2), D.Day(7)])),
+            ("plot_histogram", () -> plot_histogram([D.Day(1), D.Day(2), D.Day(5)])),
+            ("plot_box", () -> plot_box([D.Minute(1), D.Minute(3), D.Minute(9)])),
+            ("plot_candlestick", () -> plot_candlestick([D.Time(1), D.Time(2)], o[1:2], h[1:2], l[1:2], c[1:2])))
+        @test startswith(_pt_msg(call), "$(who): `") && occursin("DateTime", _pt_msg(call))
+    end
+    @test plot_bar([D.Date(2024, 1, 1), D.Date(2024, 1, 2)], [1, 2]) isa Plot
+end
+
+@testset "contours over huge spans, marker symbols of plotly.js 2.35.2" begin
+    X = [1.0, 2.0, 3.0]
+    Zh = [1e308 -1e308 0; 0 1 2; 3 4 5]
+    @test occursin("largest Float64", _pt_msg(() -> plot_contour(X, X, Zh)))
+    @test occursin("largest Float64", _pt_msg(() -> plot_contour(X, X, [1.0 2 3; 4 5 6; 7 8 9]; levels = [-1e308, 0, 1e308])))
+    fig = plot_scatter(1:3, 1:3)
+    @test _pt_rejects(() -> plot_contour!(fig, X, X, Zh), fig)
+    # Levels of the user's over such data are drawn.
+    @test PlotlySupply._finalize_figure!(plot_contour(X, X, Zh; levels = [0.0, 2.0, 4.0])) === false
+    for symbol in ("arrow", "arrow-open", "arrow-wide", "53", "153")
+        f = plot_scatter([1.0, 2.0], [1.0, 2.0]; mode = "markers", marker_symbol = symbol)
+        @test _lookup(f.data[1], :marker, :symbol) == symbol
+    end
+    @test occursin("unknown marker symbol", _pt_msg(() -> plot_scatter([1.0], [1.0]; marker_symbol = "arrow-sideways")))
 end
