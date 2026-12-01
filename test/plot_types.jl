@@ -889,7 +889,8 @@ end
     @test plot_streamlines!(hm, sx, sy, Uv, Vv; color = "white", legend = "flow", linewidth = 2) === nothing
     @test _pt_wire(hm.data[2])["line"] == Dict("color" => "white", "width" => 2) && hm.data[2][:showlegend] == true
     for bad in ((; seeds = [(5.0, 0.0)]), (; seeds = [1.0, 2.0]), (; colorby = :speed, color = "red"), (; colorscale = "Viridis"),
-            (; colorby = :angle), (; density = 0), (; direction = :up), (; crange = (0, 1)))
+            (; colorby = :angle), (; density = 0), (; direction = :up), (; crange = (0, 1)),
+            (; density = 1e308), (; density = 1e6), (; maxlength = 1e308))
         @test _pt_err(() -> plot_streamlines(sx, sy, Uv, Vv; bad...)) isa ArgumentError
     end
     @test _pt_err(() -> plot_streamlines(reverse(sx), sy, Uu, Vu)) isa ArgumentError

@@ -405,6 +405,15 @@ const _STREAMLINE_MASK_PER_DENSITY = 30
 const _STREAMLINE_MIN_LENGTH = 0.1
 const _STREAMLINE_SPEED_FLOOR = 1e-12
 const _STREAMLINE_COLOR_BINS = 32
+# Upper bounds of the keywords that size the work (errors-inputs-r2-03: a
+# `density` or `maxlength` of 1e308 overflowed Int, 1e6 exhausted memory):
+# - the occupancy grid has at most 1000 cells per side (its spiral seed
+#   order then holds 1e6 cells, 16 MB), so `density` <= 1000 / 30;
+# - a streamline runs at most 1000 domain widths per direction (250 times the
+#   default): a closed orbit from an explicit seed, which no occupancy grid
+#   stops, then ends after about 2000 points per grid cell of the longer side.
+const _STREAMLINE_MAX_MASK = 1000
+const _STREAMLINE_MAX_LENGTH = 1000.0
 
 # numerics-04, numerics-05: the field is integrated in AXIS units (decades on
 # a log axis, as plot_quiver draws its vectors, D13), scaled per axis so that
@@ -835,8 +844,15 @@ function _streamlines_traces(
 )
 	(density isa Real && !(density isa Bool) && isfinite(density) && density > 0) ||
 		throw(ArgumentError("$(who): `density` must be a finite number > 0; got $(repr(density))."))
+	density <= _STREAMLINE_MAX_MASK / _STREAMLINE_MASK_PER_DENSITY || throw(ArgumentError(
+		"$(who): `density` must be at most $(round(_STREAMLINE_MAX_MASK / _STREAMLINE_MASK_PER_DENSITY; digits = 2)) " *
+		"(an occupancy grid of $(_STREAMLINE_MAX_MASK) cells per side); got $(repr(density)).",
+	))
 	(maxlength isa Real && !(maxlength isa Bool) && isfinite(maxlength) && maxlength > 0) ||
 		throw(ArgumentError("$(who): `maxlength` must be a finite number > 0; got $(repr(maxlength))."))
+	maxlength <= _STREAMLINE_MAX_LENGTH || throw(ArgumentError(
+		"$(who): `maxlength` must be at most $(_style_number(_STREAMLINE_MAX_LENGTH)) domain widths; got $(repr(maxlength)).",
+	))
 	(direction isa Symbol || direction isa AbstractString) || throw(ArgumentError(
 		"$(who): `direction` must be :forward, :backward or :both; got $(repr(direction)).",
 	))
@@ -1233,12 +1249,13 @@ arrowheads whole. Each line trace stores the grid extent in
 `meta.plotlysupply_anchor_extent = [xmin, xmax, ymin, ymax]`.
 
 #### Keywords
-- `density::Real = 1`: streamline spacing (2 draws about twice as many).
+- `density::Real = 1`: streamline spacing (2 draws about twice as many), at
+  most 33.33 (an occupancy grid of 1000 cells per side).
 - `seeds = nothing`: explicit start points, a vector of `(x, y)` pairs or a
   k×2 matrix inside the grid; each draws a full streamline (no occupancy
   grid).
 - `maxlength::Real = 4`: maximal length per direction in domain widths (the
-  grid scaled to a unit square).
+  grid scaled to a unit square), at most 1000.
 - `direction = :both`: integrate `:forward`, `:backward` or `:both` from each
   start point.
 - `arrows::Bool = true`, `arrowsize::Real = 8`: one arrowhead (marker size in

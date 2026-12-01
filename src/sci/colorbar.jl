@@ -1378,7 +1378,9 @@ Edit the colorbars that already exist in a figure.
   it is on later calls without `x` or `y` (pass `side` again to keep a
   bottom bar at the bottom: the default is `:right`); a vertical bar is
   never drawn shorter than three lines of tick labels plus a title above or
-  below it (at most the plot height), and a horizontal bar never shorter
+  below it (at most the plot height, but never shorter than the title and one
+  label line, which plotly.js needs: beside a shorter plot the colour scale
+  reaches below it), and a horizontal bar never shorter
   than the same tick-label length plus a title on its left or right.
 - `len::Real=0`: bar length as a paper fraction, centred on the cell (`0`:
   the cell's extent, following it when its domain changes).

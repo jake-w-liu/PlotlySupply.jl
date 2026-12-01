@@ -2170,8 +2170,9 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 	isempty(cells) && return results
 	domains = Dict{Symbol, NTuple{2, Float64}}()
 	placed = Dict{Tuple{Symbol, Symbol}, Any}()
-	# Fitted domains a former run wrote outside their grid cells (`_fin_fit!`).
+	# The domains a former run fitted (`_fin_fit!`).
 	fit_record = _room_record(layout)
+	record_kept = _room_record_kept(layout)
 	# Nothing is written during the fit, so the plot areas of a positions
 	# layout hold for all cells and both passes.
 	area_cache = IdDict{Any, Any}()
@@ -2254,14 +2255,20 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			ref = _fin_reference(ctx, layout, xkey, ykey, grid_layout)
 			ref === nothing && continue
 			slot = get(slots, xkey, nothing)
-			# A domain inside its grid cell, or inside the slot the band solve
-			# gave the cell (D17 moves a cell past its grid rectangle), is
-			# ours to fit; any other is the user's.
+			# Ours to fit: the domain the fit recorded (`_fin_fit!` records
+			# every fitted domain), or the cell's whole reference area. With the
+			# record kept, any other domain was set by someone else and is the
+			# user's, also one inside the cell (sm2-10: a `relayout!` of an
+			# equal-aspect cell's y domain was fitted over on the next call).
+			# Without a record (a `meta` of the user's that is not a mapping) a
+			# domain inside its grid cell, or inside the slot the band solve
+			# gave the cell (D17 moves a cell past its grid rectangle), is ours.
 			dx, dy = _fin_domain(layout, xkey), _fin_domain(layout, ykey)
 			rec = get(fit_record, String(xkey), nothing)
-			((_fin_within(dx, ref[1]) && _fin_within(dy, ref[2])) ||
-				(slot !== nothing && _fin_within(dx, slot[1]) && _fin_within(dy, slot[2])) ||
-				(rec !== nothing && all(isapprox.(rec, [dx[1], dx[2], dy[1], dy[2]]; atol = 1e-9)))) || continue
+			at_ref = all(isapprox.((dx[1], dx[2], dy[1], dy[2]), (ref[1][1], ref[1][2], ref[2][1], ref[2][2]); atol = 1e-9))
+			(at_ref || (rec !== nothing && all(isapprox.(rec, [dx[1], dx[2], dy[1], dy[2]]; atol = 1e-9))) ||
+				(!record_kept && ((_fin_within(dx, ref[1]) && _fin_within(dy, ref[2])) ||
+					(slot !== nothing && _fin_within(dx, slot[1]) && _fin_within(dy, slot[2]))))) || continue
 			# The trace bars of this cell (by area key = x ref) that are ours to move.
 			hug = _fin_hug_items(ctx, layout, bars_by_area, xkey, ykey)
 			pad_px = _FIN_CBAR_PAD * Wp
@@ -2325,6 +2332,18 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			end
 			domains[xkey] = xd
 			domains[ykey] = yd
+			# The cells of the column sharing this x axis are drawn over the
+			# same domain (`_fin_share_fitted_x!`): their y labels push the
+			# margins from there.
+			root = _fin_match_root(layout.fields, xkey)
+			if root !== nothing && grid_layout[] !== nothing
+				for (key, _) in layout.fields
+					(key isa Symbol && key !== xkey && _fin_is_axis_key(key) && String(key)[1] == 'x') || continue
+					_fin_match_root(layout.fields, key) === root || continue
+					cell = _layout_axis_domain(grid_layout[], key)
+					(cell !== nothing && all(isapprox.(cell, ref[1]; atol = 1e-9))) && (domains[key] = xd)
+				end
+			end
 			boxes = Tuple{Float64, Float64}[]
 			placements = Dict{Symbol, Any}[]
 			x = xd[2] + _FIN_CBAR_PAD
@@ -2375,6 +2394,37 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 		previous = copy(domains)
 	end
 	return results
+end
+
+# layout-fuzz-r2-10: the cells of a grid column whose x axes are matched
+# (`shared_xaxes`) to the x axis of a fitted equal-aspect field take the
+# field's fitted x domain. plotly.js 2.35.2 draws a matched axis over its own
+# domain, so a line cut whose domain the room solve sized for the column was
+# drawn on another px scale than the field narrowed inside it (:nature, the
+# field in the lower row: the tick at x = 4 9 px apart; a 3 x 1 grid with
+# the field in the middle row under every style). With the same domain, each
+# shrinks toward the same right end (`constraintoward`, `_fin_fit!`) to the
+# same width. Only sides the solve may write move (a domain of the user's
+# is kept), and the result is recorded like any domain of the solve.
+function _fin_share_fitted_x!(plan, fits)
+	fields = plan.layout.fields
+	for ((xkey, _), fit) in fits
+		root = _fin_match_root(fields, xkey)
+		root === nothing && continue
+		for key in plan.area_order
+			a = plan.areas[key]
+			(a.kind === :xy && a.key !== xkey && a.managed && !a.frozen && a.ref !== nothing) || continue
+			_fin_match_root(fields, a.key) === root || continue
+			all(isapprox.(a.ref[1], fit.ref[1]; atol = 1e-9)) || continue
+			(a.writable[:left] && a.writable[:right]) || continue
+			a.final = ((fit.xdomain[1], fit.xdomain[2]), a.final[2])
+			# Within `_FIN_SNAP_PX` of what is drawn: kept, as the solve keeps
+			# it (`_room_solve!`, which compared the column's domain).
+			(_fin_snap_close(a.final[1], a.current[1], plan.Wp) && _fin_snap_close(a.final[2], a.current[2], plan.Hp)) &&
+				(a.final = a.current)
+		end
+	end
+	return plan
 end
 
 # Whether the axis domains `a` and `b` (same axes) are within
@@ -2496,9 +2546,10 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		end
 	end
 	layout_updates = plan.updates
-	# M3b: fitted domains and hugging bars. A fitted domain outside its grid
-	# cell (D17 bands, L11 compression) is recorded with the room record, so
-	# the next run still knows it for ours (`_fin_fit_cells`).
+	# M3b: fitted domains and hugging bars. Every fitted domain is recorded
+	# with the room record, so the next run still knows it for ours, also
+	# outside its grid cell (D17 bands, L11 compression), and tells a domain
+	# the user set inside the cell from it (`_fin_fit_cells`).
 	record = _room_record(layout)
 	fit_record = copy(record)
 	for ((xkey, ykey), fit) in fits
@@ -2513,11 +2564,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 			current = _layout_axis_domain(layout, key)
 			_fin_layout_value_changed(current, dom) && (layout_updates[Symbol(key, :_domain)] = [dom[1], dom[2]])
 		end
-		if _fin_within(fit.xdomain, fit.ref[1]) && _fin_within(fit.ydomain, fit.ref[2])
-			delete!(fit_record, String(xkey))
-		else
-			fit_record[String(xkey)] = Float64[fit.xdomain[1], fit.xdomain[2], fit.ydomain[1], fit.ydomain[2]]
-		end
+		fit_record[String(xkey)] = Float64[fit.xdomain[1], fit.xdomain[2], fit.ydomain[1], fit.ydomain[2]]
 		_fin_layout_value_changed(_cmn_mapping_get(get(layout.fields, xkey, nothing), :constraintoward), "right") &&
 			(layout_updates[Symbol(xkey, :_constraintoward)] = "right")
 		# plotly.js 2.35.2 shrinks every x axis of a `matches` group (shared x
@@ -2559,6 +2606,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		value = isempty(fit_record) ? nothing : Dict{Any, Any}(Symbol(k) => v for (k, v) in fit_record)
 		wrote |= _fin_meta_set!(layout, _ROOM_RECORD_KEY, value)
 	end
+	isempty(fits) || _fin_share_fitted_x!(plan, fits)
 	# D12: plot areas give up the room their decorations need; every owner
 	# places its decorations in it.
 	isempty(fits) || _room_assign_slots!(plan)
@@ -3629,6 +3677,9 @@ end
 # The x and y axis domains `plan` solved (fitted ones from `fits`) for
 # `_fin_margins`.
 function _fin_plan_domains(plan, fits)
+	# The margins are estimated for the domains drawn: those of the cells
+	# that share a fitted field's x axis are the field's.
+	_fin_share_fitted_x!(plan, fits)
 	out = Dict{Symbol, NTuple{2, Float64}}()
 	for key in plan.area_order
 		a = plan.areas[key]
