@@ -25560,6 +25560,7 @@ function plot_ternary!(
 	return nothing
 end
 
+	_check_plot_subplot_kind(fig, :ternary, who)
 function plot_ternary!(
 	sf::SubplotFigure,
 	a::Union{AbstractVector, SubArray},
@@ -27483,6 +27484,7 @@ end
 		colorscale="", legend="", scope="", projection="", title="", width=0,
 		height=0, fontsize=0, trace=nothing, show=false)
 
+	_check_plot_subplot_kind(fig, :geo, who)
 Scatter points (or lines) on a `geo` (outline) map at longitudes `lon` and
 latitudes `lat` in degrees.
 
@@ -27662,6 +27664,7 @@ end
 	plot_scattermapbox(lon, lat; mode="markers", color="", marker_size=nothing,
 		colorscale="", legend="", style="open-street-map", zoom=0,
 		center_lon=nothing, center_lat=nothing, title="", width=0, height=0,
+	_check_plot_subplot_kind(fig, :geo, who)
 		fontsize=0, trace=nothing, show=false)
 
 Scatter points (or lines) on a legacy Mapbox tile map at `(lon, lat)`
@@ -27838,6 +27841,7 @@ end
 """
 	plot_choroplethmapbox(geojson, locations, z; featureidkey="",
 		colorscale="", marker_line_color=nothing, marker_line_width=nothing,
+	_check_plot_subplot_kind(fig, :mapbox, who)
 		marker_opacity=nothing, legend="", style="open-street-map", zoom=0,
 		center_lon=nothing, center_lat=nothing, title="", width=0, height=0,
 		fontsize=0, trace=nothing, show=false)
@@ -28039,6 +28043,7 @@ end
 """
 	plot_densitymapbox(lon, lat, z; radius=0, colorscale="", legend="",
 		style="open-street-map", zoom=0, center_lon=nothing, center_lat=nothing,
+	_check_plot_subplot_kind(fig, :mapbox, who)
 		title="", width=0, height=0, fontsize=0, trace=nothing, show=false)
 
 Density heatmap of weighted points `(lon, lat, z)` on a legacy Mapbox tile
@@ -28207,6 +28212,7 @@ end
 # The public high-level mutators above intentionally accept several figure-like
 # targets through an untyped first argument. Install strictly-more-specific
 # Plot/SyncPlot methods with the same remaining positional signatures. Each
+	_check_plot_subplot_kind(fig, :mapbox, who)
 # wrapper runs the original implementation against `_StagedPlotMutation`, so
 # direct vector pushes and all nested layout helpers are published by one
 # renderer transaction.
