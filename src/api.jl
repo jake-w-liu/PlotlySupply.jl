@@ -6578,7 +6578,7 @@ function _merge_layout_attr!(
 		_require_valid_finalized_layout_merge(
 			mutations,
 			layout,
-			key,
+			(key,),
 		)
 	end
 	_commit_layout_merge_context!(context, mutations)
@@ -6588,7 +6588,7 @@ end
 function _require_valid_finalized_layout_merge(
 	mutations,
 	layout::Layout,
-	key::Symbol,
+	changed_keys,
 )
 	mapping_storage_mutated = function (value)
 		fields = _builtin_layout_mapping_fields(value)
@@ -6653,11 +6653,14 @@ function _require_valid_finalized_layout_merge(
 				push!(mapbox_targets, candidate_key)
 		end
 	end
-	if _is_modern_map_layout_key(key)
-		key in map_targets || push!(map_targets, key)
-	elseif startswith(String(key), "mapbox")
-		key in mapbox_targets ||
-			push!(mapbox_targets, key)
+	# Inspect the shared graph once for the transaction, including newly
+	# staged roots that are not yet present in the layout.
+	for key in changed_keys
+		if _is_modern_map_layout_key(key)
+			key in map_targets || push!(map_targets, key)
+		elseif startswith(String(key), "mapbox")
+			key in mapbox_targets || push!(mapbox_targets, key)
+		end
 	end
 
 	if !isempty(map_targets)
@@ -6949,13 +6952,7 @@ function _apply_source_layout_to_added_traces!(
 
 	isempty(changed_keys) && return nothing
 	mutations = _finalize_layout_merge_context(context)
-	for key in changed_keys
-		_require_valid_finalized_layout_merge(
-			mutations,
-			target.layout,
-			key,
-		)
-	end
+	_require_valid_finalized_layout_merge(mutations, target.layout, changed_keys)
 	_commit_layout_merge_context!(context, mutations)
 	return nothing
 end
@@ -27218,13 +27215,7 @@ function _update_mapboxes_preserving_aliases!(
 		)
 	end
 	mutations = _finalize_layout_merge_context(context)
-	for key in targets
-		_require_valid_finalized_layout_merge(
-			mutations,
-			layout,
-			key,
-		)
-	end
+	_require_valid_finalized_layout_merge(mutations, layout, targets)
 	_commit_layout_merge_context!(context, mutations)
 	return layout
 end

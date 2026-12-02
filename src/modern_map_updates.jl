@@ -227,13 +227,7 @@ function _update_all_maps!(
 		)
 	end
 	mutations = _finalize_layout_merge_context(context)
-	for key in targets
-		_require_valid_finalized_layout_merge(
-			mutations,
-			layout,
-			key,
-		)
-	end
+	_require_valid_finalized_layout_merge(mutations, layout, targets)
 	_commit_layout_merge_context!(context, mutations)
 	return layout
 end
