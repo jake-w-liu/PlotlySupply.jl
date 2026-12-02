@@ -62,7 +62,3 @@ makedocs(
 
 include("results_demo.jl")
 build_results_demo(joinpath(@__DIR__, "build", "assets", "results-demo"))
-
-deploydocs(
-	repo = "github.com/jake-w-liu/PlotlySupply.jl.git",
-)

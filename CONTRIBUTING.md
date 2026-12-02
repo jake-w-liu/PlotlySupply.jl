@@ -73,6 +73,16 @@ end
 
 A style you register by name with `register_style!` is not a default and need not be removed.
 
+### Publishing documentation and releases
+
+GitHub Pages builds the development manual from `main` and the stable manual
+from release tags. Run `bash docs/build_pages.sh /path/to/new-output` to check
+the full versioned site locally. Pushes to `main` and release tags trigger the
+Documentation workflow.
+
+Before asking JuliaRegistrator to register a release, confirm that all six CI
+jobs passed on the exact `main` commit being registered.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under the MIT License.
