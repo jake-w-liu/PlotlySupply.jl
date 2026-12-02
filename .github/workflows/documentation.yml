@@ -14,26 +14,9 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  cleanup:
-    # Clears the old github-pages deployment records before a deploy from main.
-    # It never runs on pull requests, and the build does not depend on its result.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      deployments: write
-    steps:
-      - name: Delete old deployment records
-        uses: strumwolf/delete-deployment-environment@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          environment: github-pages
-          onlyRemoveDeployments: true
   build:
-    needs: cleanup
-    # Run whether cleanup succeeded, failed or was skipped (pull requests).
-    if: ${{ !cancelled() }}
     # These permissions are needed to:
-    # - Deploy the documentation: https://documenter.juliadocs.org/stable/man/hosting/#Permissions
+    # - Publish the built files to gh-pages: https://documenter.juliadocs.org/stable/man/hosting/#Permissions
     # - Delete old caches: https://github.com/julia-actions/cache#usage
     permissions:
       actions: write
@@ -53,7 +36,7 @@ jobs:
           using Pkg
           Pkg.develop(PackageSpec(path=pwd()))
           Pkg.instantiate()
-      - name: Build and deploy
+      - name: Build documentation
         run: julia --color=yes --project=docs docs/make.jl
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
