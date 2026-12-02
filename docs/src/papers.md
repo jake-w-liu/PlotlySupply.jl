@@ -15,11 +15,14 @@ camera-ready file:
 ```julia
 using PlotlySupply
 
-t = range(0, 10; length = 200)
-fig = with_style(:ieee) do
-    plot_scatter(t, [sin.(t), cos.(t)]; legend = ["\$\\sin t\$", "\$\\cos t\$"],
-        xlabel = "time \$t\$ (s)", ylabel = "signal")
+function signal_figure(preset)
+    t = range(0, 10; length = 200)
+    return with_style(preset) do
+        plot_scatter(t, [sin.(t), cos.(t)]; legend = ["\$\\sin t\$", "\$\\cos t\$"],
+            xlabel = "time \$t\$ (s)", ylabel = "signal")
+    end
 end
+fig = signal_figure(:ieee)
 savefig(fig, "signal.pdf")        # 3.5 in x 2.625 in page, Times New Roman embedded
 ```
 
@@ -49,6 +52,25 @@ documents each number with its source:
 journal_width(:ieee; columns = 2)                       # 7.16 (inches)
 journal_width(:nature; columns = 2, units = :mm)        # 183.0
 ```
+
+### Compare the journal presets
+
+Each image uses `signal_figure` from the first example, with its preset's
+default single-column width. The data and labels are identical across all six.
+Compare the typography, frame and tick placement, or change the preset in the
+example to export the same figure for another journal.
+
+| IEEE · 3.5 in | APS · 8.6 cm |
+|---|---|
+| ![IEEE sine and cosine plot with a box frame and inward ticks](assets/presets/ieee.png) | ![APS sine and cosine plot with a box frame and inward ticks](assets/presets/aps.png) |
+
+| Nature · 89 mm | Elsevier · 90 mm |
+|---|---|
+| ![Nature sine and cosine plot with left and bottom axes and outward ticks](assets/presets/nature.png) | ![Elsevier sine and cosine plot with a box frame and outward ticks](assets/presets/elsevier.png) |
+
+| Springer · 84 mm | AIP · 3.37 in |
+|---|---|
+| ![Springer sine and cosine plot with a box frame and outward ticks](assets/presets/springer.png) | ![AIP sine and cosine plot with a box frame and inward ticks](assets/presets/aip.png) |
 
 Optica is not included: its figure widths could not be confirmed from Optica's
 own guidelines. For a journal that is not in the table, register a

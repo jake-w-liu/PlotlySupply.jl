@@ -3,7 +3,7 @@
 Short, complete examples for the most used functions. Each runs as written
 after `using PlotlySupply`; add `show = true` to a constructor, or call
 `display(fig)`, to see the figure in a window, or export it with
-[`savefig`](@ref).
+[`savefig`](@ref). The images below show the output of each example.
 
 ## Lines
 
@@ -20,6 +20,10 @@ fig2 = plot_scatter(x, [sin.(x), cos.(x)]; mode = ["lines+markers", "lines"],
 plot_scatter!(fig2, x, 0.5 .* sin.(x); color = "gray", legend = "half")
 ```
 
+![Quadratic function on labeled Cartesian axes](assets/examples/quadratic.png)
+
+![Sine and cosine with distinct line styles and an added half-amplitude sine series](assets/examples/multiple-lines.png)
+
 ## Discrete signal
 
 ```julia
@@ -28,6 +32,8 @@ signal = [1, 0, -1, 0, 1, 0, -1, 0, 1, 0, -1]
 fig = plot_stem(n, signal; xlabel = "sample", ylabel = "amplitude")
 ```
 
+![Stem plot of samples alternating between 1, 0, and −1](assets/examples/discrete-signal.png)
+
 ## Polar rose
 
 ```julia
@@ -35,6 +41,8 @@ fig = plot_stem(n, signal; xlabel = "sample", ylabel = "amplitude")
 r = 3 .* abs.(sind.(4 .* θ))
 fig = plot_scatterpolar(θ, r; title = "Rose")
 ```
+
+![Eight-petal rose on polar axes](assets/examples/polar-rose.png)
 
 ## Gaussian field with overlays
 
@@ -54,6 +62,8 @@ plot_scatter!(fig, [-4, 4], [-2, 2]; dash = "dash", color = "white", legend = "c
 set_legend!(fig; position = :topleft)
 ```
 
+![Gaussian heatmap with a red circle, dashed white cut, and color scale](assets/examples/gaussian-overlays.png)
+
 ## Radial sine contour
 
 ```julia
@@ -64,6 +74,8 @@ fig = plot_contour(x, y, U; colorscale = "RdBu_r", cmid = 0, equalar = true,
     title = "Radial sine")
 ```
 
+![Concentric radial sine contours in a diverging red and blue color scale](assets/examples/radial-contour.png)
+
 ## Circulation field
 
 ```julia
@@ -73,6 +85,8 @@ Y, X = meshgrid(y, x)
 fig = plot_quiver(vec(X), vec(Y), -vec(Y), vec(X); sizeref = 0.5,
     legend = "circulation")
 ```
+
+![Arrows circulating counterclockwise around the origin](assets/examples/circulation.png)
 
 ## Surfaces
 
@@ -89,6 +103,10 @@ fig2 = plot_surface(X, Y, Z1; xlabel = "x", ylabel = "y", zlabel = "z")
 plot_surface!(fig2, X, Y, Z2; shared_coloraxis = true)
 ```
 
+![Single 3-D surface in the plasma color scale](assets/examples/surface.png)
+
+![Two stacked radial surfaces displayed with one shared color scale](assets/examples/shared-surfaces.png)
+
 ## Helix and 3-D vectors
 
 ```julia
@@ -99,9 +117,15 @@ fig2 = plot_quiver3d([-1, 0, 1], [0, 0, 0], [0, 0, 0], [1, 0, -1], [0, 1, 0],
     [0, 0, 1]; sizeref = 0.5, title = "3-D vectors")
 ```
 
+![Helix winding upward in 3-D](assets/examples/helix.png)
+
+![Three vectors shown as arrows on a 3-D grid](assets/examples/vectors-3d.png)
+
 ## Dark template
 
 ```julia
 fig = plot_scatter(1:10, (1:10) .^ 2; legend = "squares")
 set_template!(fig, "plotly_dark")
 ```
+
+![Quadratic plot with the Plotly dark template](assets/examples/dark-template.png)

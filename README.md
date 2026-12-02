@@ -106,10 +106,12 @@ end
 savefig(sf, "fields.pdf")                  # 17.2 cm wide page
 ```
 
-[Figures for papers](https://jake-w-liu.github.io/PlotlySupply.jl/dev/papers/)
-has complete examples (convergence plot, field maps, 3-D surfaces, schematic), and
-the [Gallery](https://jake-w-liu.github.io/PlotlySupply.jl/dev/gallery/) shows 44 figures,
-each with its script in `docs/gallery/`.
+[Figures for papers](https://jake-w-liu.github.io/PlotlySupply.jl/stable/papers/)
+compares all six journal presets and shows complete publication workflows.
+[Examples](https://jake-w-liu.github.io/PlotlySupply.jl/stable/example/) pairs
+short code samples with the rendered figures. Browse all 44 figures and their
+scripts in the [Gallery](https://jake-w-liu.github.io/PlotlySupply.jl/stable/gallery/)
+or explore three figures in the [Results demo](https://jake-w-liu.github.io/PlotlySupply.jl/stable/results-demo/).
 
 MATLAB-style subplots: `subplot!` selects the active cell, and the axis helpers
 (`xlabel!`, `ylabel!`, `xrange!`, ...) act on the active cell, so call them
