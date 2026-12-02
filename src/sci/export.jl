@@ -1248,6 +1248,23 @@ end
 # percent sign is written as `%%`.
 _ghostscript_output_path(path::AbstractString) = replace(String(path), "%" => "%%")
 
+# Allow a short grace period for Ghostscript to exit before forcing a stop.
+const _GHOSTSCRIPT_STOP_GRACE_S = 0.5
+
+function _stop_ghostscript!(process::Base.Process)
+	if !process_exited(process)
+		kill(process, Base.SIGTERM)
+		if !_wait_process_exit(process, _GHOSTSCRIPT_STOP_GRACE_S)
+			kill(process, Base.SIGKILL)
+			_wait_process_exit(process, _GHOSTSCRIPT_STOP_GRACE_S) || @warn(
+				"savefig: the Ghostscript child did not stop after the forced shutdown.",
+			)
+		end
+	end
+	process_exited(process) && wait(process)
+	return nothing
+end
+
 # Run Ghostscript on the PDF `input_path` with the device arguments `args`,
 # writing `output_path`. `label` names the output in error messages.
 function _run_ghostscript(
@@ -1269,19 +1286,16 @@ function _run_ghostscript(
 		pipeline(ignorestatus(cmd); stdin = devnull, stdout = stdout_buffer, stderr = stderr_buffer);
 		wait = false,
 	)
-	# The Ghostscript child started just above (its Process handle, not a
-	# matched or pre-existing process) is stopped on a timeout and on any
-	# exception while it runs (Ctrl-C), so it never outlives the export.
+	# Stop this exact child on timeout or interruption. The cleanup has its
+	# own short bound in case Ghostscript does not handle SIGTERM.
 	status = try
 		timedwait(() -> process_exited(process), timeout; pollint = 0.02)
 	catch
-		process_exited(process) || kill(process)
-		wait(process)
+		_stop_ghostscript!(process)
 		rethrow()
 	end
 	if status !== :ok
-		kill(process)
-		wait(process)
+		_stop_ghostscript!(process)
 		error("savefig($(label)): Ghostscript did not finish within $(timeout) s.")
 	end
 	wait(process)

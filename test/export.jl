@@ -259,6 +259,29 @@ end
 	@test occursin("AFTERCLEAN", String(savefig(plot_scatter(1:3, [3, 1, 2]; title = "AFTERCLEAN"); format = "svg")))
 end
 
+@testset "Ghostscript timeout bounds shutdown on Unix" begin
+	# POSIX gives a process the option of ignoring TERM.
+	if !Sys.iswindows()
+		mktempdir() do dir
+			program = joinpath(dir, "gs")
+			ready = joinpath(dir, "started")
+			write(program, "#!/bin/sh\ntrap '' TERM\nprintf started > \"\$PLOTLYSUPPLY_TEST_GS_READY\"\nexec /bin/sleep 8\n")
+			chmod(program, 0o700)
+			source = joinpath(dir, "input.pdf")
+			target = joinpath(dir, "output.eps")
+			write(source, "fixture")
+			withenv("PATH" => dir, "PLOTLYSUPPLY_TEST_GS_READY" => ready) do
+				elapsed = @elapsed begin
+					err = _ex_err(() -> PlotlySupply._pdf_to_eps(source, target; timeout_s = 0.5))
+					@test err isa ErrorException && occursin("Ghostscript did not finish", err.msg)
+				end
+				@test isfile(ready) && !isfile(target)
+				@test elapsed < 7
+			end
+		end
+	end
+end
+
 @testset "savefig: the MathJax font reaches exports" begin
 	previous = get_default_mathtext()
 	try
