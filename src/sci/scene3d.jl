@@ -2308,8 +2308,8 @@ end
 # The label layout (`_s3_label_layout_tagged` below): what plotly.js draws of
 # the scene seen from center + distance·v (camera frame `frame` = (v, r, u))
 # in a `width`×`height` px viewport, in px from the viewport centre with y up:
-# the eight box corners, and per drawn axis the rectangles of its outermost
-# tick labels and of its title. `spans` are the axis spans in data units (a
+# the eight box corners, and per drawn axis the rectangles of the outermost
+# ticks, the middle tick when known, and the title. `spans` are the axis spans in data units (a
 # tick label runs along the screen direction gl-axes measures for one data
 # unit), or `nothing`.
 
@@ -2492,7 +2492,7 @@ function _s3_label_layout_tagged(box, center, frame, distance::Float64, width::F
 	placed = _S3Title[]
 	if own
 		centroid = (sum(first, corners) / 8, sum(last, corners) / 8)
-		placed, title_quads, _ = _s3_place_titles_laddered(labels, geoms, copy(quads), centroid)
+		placed, title_quads, _ = _s3_place_titles_laddered(labels, geoms, zip(quads, tags), centroid)
 		for (title, quad) in zip(placed, title_quads)
 			push!(quads, quad)
 			push!(tags, (title.axis, :title))
@@ -2558,8 +2558,17 @@ function _s3_wrap_title(text::AbstractString)
 	return string(first_line, "<br>", second_line), max(_s3_visible_chars(first_line), _s3_visible_chars(second_line))
 end
 
+# A paper annotation is centred beside the middle tick of its own axis. Give
+# this pair a visible gap, even when their modelled rectangles merely touch.
+function _s3_title_clears_ticks(quad, ticks, axis::Int)
+	return all(ticks) do (tick, tag)
+		tolerance = tag == (axis, :tick_mid) ? -_S3_TITLE_GAP_PX : _S3_LABEL_TOUCH_PX
+		!_s3_quads_intersect(quad, tick; tolerance)
+	end
+end
+
 # The titles of the scene drawn at `scale` times their font sizes (`wrap`:
-# wrapped where possible) around the tick-label rectangles `ticks`, from the
+# wrapped where possible) around the tagged tick-label rectangles `ticks`, from the
 # projected edge ends `geoms` of the axes (`labels` as `_s3_axis_labels`) and
 # the box's centroid on screen: `(titles, quads, ok)` where `ok` says that no
 # title meets a tick label or another title.
@@ -2599,13 +2608,15 @@ function _s3_place_titles(labels, geoms, ticks, centroid, scale::Float64, wrap::
 			at = (center[1] + push_px * n[1], center[2] + push_px * n[2])
 			quad = _s3_text_quad(at, t, half_len, half_thick)
 			push_px >= _S3_OWN_MAX_PUSH_PX && break
-			any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks) || break
+			_s3_title_clears_ticks(quad, ticks, a) && break
 			push_px += _S3_OWN_STEP_PX
 		end
 		push!(titles, _S3Title(a, at, rad2deg(atan(t[2], t[1])), size, text, lines))
 		push!(quads, quad)
 	end
-	ok = all(quad -> !any(tick -> _s3_quads_intersect(quad, tick; tolerance = _S3_LABEL_TOUCH_PX), ticks), quads)
+	ok = all(zip(quads, titles)) do (quad, title)
+		_s3_title_clears_ticks(quad, ticks, title.axis)
+	end
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (ok = false)
 	end

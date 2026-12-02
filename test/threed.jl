@@ -820,3 +820,28 @@ end
 	@test !occursin("plotlysupply:gl3d", String(take!(io)))
 	@test _t3state(s) == before
 end
+
+@testset "paper scene titles clear their own middle tick" begin
+	ps = PlotlySupply
+	turn = range(0, 4π; length = 200)
+	fig = with_style(:default) do
+		f = plot_scatter3d(cos.(turn), sin.(turn), turn ./ 4π;
+			legend = "helix", xlabel = "x", ylabel = "y", zlabel = "z/(4π)")
+		view!(f; elev = 0, azim = 0)
+		f
+	end
+	ps._with_figure_style(fig) do
+		key = :scene
+		target = ps._s3_layout_target(fig, key)
+		width, height = ps._s3_viewport(fig, target)
+		labels = ps._s3_axis_labels(fig, key)
+		@test labels[3].title_own
+		frame = ps._s3_camera_frame(_t3dir(fig), ps._s3_camera_up(_t3cam(fig)))
+		_, quads, tags, _ = ps._s3_label_layout_tagged(ps._s3_drawn_box(fig, key),
+			Tuple(_t3center(fig)), frame, _t3dist(fig), width, height, labels, ps._s3_scene_spans(fig, key))
+		title = quads[findfirst(==((3, :title)), tags)]
+		tick = quads[findfirst(==((3, :tick_mid)), tags)]
+		@test !ps._s3_quads_intersect(title, tick; tolerance = -2.0)
+	end
+	@test ps._s3_drawn_score(fig, :scene) == (0, 0.0)
+end
