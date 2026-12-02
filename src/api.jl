@@ -9411,13 +9411,6 @@ function _stats_number(value, who::AbstractString, name::AbstractString, lo::Rea
 	return value
 end
 
-function _stats_count(value::Integer, who::AbstractString, name::AbstractString)
-	(!(value isa Bool) && value >= 0) || throw(ArgumentError(
-		"$(who): `$(name)` must be a non-negative integer (0 = automatic); got $(repr(value)).",
-	))
-	return Int(value)
-end
-
 _stats_label(text::AbstractString) = isempty(text) ? "" : _label(text)
 
 # A series holds one plottable scalar per sample or bar.
@@ -9860,12 +9853,14 @@ const _STATS_MAX_BINS_2D = 10_000_000
 # with the count asked for, not the data (numerics-04: 1000 samples and
 # `nbinsx = 10^6` allocated 240 MB), so it has the bound of explicit `bins`.
 function _stats_nbins(value::Integer, who::AbstractString, name::AbstractString)
-	count = _stats_count(value, who, name)
-	count <= _STATS_MAX_BINS || throw(ArgumentError(
-		"$(who): `$(name)` = $(count) asks for more bins than the $(_STATS_MAX_BINS) " *
+	(!(value isa Bool) && value >= 0) || throw(ArgumentError(
+		"$(who): `$(name)` must be a non-negative integer (0 = automatic); got $(repr(value)).",
+	))
+	value <= _STATS_MAX_BINS || throw(ArgumentError(
+		"$(who): `$(name)` = $(value) asks for more bins than the $(_STATS_MAX_BINS) " *
 		"supported (a figure cannot show more).",
 	))
-	return count
+	return Int(value)
 end
 
 function _stats_bins_attr(bins)
@@ -13082,8 +13077,7 @@ function _stats_log_histogram_traces(
 		))
 		# plotly's 1-D rule (oned-hist-logbins), over log10 of the data.
 		start, stop, width = _stats_autobins(pooled, nbins; total = total_length, is2d = false)
-		bin_count = round(Int, (stop - start) / width)
-		edges = exp10.([start + k * width for k in 0:bin_count])
+		bin_count = _stats_auto_bin_count(start, stop, width, who)
 	else
 		start, stop, width = bins
 		(log_axis && !(start > 0)) && throw(ArgumentError(
@@ -13094,8 +13088,8 @@ function _stats_log_histogram_traces(
 		exact = (stop - start) / width
 		bin_count = max(1, ceil(Int, exact - 1e-9))
 		closed_end = abs(exact - round(exact)) <= 1e-9 * max(1.0, abs(exact))
-		edges = [start + k * width for k in 0:bin_count]
 	end
+	edges = _stats_bin_edges(start, width, bin_count, bins === nothing, who)
 	bin_widths = diff(edges)
 	norm = histnorm
 	if cumulative
@@ -21245,6 +21239,7 @@ end
 function _extended_funnel_trace(who::AbstractString, x, y; color, legend::AbstractString)
 	_extended_require_vector(who, "x", x)
 	_extended_require_vector(who, "y", y)
+	_scat_check_values(y, who, :y)
 	_extended_require_nonempty(who, "x", x)
 	n = length(x)
 	_extended_check_length(who, "y", y, "x", n)
@@ -21608,6 +21603,7 @@ function _waterfall_trace(
 )
 	_extended_require_vector(who, "x", x)
 	_extended_require_vector(who, "y", y)
+	_scat_check_values(x, who, :x)
 	_extended_require_nonempty(who, "x", x)
 	n = length(x)
 	_extended_check_length(who, "y", y, "x", n)
@@ -22993,7 +22989,12 @@ function _stats_numeric_samples(values, who::AbstractString, name::AbstractStrin
 			"$(who): a log binning axis (and colornorm=:log) bins the samples in Julia, " *
 			"which needs numeric `$(name)`; got $(repr(value)).",
 		))
-		isfinite(value) && push!(samples, Float64(value))
+		isfinite(value) || continue
+		sample = Float64(value)
+		isfinite(sample) || throw(ArgumentError(
+			"$(who): samples of `$(name)` must fit in finite Float64 for binning. Got $(repr(value)).",
+		))
+		push!(samples, sample)
 	end
 	return samples
 end
@@ -23105,6 +23106,31 @@ function _stats_autobins(samples::Vector{Float64}, nbins::Int; total::Int = leng
 	return shifted, stop, width
 end
 
+# Check automatic counts before integer conversion or allocating bin arrays.
+function _stats_auto_bin_count(start, stop, width, who)
+	count = round((stop - start) / width)
+	# Rounded alignment can add a bin outside each end of the sample range.
+	limit = _STATS_MAX_BINS + 2
+	1 <= count <= limit || throw(ArgumentError(
+		"$(who): automatic bins could not cover the samples with 1 to $(limit) " *
+		"finite bins. Change the bin count or rescale the data.",
+	))
+	return Int(count)
+end
+
+function _stats_bin_edges(start, width, count, log_axis::Bool, who)
+	edges = [start + k * width for k in 0:count]
+	log_axis && map!(exp10, edges, edges)
+	if (log_axis && first(edges) <= 0) ||
+			!all(k -> 0 < edges[k + 1] - edges[k] < Inf, 1:count)
+		throw(ArgumentError(
+			"$(who): the histogram needs distinct finite bin edges in data units " *
+			"(positive on a logarithmic axis). Change the bin settings or rescale the data.",
+		))
+	end
+	return edges
+end
+
 # Bin index (1-based) of `value` for bins starting at `start` of `width`, or 0
 # outside; plotly's `Lib.findBin` uses the same 1e-9 tolerance. With
 # `closed_end`, the last bin also holds its right edge (numpy's histogram).
@@ -23168,8 +23194,14 @@ function _stats_histogram2d_counts(
 	))
 	x_start, x_stop, x_width = _stats_autobins(x_samples, nbinsx; total = length(x))
 	y_start, y_stop, y_width = _stats_autobins(y_samples, nbinsy; total = length(y))
-	nx = round(Int, (x_stop - x_start) / x_width)
-	ny = round(Int, (y_stop - y_start) / y_width)
+	nx = _stats_auto_bin_count(x_start, x_stop, x_width, who)
+	ny = _stats_auto_bin_count(y_start, y_stop, y_width, who)
+	Int64(nx) * ny <= _STATS_MAX_BINS_2D || throw(ArgumentError(
+		"$(who): the bin settings produce $(nx)×$(ny) cells. At most $(_STATS_MAX_BINS_2D) " *
+		"cells are supported.",
+	))
+	x_edges = _stats_bin_edges(x_start, x_width, nx, xlog, who)
+	y_edges = _stats_bin_edges(y_start, y_width, ny, ylog, who)
 	counts = zeros(Float64, ny, nx)
 	total = 0
 	for (x_value, y_value) in zip(x, y)
@@ -23186,10 +23218,6 @@ function _stats_histogram2d_counts(
 		"$(who): binning in Julia needs at least one (x, y) pair whose x and y are both " *
 		"$(requirement).",
 	))
-	x_edges = [x_start + k * x_width for k in 0:nx]
-	y_edges = [y_start + k * y_width for k in 0:ny]
-	xlog && (x_edges = exp10.(x_edges))
-	ylog && (y_edges = exp10.(y_edges))
 	if histnorm == "percent"
 		counts .*= 100 / total
 	elseif histnorm == "probability"
@@ -23231,8 +23259,9 @@ function _stats_histogram2d!(
 	))
 	nbinsx = _stats_nbins(o.nbinsx, who, "nbinsx")
 	nbinsy = _stats_nbins(o.nbinsy, who, "nbinsy")
-	nbinsx * nbinsy <= _STATS_MAX_BINS_2D || throw(ArgumentError(
-		"$(who): `nbinsx` x `nbinsy` = $(nbinsx) x $(nbinsy) asks for $(nbinsx * nbinsy) " *
+	requested_cells = Int64(nbinsx) * nbinsy
+	requested_cells <= _STATS_MAX_BINS_2D || throw(ArgumentError(
+		"$(who): `nbinsx` x `nbinsy` = $(nbinsx) x $(nbinsy) asks for $(requested_cells) " *
 		"cells; at most $(_STATS_MAX_BINS_2D) are supported (a figure cannot show more).",
 	))
 	histnorm = _stats_choice(o.histnorm, _STATS_HISTNORMS, who, "histnorm")
@@ -25415,7 +25444,7 @@ function _ternary_trace(
 	end
 	for (position, (va, vb, vc)) in enumerate(zip(a, b, c))
 		(_extended_is_gap(va) || _extended_is_gap(vb) || _extended_is_gap(vc)) && continue
-		va + vb + vc > 0 || throw(ArgumentError(
+		(va > 0 || vb > 0 || vc > 0) || throw(ArgumentError(
 			"$(who): point $(position) is (0, 0, 0); a composition needs a positive sum.",
 		))
 	end

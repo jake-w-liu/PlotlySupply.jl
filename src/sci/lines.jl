@@ -1227,11 +1227,12 @@ end
 
 # Linear-interpolation quantile of a sorted sample (Hyndman-Fan type 7, the
 # default of R, NumPy and Statistics.quantile).
-function _kde_quantile(sorted::Vector{Float64}, p::Float64)
+function _kde_quantile(scaled, sorted::Vector{Float64}, p::Float64)
 	h = (length(sorted) - 1) * p + 1
 	lo = floor(Int, h)
 	hi = min(lo + 1, length(sorted))
-	return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo])
+	a, b = scaled(sorted[lo]), scaled(sorted[hi])
+	return a + (h - lo) * (b - a)
 end
 
 # Kernel bandwidth: a positive number as given, or a normal-reference rule.
@@ -1240,10 +1241,11 @@ end
 # (Scott 1992). σ is the sample standard deviation.
 function _kde_bandwidth(sorted::Vector{Float64}, bandwidth, who::AbstractString, label::AbstractString)
 	if bandwidth isa Real && !(bandwidth isa Bool)
-		(isfinite(bandwidth) && bandwidth > 0) || throw(ArgumentError(
-			"$(who): a numeric `bandwidth` must be finite and > 0; got $(repr(bandwidth)).",
+		h = Float64(bandwidth)
+		(isfinite(h) && h > 0) || throw(ArgumentError(
+			"$(who): a numeric `bandwidth` must be finite and > 0 in Float64. Got $(repr(bandwidth)).",
 		))
-		return Float64(bandwidth)
+		return h
 	end
 	bandwidth in (:silverman, :scott) || throw(ArgumentError(
 		"$(who): `bandwidth` must be :silverman, :scott or a positive number; got " *
@@ -1254,19 +1256,31 @@ function _kde_bandwidth(sorted::Vector{Float64}, bandwidth, who::AbstractString,
 		"$(who): the $(repr(bandwidth)) bandwidth of $(label) needs at least 2 finite " *
 		"values; got $(n). Pass a numeric `bandwidth`.",
 	))
-	mean = sum(sorted) / n
-	sigma = sqrt(sum(value -> (value - mean)^2, sorted) / (n - 1))
-	spread, factor = if bandwidth === :scott
-		sigma, (4 / 3)^(1 / 5)
-	else
-		iqr = _kde_quantile(sorted, 0.75) - _kde_quantile(sorted, 0.25)
-		(iqr > 0 ? min(sigma, iqr / 1.34) : sigma), 0.9
-	end
-	spread > 0 || throw(ArgumentError(
+	lo, hi = first(sorted), last(sorted)
+	span = hi - lo
+	# Measure spread in dimensionless coordinates to keep squared deviations
+	# between Float64's overflow and underflow limits.
+	offset = isfinite(span) ? lo : 0.0
+	unit = isfinite(span) ? span : max(abs(lo), abs(hi))
+	unit > 0 || throw(ArgumentError(
 		"$(who): $(label) has zero spread, so the $(repr(bandwidth)) bandwidth is 0; " *
 		"pass a numeric `bandwidth`.",
 	))
-	return factor * spread * n^(-1 / 5)
+	scaled(value) = (value - offset) / unit
+	mean = sum(scaled, sorted) / n
+	sigma = sqrt(sum(value -> (scaled(value) - mean)^2, sorted) / (n - 1))
+	spread, factor = if bandwidth === :scott
+		sigma, (4 / 3)^(1 / 5)
+	else
+		iqr = _kde_quantile(scaled, sorted, 0.75) - _kde_quantile(scaled, sorted, 0.25)
+		(iqr > 0 ? min(sigma, iqr / 1.34) : sigma), 0.9
+	end
+	h = (factor * spread * n^(-1 / 5)) * unit
+	(isfinite(h) && h > 0) || throw(ArgumentError(
+		"$(who): the $(repr(bandwidth)) bandwidth of $(label) does not fit in positive finite Float64. " *
+		"Rescale the data or pass a numeric `bandwidth`.",
+	))
+	return h
 end
 
 # Gaussian kernel density of `sorted` on the ascending `grid`, summed directly.
@@ -1275,7 +1289,7 @@ end
 # same result as the full O(n * npoints) sum.
 function _kde_density(sorted::Vector{Float64}, bandwidth::Float64, grid::Vector{Float64})
 	n = length(sorted)
-	scale = 1 / (n * bandwidth * sqrt(2π))
+	scale = 1 / (n * sqrt(2π))
 	reach = 40 * bandwidth
 	density = similar(grid)
 	lo = 1
@@ -1286,11 +1300,12 @@ function _kde_density(sorted::Vector{Float64}, bandwidth::Float64, grid::Vector{
 		total = 0.0
 		k = lo
 		while k <= n && sorted[k] <= g + reach
-			z = (g - sorted[k]) / bandwidth
+			delta = g - sorted[k]
+			z = isfinite(delta) ? delta / bandwidth : g / bandwidth - sorted[k] / bandwidth
 			total += exp(-0.5 * z * z)
 			k += 1
 		end
-		density[j] = total * scale
+		density[j] = (total * scale) / bandwidth
 	end
 	return density
 end
@@ -1313,8 +1328,8 @@ function _kde_impl!(
 	figure,
 )
 	samples = _lines_samples(x, who)
-	(npoints isa Bool || npoints < 2) && throw(ArgumentError(
-		"$(who): `npoints` must be an integer >= 2; got $(repr(npoints)).",
+	(!(npoints isa Bool) && 2 <= npoints <= typemax(Int)) || throw(ArgumentError(
+		"$(who): `npoints` must be an integer between 2 and $(typemax(Int)). Got $(repr(npoints)).",
 	))
 	(cut isa Bool || !isfinite(cut) || cut < 0) && throw(ArgumentError(
 		"$(who): `cut` must be a finite number >= 0 (bandwidths beyond the data); " *
@@ -1365,7 +1380,12 @@ function _kde_impl!(
 	end
 	curves = map(zip(samples, bandwidths)) do (sample, h)
 		grid = collect(range(first(sample) - cut * h, last(sample) + cut * h; length = Int(npoints)))
-		return grid, _kde_density(sample, h, grid)
+		density = _kde_density(sample, h, grid)
+		all(isfinite, density) || throw(ArgumentError(
+			"$(who): the density exceeds the Float64 range at this bandwidth. " *
+			"Rescale the data or specify a larger `bandwidth`.",
+		))
+		return grid, density
 	end
 	ykey, yref, legend_state = _lines_target_axis!(fig, who, secondary_y)
 	for (series, (grid, density)) in enumerate(curves)

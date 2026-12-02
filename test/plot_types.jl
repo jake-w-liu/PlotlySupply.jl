@@ -1363,3 +1363,49 @@ end
     end
     @test occursin("unknown marker symbol", _pt_msg(() -> plot_scatter([1.0], [1.0]; marker_symbol = "arrow-sideways")))
 end
+
+@testset "histogram bin geometry and integer limits" begin
+    huge_count = big(typemax(Int)) + 1
+    @test PlotlySupply._stats_auto_bin_count(-0.5, 100_000_999.5, 1000.0, "plot_histogram2d") == 100_001
+    @test occursin("`nbinsx`", _pt_msg(() -> plot_histogram([1, 2]; nbinsx = huge_count)))
+    @test occursin("`nbinsy`", _pt_msg(() -> plot_histogram2d([1, 2], [1, 2]; nbinsy = huge_count)))
+    @test occursin("distinct finite bin edges", _pt_msg(() -> plot_histogram([1e17, nextfloat(1e17)];
+        bins = (1e17, nextfloat(1e17), 0.5), histnorm = "density")))
+    @test occursin("positive on a logarithmic axis",
+        _pt_msg(() -> plot_histogram([1e-290, 1e290]; xscale = "log")))
+    @test startswith(_pt_msg(() -> plot_histogram2d([-1e308, 1e308], [1.0, 2.0]; colornorm = :log)),
+        "plot_histogram2d:")
+    # One automatic axis can expand the actual grid beyond the declared limit.
+    x = [zeros(4095); 1.0]
+    y = [zeros(4094); 1e4; 1e8]
+    @test occursin("At most 10000000 cells", _pt_msg(() -> plot_histogram2d(x, y; nbinsx = 100_000, colornorm = :log)))
+    ordinary = only(plot_histogram([0.0, 0.5, 1.0, 2.0]; bins = (0, 2, 1), histnorm = "probability density").data)
+    @test ordinary[:y] == [0.5, 0.5] && ordinary[:width] == [1.0, 1.0]
+end
+
+@testset "KDE density is invariant under changes of units" begin
+    data = [1.0, 1.1, 1.15, 1.26, 1.3]
+    for (scale, rule) in ((1e160, :scott), (1e-170, :silverman))
+        reference = only(plot_kde(data; bandwidth = rule, npoints = 31).data)
+        scaled = only(plot_kde(scale .* data; bandwidth = rule, npoints = 31).data)
+        @test scaled[:x] ./ scale ≈ reference[:x] rtol = 1e-13
+        @test scaled[:y] .* scale ≈ reference[:y] rtol = 1e-13
+    end
+    @test occursin("`npoints`", _pt_msg(() -> plot_kde(data; npoints = big(typemax(Int)) + 1)))
+end
+
+@testset "advanced chart coordinate validation" begin
+    for (a, b, c) in ((Int8[60], Int8[50], Int8[30]), (UInt8[200], UInt8[56], UInt8[0]))
+        trace = only(plot_ternary(a, b, c).data)
+        @test trace.fields[:a] === a && trace.fields[:b] === b && trace.fields[:c] === c
+    end
+    @test_throws ArgumentError plot_ternary([0], [0], [0])
+    data = [2.0, 1.0]
+    categories = ["first", "second"]
+    waterfall = plot_waterfall(categories, data)
+    funnel = plot_funnel(data, categories)
+    @test only(waterfall.data).fields[:x] === categories
+    @test only(funnel.data).fields[:y] === categories
+    @test _pt_rejects(() -> plot_waterfall!(waterfall, Any[1, 2im], data), waterfall)
+    @test _pt_rejects(() -> plot_funnel!(funnel, data, Any[1, _PT_Dates.Day(1)]), funnel)
+end
