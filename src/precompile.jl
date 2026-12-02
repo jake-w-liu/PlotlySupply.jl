@@ -4,15 +4,10 @@
 # figure in a fresh session does not pay for inference and code generation.
 # Measured before/after numbers are in benchmark/RESULTS.md.
 #
-# Rules this workload keeps (checked by test/regression_perf.jl, which runs
-# the same function):
-# - no Electron: no `show = true`, no `to_syncplot`, `subplots(...; sync =
-#   false)` only, and only the in-process side of an export (the export copy,
-#   the finalizer and the JSON the renderer would receive; html and json
-#   written to an `IOBuffer`; no html export, which needs the plotly.js
-#   artifact). Nothing touches the network or the file system.
-#   ElectronCall is not loaded either: it stays loaded on first desktop or
-#   export use (see electron_backend.jl), so its window code compiles then.
+# Rules this workload keeps:
+# - Build plots in process with `subplots(...; sync = false)`, prepare export
+#   options and write JSON to an `IOBuffer`. Electron and the Plotly.js asset
+#   load on demand (see electron_backend.jl and plotlyjs_compat_asset.jl).
 # - no warnings, and no lasting change of package state: styles go through
 #   `with_style`, which restores the active style; defaults are never set.
 # - the inputs use the argument types a script most often passes:

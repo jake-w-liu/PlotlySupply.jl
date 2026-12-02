@@ -107,9 +107,7 @@ end
 # spacing TeX puts around it between two ordinary letters; and the pair
 # adjustment (kerning, ligatures) of every pair of printable ASCII characters
 # and typographic quotes and dashes, width("ab") - width("a") - width("b").
-# Values are rounded up to 1/1000 em, so a run's estimate is never below the
-# drawn width. test/mathjax_text_metrics.jl draws random strings under every
-# preset and checks the estimates against the renderer.
+# Values are rounded up to 1/1000 em to leave room for the drawn text.
 
 # Metrics of one font family: its CSS x-height (em), the advance (em) of each
 # character of `_TEXT_ADVANCE_CHARS`, regular and bold, how far its ink

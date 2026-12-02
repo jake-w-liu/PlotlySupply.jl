@@ -281,10 +281,8 @@ not monotonic, so they invent bands and do not survive greyscale.
 """
 const COLORMAPS = Dict{String,Vector{String}}()
 
-# The print properties of every built-in map, as documented in the
-# `COLORMAPS` docstring and checked by test/sci_color.jl. `uniform` is the
-# design property (matplotlib's perceptually uniform maps); `greyscale` is
-# "CIELAB L* strictly monotonic" (measured).
+# Print properties of the built-in maps. `uniform` identifies matplotlib's
+# perceptually uniform maps. `greyscale` means CIELAB L* is strictly monotonic.
 const _COLORMAP_PRINT_CLASSES = Dict{String, NamedTuple{(:class, :uniform, :greyscale), Tuple{Symbol, Bool, Bool}}}(
 	(name => (class = :sequential, uniform = true, greyscale = true)
 		for name in ("viridis", "plasma", "inferno", "magma", "cividis"))...,
@@ -346,10 +344,8 @@ for (name, source) in _COLORMAP_SOURCES
 end
 
 # plotly.js built-in scales that have no matplotlib/ColorSchemes counterpart.
-# They are passed through by name; the stops (copied verbatim from
-# plotly.js 2.35.2, src/components/colorscale/scales.js, and checked against
-# the bundled plotly.min.js by test/sci_color.jl) are used only where a scale
-# must be sampled or remapped in Julia.
+# Plotly receives the names directly. Sampling and remapping in Julia use
+# the stops from plotly.js 2.35.2, src/components/colorscale/scales.js.
 const _PLOTLYJS_PASSTHROUGH_SCALES = (
 	"Bluered" => [(0.0, "rgb(0,0,255)"), (1.0, "rgb(255,0,0)")],
 	"Picnic" => [

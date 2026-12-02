@@ -49,8 +49,7 @@ const _MESH2D_MAX_NCOLORS = 1024
 
 # Width (px) of the stroke drawn in each cell's own fill colour when
 # `edgewidth == 0`. Adjacent anti-aliased SVG fills leave hairline seams of
-# background between cells; a sub-pixel stroke in the fill colour closes them
-# (checked by eye on exported PNGs, see test/sci_mesh2d.jl notes).
+# background between cells. A sub-pixel stroke in the fill colour closes them.
 const _MESH2D_SEAM_WIDTH = 0.5
 
 # Upper bound of the gouraud raster's longer side (pixels). 2048^2 cells is a
