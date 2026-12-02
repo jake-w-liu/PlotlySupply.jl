@@ -46,6 +46,12 @@ while IFS= read -r tag; do
         git merge-base --is-ancestor "$source" HEAD
     fi
     git worktree add --detach "$release" "$source"
+    if [[ "$tag" == v2.0.0 ]]; then
+        # Add the comparison to the released manual using only its docs patch.
+        comparison=d85f0c8fbf98e942634969392ca24b6982e57d7b
+        git merge-base --is-ancestor "$comparison" HEAD
+        git show --format= --binary "$comparison" -- docs/src | git -C "$release" apply
+    fi
     build_docs "$release" "$scratch/$tag-env"
     mv "$release/docs/build" "$site/$tag"
     git worktree remove --force "$release"

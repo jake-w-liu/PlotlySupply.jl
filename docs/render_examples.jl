@@ -1,4 +1,4 @@
-# Render the figures linked from the Examples and Figures for papers pages.
+# Render the figures linked from Examples, Styles, and Figures for papers.
 # Usage: julia --project=. docs/render_examples.jl [assets-directory]
 using Markdown
 using PlotlySupply
@@ -34,7 +34,7 @@ function render_examples(outdir)
     end
 end
 
-function render_presets(outdir)
+function render_styles(outdir)
     path = joinpath(DOCS_SOURCE, "papers.md")
     example = first(node for node in markdown_nodes(path) if node isa Markdown.Code && node.language == "julia")
     env = Module(gensym(:JournalFigure))
@@ -50,8 +50,15 @@ function render_presets(outdir)
         figure = Base.invokelatest(signal_figure, preset)
         savefig(figure, joinpath(outdir, "presets", "$(preset).png"); scale = 2)
     end
+    mkpath(joinpath(outdir, "style-previews"))
+    for style in (:default, :publication)
+        figure = Base.invokelatest(signal_figure, style)
+        # Use one physical size so the comparison isolates the style.
+        figsize!(figure, 3.5, 2.625; units = :in)
+        savefig(figure, joinpath(outdir, "style-previews", "$(style).png"); scale = 2)
+    end
 end
 
 outdir = isempty(ARGS) ? joinpath(DOCS_SOURCE, "assets") : abspath(only(ARGS))
 render_examples(outdir)
-render_presets(outdir)
+render_styles(outdir)
