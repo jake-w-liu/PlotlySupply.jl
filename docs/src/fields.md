@@ -80,9 +80,9 @@ plot_scatter!(fig, [1.0, 3.0], [0.5, 1.5]; mode = "markers", color = "red",
 ```
 
 The fit is written into the layout (as `autorangeoptions` limits, or as an
-explicit `range` under `equalar = true`). PlotlySupply updates the fit after
-figure mutations such as `addtraces!` and `relayout!`. `savefig` recomputes
-it on the export copy at the requested output size.
+explicit `range` under `equalar = true`). Adding traces updates the fit.
+Changing a subplot grid's width or height with `relayout!` also updates the
+fit. `savefig` recomputes it on the export copy at the requested output size.
 
 ## Images
 

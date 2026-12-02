@@ -1196,12 +1196,16 @@ function _subplot_verb_names_group_axis(p::Plot, args, layout_sources)
 		m = match(r"^([xy]axis[0-9]*)(?:[._]|$)", string(key))
 		m !== nothing && Symbol(m.captures[1]) in members
 	end
+	return _subplot_verb_has_layout_key(names_member, args, layout_sources)
+end
+
+function _subplot_verb_has_layout_key(predicate, args, layout_sources)
 	for source in (args..., layout_sources...)
 		fields = source isa Layout ? source.fields :
 			source isa PlotlyBase.PlotlyAttribute ? source.fields :
 			source isa AbstractDict ? source : nothing
 		fields === nothing && continue
-		any(names_member, keys(fields)) && return true
+		any(predicate, keys(fields)) && return true
 	end
 	return false
 end
@@ -4345,8 +4349,9 @@ end
 # SubplotFigure call (`_subplot_match_sync!`): `relayout!(sf; yaxis2_type =
 # "log")` makes the whole group logarithmic (plotly.js drops `matches` from an
 # axis whose type differs from the root's). Such a call is staged as one
-# transaction (the live window gets one full refresh); a call that names no
-# group axis is the plain PlotlyBase verb.
+# transaction (the live window gets one full refresh). A resize is likewise
+# staged so a new field fit and its decorations reach the window together.
+# Other calls delegate to the plain PlotlyBase verb.
 function PlotlyBase.relayout!(sf::SubplotFigure, args...; kwargs...)
 	_verb_reject_cell_keywords("relayout!", kwargs; whole_figure = true)
 	_subplot_synced_layout_verb!(PlotlyBase.relayout!, sf, args, (kwargs,), args...; kwargs...)
@@ -4365,16 +4370,24 @@ function _subplot_synced_layout_verb!(verb, sf::SubplotFigure, named_args, layou
 	lock(metadata_lock)
 	try
 		fig = getfield(sf, :fig)
-		if !_subplot_verb_names_group_axis(_plot_obj(fig), named_args, layout_sources)
+		sync_axes = _subplot_verb_names_group_axis(_plot_obj(fig), named_args, layout_sources)
+		resize = verb === PlotlyBase.relayout! && _subplot_verb_has_layout_key(
+			key -> key isa Union{Symbol, AbstractString} && key in (:width, :height, "width", "height"),
+			named_args, layout_sources,
+		)
+		if !sync_axes && !resize
 			verb(fig, args...; kwargs...)
 			return nothing
 		end
-		inset_axes = _subplot_inset_axis_keys(sf)
+		inset_axes = sync_axes ? _subplot_inset_axis_keys(sf) : Symbol[]
 		mutation = function (candidate)
 			p = _plot_obj(candidate)
-			snapshot = _subplot_match_snapshot(p, inset_axes)
+			snapshot = sync_axes ? _subplot_match_snapshot(p, inset_axes) : nothing
 			verb(p, args...; kwargs...)
-			_subplot_match_sync!(p, snapshot)
+			sync_axes && _subplot_match_sync!(p, snapshot)
+			# Fit to the staged size before either committing the model or
+			# sending the single renderer refresh.
+			resize && _finalize_figure!(_StagedPlotMutation(p))
 			return nothing
 		end
 		if fig isa SyncPlot

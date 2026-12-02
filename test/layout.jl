@@ -494,6 +494,51 @@ end
     @test !isempty(savefig(sf; format = "svg"))
 end
 
+@testset "Raw subplot resize refits fields before committing" begin
+    function resize_fixture()
+        x, y = 0.0:2.0, 0.0:4.0
+        z = [a + b for a in x, b in y]
+        sf = subplots(1, 2; sync = false, width = 700, height = 450)
+        plot_heatmap!(sf, x, y, z; row = 1, col = 1, equalar = true)
+        plot_heatmap!(sf, x, y, 0.5 .* z; row = 1, col = 2, equalar = true)
+        shared_colorbar!(sf; side = :bottom, title = "field")
+        xrange!(sf, (0.15, 1.85); row = 1, col = 1)
+        return sf
+    end
+    for live in (false, true)
+        sf = resize_fixture()
+        expected = _LY._finalize_export_copy(sf.plot, (width = 370, height = 450))
+        scripts, fail = String[], Ref(false)
+        if live
+            backend = (isopen = w -> true, close = w -> nothing, run = (w, s) -> begin
+                push!(scripts, String(s))
+                if fail[]
+                    fail[] = false
+                    error("resize renderer failure")
+                end
+                return "ok"
+            end)
+            setfield!(sf, :fig, SyncPlot(sf.plot, nothing, :test_window, "test-div",
+                _LY._SyncPlotResources(nothing, backend)))
+        end
+        @test relayout!(sf, Dict("width" => 370); height = 450) === sf
+        @test _dom(sf, :xaxis) ≈ _dom(expected, :xaxis)
+        @test _dom(sf, :yaxis2) ≈ _dom(expected, :yaxis2)
+        @test _lf(_ax(sf, :coloraxis)[:colorbar])[:len] ≈ _lf(_ax(expected, :coloraxis)[:colorbar])[:len]
+        @test _axget(sf, :xaxis, :range) == [0.15, 1.85]
+        @test _settled(sf)
+        @test length(scripts) == Int(live)
+        before = _json(sf)
+        @test_throws ArgumentError relayout!(sf, Dict(1 => true); width = 400)
+        @test _json(sf) == before
+        if live
+            fail[] = true
+            @test occursin("resize renderer failure", sprint(showerror, _err(() -> relayout!(sf; width = 400))))
+            @test _json(sf) == before
+        end
+    end
+end
+
 @testset "Equal-aspect plots settle their tick room" begin
     for style in (:default, :publication, :ieee)
         f = with_style(style) do
