@@ -15,10 +15,13 @@ _plot_layout(fig) = _plot_obj(fig).layout
 
 struct _StagedPlotMutation
 	plot::Plot
+	source::Plot
 end
+_StagedPlotMutation(p::Plot) = _StagedPlotMutation(p, p)
 
 struct _HighLevelStagedPlotMutation
 	plot::Plot
+	source::Plot
 end
 
 function _refresh!(fig)
@@ -223,7 +226,7 @@ function _transactional_high_level_plot_mutation!(
 	staged_target = Ref{Any}(nothing)
 	# A mutation runs with the style the figure carries (K1), not the active one.
 	full_mutation = _ErasedMutation(function (candidate)
-		staged = _StagedPlotMutation(candidate)
+		staged = _StagedPlotMutation(candidate, _plot_obj(fig))
 		staged_target[] = staged
 		_with_figure_style(staged; adopt = true) do
 			result[] = mutator(staged, args...; kwargs...)
@@ -238,7 +241,7 @@ function _transactional_high_level_plot_mutation!(
 		# label pads of its own finalize pass) never reaches the live figure
 		# unless the call commits (threed-live-06).
 		candidate.layout isa Layout && _fin_own_meta!(candidate.layout)
-		staged = _HighLevelStagedPlotMutation(candidate)
+		staged = _HighLevelStagedPlotMutation(candidate, _plot_obj(fig))
 		staged_target[] = staged
 		_with_figure_style(staged; adopt = true) do
 			result[] = mutator(staged, args...; kwargs...)
@@ -12623,8 +12626,7 @@ function _scat_legend_state(fig)
 	) || return :fixed
 	# Still where the last call of this family put it: the rule placed it,
 	# without scoring the figure again (one scoring per call).
-	memo = _scat_legend_memo_key(p)
-	placed = memo === nothing ? nothing : get(_SCAT_LEGEND_AUTO, memo, nothing)
+	placed = get(_SCAT_LEGEND_AUTO, _scat_legend_memo_key(fig), nothing)
 	placed === :fixed && return :fixed
 	placed !== nothing && _scat_legend_is(p, placed) && return :auto
 	position = something(_scat_best_legend_position(p), :topright)
@@ -12643,8 +12645,7 @@ function _scat_place_legend!(fig, before::Symbol)
 	# A legend created by this call sits at the package default corner.
 	before === :none && !_scat_legend_is(p, :topright) && return nothing
 	position = something(_scat_best_legend_position(p), :topright)
-	memo = _scat_legend_memo_key(p)
-	memo === nothing || (_SCAT_LEGEND_AUTO[memo] = position)
+	_SCAT_LEGEND_AUTO[_scat_legend_memo_key(fig)] = position
 	placement = _scat_position_placement(position)
 	if !_scat_legend_is(p, position)
 		_legend_write_block!(p, :legend; placement = placement, replace_placement = true)
@@ -12654,30 +12655,22 @@ function _scat_place_legend!(fig, before::Symbol)
 	return nothing
 end
 
-# The position `_scat_place_legend!` last gave the legend of each figure
-# (weak keys, so an entry goes with its figure; WeakKeyDict locks its own
-# access). `_scat_legend_state` reads it to know a legend the rule placed
-# without scoring the figure as it stood before the call; an explicit
-# placement (`set_legend!`) is recorded as fixed. Keyed by the figure's first trace
-# (`_scat_legend_memo_key`): each call runs on a fresh staged clone of the
-# Plot, which shares the trace objects (perf-07: keyed by the Plot, the memo
-# never hit and every append scored the figure twice).
-const _SCAT_LEGEND_AUTO = WeakKeyDict{GenericTrace, Symbol}()
-function _scat_legend_memo_key(p::Plot)
-	isempty(p.data) && return nothing
-	trace = first(p.data)
-	return trace isa GenericTrace ? trace : nothing
-end
+# A figure's last automatic placement avoids scoring it again before an
+# append. Explicit placement is fixed, including on an empty figure. Key by
+# the originating Plot so staging reuses the memo and independent figures
+# that share trace objects keep their own legend ownership.
+const _SCAT_LEGEND_AUTO = WeakKeyDict{Plot, Symbol}()
+_scat_legend_memo_key(fig) = _plot_obj(fig)
+_scat_legend_memo_key(staged::Union{_StagedPlotMutation, _HighLevelStagedPlotMutation}) = staged.source
+
 function _scat_legend_manual!(p::Plot)
-	memo = _scat_legend_memo_key(p)
-	memo === nothing || (_SCAT_LEGEND_AUTO[memo] = :fixed)
+	_SCAT_LEGEND_AUTO[p] = :fixed
 	return nothing
 end
 
-function _scat_legend_after_equal!(p::Plot)
-	memo = _scat_legend_memo_key(p)
-	memo === nothing && return nothing
-	placed = get(_SCAT_LEGEND_AUTO, memo, nothing)
+function _scat_legend_after_equal!(fig)
+	p = _plot_obj(fig)
+	placed = get(_SCAT_LEGEND_AUTO, _scat_legend_memo_key(fig), nothing)
 	placed in _SCAT_LEGEND_POSITIONS && _scat_legend_is(p, placed) &&
 		_legend_record_axes_placement!(p, placed)
 	return nothing

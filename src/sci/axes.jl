@@ -2398,7 +2398,7 @@ function _axes_equal!(
 				[(root, _axes_match_members(fig, root, who)) for root in roots],
 				who,
 			)
-			fig isa SubplotFigure || _scat_legend_after_equal!(_plot_obj(fig))
+			fig isa SubplotFigure || _scat_legend_after_equal!(fig)
 		end
 	end
 	_axes_select!(fig, t)

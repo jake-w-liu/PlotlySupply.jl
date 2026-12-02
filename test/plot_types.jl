@@ -204,6 +204,18 @@ end
     set_legend!(user; position = :bottomright)
     plot_scatter!(user, 1:10, 100 .- (1:10) .^ 2; legend = "falling")
     @test placement(user) == ("right", "bottom")
+    # A shared raw trace does not share layout ownership with another Plot.
+    original = plot_scatter([0, 10, 5], [0, 0, 10]; mode = "markers", legend = "a")
+    borrowed = Plot(copy(original.data), deepcopy(original.layout))
+    @test original.data[1] === borrowed.data[1]
+    set_legend!(borrowed; position = :bottomleft, dedupe = false)
+    plot_scatter!(original, [10], [10]; mode = "markers", legend = "b")
+    @test placement(original) == ("left", "top")
+    @test placement(borrowed) == ("left", "bottom")
+    empty_plot = Plot()
+    set_legend!(empty_plot; position = :topright, dedupe = false)
+    plot_scatter!(empty_plot, 1:10, (1:10) .^ 2; legend = "rising")
+    @test placement(empty_plot) == ("right", "top")
 end
 
 @testset "plot_scatter!, plot! and the style cycle" begin
