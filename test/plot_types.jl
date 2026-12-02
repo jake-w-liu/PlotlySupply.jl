@@ -693,7 +693,7 @@ end
     @test carrier["marker"]["cmin"] == 100 && carrier["marker"]["cmax"] == 500
     @test carrier["marker"]["colorbar"]["tickvals"] == [100, 150, 300, 500] && carrier["marker"]["colorbar"]["title"]["text"] == "b"
     labelled = _pt_traces(plot_contour(x, y, U; levels = [100, 150, 300, 500], showlabels = true), "contour")
-    @test all(!get(t[:contours].fields, :showlabels, false) for t in labelled[1:3])
+    @test all(!get(_pt_wire(t)["contours"], "showlabels", false) for t in labelled[1:3])
     @test [t[:contours][:start] for t in labelled[4:end] if t[:contours][:showlabels]] == [100, 150, 300, 500]
     @test all(t.fields[:z] === labelled[1].fields[:z] for t in labelled)
     # Uneven line levels: one trace per level in its level's colour.

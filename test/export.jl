@@ -97,6 +97,32 @@ end
 	@test isapprox(lx + lw - x, scatter.layout.fields[:legend][:x] * wid; atol = 0.5)
 end
 
+@testset "savefig: Plotly.js readiness uses the export timeout" begin
+	PS = PlotlySupply
+	p = plot_scatter(1:2, 1:2)
+	prepared = PS._prepare_savefig(p, "svg", (; timeout = 0.1))
+	primary = ErrorException("renderer connection failed")
+	# Exercise the normal export path without relying on renderer startup
+	# timing. The window opened successfully but cannot report readiness.
+	for (run, expected) in (((win, cmd) -> "waiting", nothing),
+			((win, cmd) -> throw(primary), primary))
+		ec = (Window = (args...; kwargs...) -> :window,
+			isopen = win -> true, close = win -> nothing, run = run)
+		state = PS._ExportState()
+		state.app = :fake
+		state.app_backend = ec
+		out = IOBuffer()
+		err = _ex_err(() -> PS._savefig_prepared(out, p, "svg", prepared; state, ec))
+		if expected === nothing
+			@test err isa ErrorException && occursin("within 0.1s", err.msg)
+		else
+			@test err === expected
+		end
+		@test state.window === nothing && isempty(state.pending_windows) && isempty(state.owned_tempdirs)
+		@test isempty(take!(out))
+	end
+end
+
 @testset "savefig: every format from the live renderer" begin
 	p = _ex_heatmap()
 	before = _EX_JSON.json(p)

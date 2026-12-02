@@ -2186,7 +2186,6 @@ function _export_outputs(
 	document::Union{Nothing,_PreparedDocumentExport};
 	state::_ExportState = _EXPORT_STATE,
 	ec = nothing,
-	window_timeout_s::Real = 10.0,
 	pdf_timeout_s::Union{Nothing,Real} = nothing,
 )
 	outputs = Dict{String,Vector{UInt8}}()
@@ -2206,8 +2205,7 @@ function _export_outputs(
 	urls, captures = _with_export_window(
 		state;
 		ec = ec,
-		timeout_s = window_timeout_s,
-		start_timeout_s = options.timeout,
+		timeout_s = options.timeout,
 	) do backend, app, win, divid
 		try
 			_capture_renderer_outputs(
@@ -2277,7 +2275,6 @@ function _savefig_prepared(
 	prepared;
 	state::_ExportState = _EXPORT_STATE,
 	ec = nothing,
-	window_timeout_s::Real = 10.0,
 	pdf_timeout_s::Union{Nothing,Real} = nothing,
 )
 	renderer = prepared isa _PreparedRendererExport ? prepared : nothing
@@ -2294,7 +2291,6 @@ function _savefig_prepared(
 		document;
 		state = state,
 		ec = ec,
-		window_timeout_s = window_timeout_s,
 		pdf_timeout_s = pdf_timeout_s,
 	)
 	# User-controlled I/O happens after the renderer lock is released.
@@ -2413,7 +2409,6 @@ function _savefig_atomic(
 	prepared;
 	state::_ExportState = _EXPORT_STATE,
 	ec = nothing,
-	window_timeout_s::Real = 10.0,
 	pdf_timeout_s::Union{Nothing,Real} = nothing,
 	renamer = Base.Filesystem.rename,
 )
@@ -2426,7 +2421,6 @@ function _savefig_atomic(
 		prepared;
 		state = state,
 		ec = ec,
-		window_timeout_s = window_timeout_s,
 		pdf_timeout_s = pdf_timeout_s,
 	)
 	_publish_atomically(target, take!(buffer); renamer = renamer)
@@ -2611,9 +2605,10 @@ What each file contains:
   png and svg).
 - `tight::Bool = false`: apply [`tight_layout!`](@ref) to the export copy, which
   trims the margins to the labels.
-- `timeout::Real = $(Int(_DEFAULT_EXPORT_TIMEOUT_S))`: seconds allowed for each
-  renderer step (drawing the figure, printing the PDF, running Ghostscript)
-  before the export fails with a timeout error.
+- `timeout::Real = $(Int(_DEFAULT_EXPORT_TIMEOUT_S))`: timeout in seconds for
+  Electron startup, Plotly.js readiness polling, drawing, PDF printing, and
+  Ghostscript. Readiness polling checks elapsed time after each renderer
+  reply.
 
 `html` and `json` validate every keyword but ignore the size, resolution and
 renderer options; `background` and `tight` apply to all formats. The 3-D scene cameras of an

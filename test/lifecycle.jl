@@ -21,6 +21,36 @@ function _lc_argerr(f, prefix)
 	return ok
 end
 
+struct _LCReplyIO <: IO
+	replies::Vector{String}
+end
+Base.write(::_LCReplyIO, s::String) = ncodeunits(s)
+Base.flush(::_LCReplyIO) = nothing
+Base.readline(io::_LCReplyIO) = isempty(io.replies) ? "" : popfirst!(io.replies)
+
+mutable struct _LCReplyApp
+	exists::Bool
+	connection::_LCReplyIO
+	comm_lock::ReentrantLock
+end
+
+@testset "Electron transport counts malformed replies as received" begin
+	PS = PlotlySupply
+	ec = PS._electroncall()
+	for old_count in (0, 1)
+		replies = ["{malformed"]
+		old_count == 1 && push!(replies, "{discarded")
+		push!(replies, "{\"data\":\"ready\"}")
+		app = _LCReplyApp(true, _LCReplyIO(replies), ReentrantLock())
+		PS._ec_state(app).owed = old_count
+		@test_throws ArgumentError PS._ec_run(ec, app, "'ready'")
+		@test PS._ec_owed(app) == old_count
+		@test PS._ec_native(() -> :native, ec, app) === :native
+		@test PS._ec_owed(app) == 0
+		@test PS._ec_run(ec, app, "'ready'") == "ready"
+	end
+end
+
 # Fake ElectronCall: Window, run, isopen, close, msgchannel, load, toggle_devtools.
 mutable struct _LCWindow
 	exists::Bool

@@ -109,7 +109,9 @@ format. Check a file with `pdffonts figure.pdf`.
   scene shows the same picture each time, but a few anti-aliased edge pixels
   can differ between exports, so the bytes of a figure with a 3-D scene are
   not guaranteed to match.
-- `timeout = 300`: seconds allowed for each renderer step.
+- `timeout = 300`: timeout in seconds for Electron startup, Plotly.js
+  readiness polling, drawing, PDF printing, and Ghostscript. Readiness
+  polling checks elapsed time after each renderer reply.
 - An unwritable destination directory, an unsupported `format` and an invalid
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` raise an `ArgumentError` before anything is
   drawn.

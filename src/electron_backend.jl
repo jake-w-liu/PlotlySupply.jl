@@ -11497,18 +11497,14 @@ function _export_timeout_seconds(timeout_s::Real, operation::AbstractString)
 	return _validated_timeout_seconds(timeout_s, operation)
 end
 
-function _wait_for_plotly(ec, win; timeout_s::Real = 10.0)
+function _wait_for_plotly(ec, win; timeout_s::Real = _DEFAULT_EXPORT_TIMEOUT_S)
 	timeout = _export_timeout_seconds(timeout_s, "Plotly.js load")
 	start_ns = time_ns()
 	while (time_ns() - start_ns) / 1.0e9 < timeout
-		try
-			result = _ec_run(ec, win, "typeof Plotly !== 'undefined' ? 'ready' : 'waiting'")
-			result == "ready" && return true
-		catch err
-			err isa InterruptException && rethrow()
-		end
+		result = _ec_run(ec, win, "typeof Plotly !== 'undefined' ? 'ready' : 'waiting'")
 		elapsed = (time_ns() - start_ns) / 1.0e9
 		remaining = timeout - elapsed
+		remaining > 0 && result == "ready" && return true
 		remaining > 0 && sleep(min(0.05, remaining))
 	end
 	error("Plotly.js did not load in the export window within $(timeout)s")
@@ -11708,7 +11704,6 @@ function _ensure_export_window_locked!(
 	state::_ExportState,
 	ec;
 	timeout_s::Real,
-	start_timeout_s::Real = _DEFAULT_EXPORT_TIMEOUT_S,
 )
 	_register_export_atexit_locked!(state)
 
@@ -11741,7 +11736,7 @@ function _ensure_export_window_locked!(
 
 	app = state.app
 	if state.app_backend !== ec || !_export_app_is_alive(app)
-		app = _default_electron_app(ec; timeout_s = start_timeout_s, who = "savefig")
+		app = _default_electron_app(ec; timeout_s = timeout_s, who = "savefig")
 		state.app_backend = ec
 		state.app = app
 	end
@@ -11810,7 +11805,7 @@ end
 function _ensure_export_window(
 	state::_ExportState = _EXPORT_STATE;
 	ec = nothing,
-	timeout_s::Real = 10.0,
+	timeout_s::Real = _DEFAULT_EXPORT_TIMEOUT_S,
 )
 	backend = ec === nothing ? _electroncall() : ec
 	lock(state.lock)
@@ -11829,8 +11824,7 @@ function _with_export_window(
 	f,
 	state::_ExportState = _EXPORT_STATE;
 	ec = nothing,
-	timeout_s::Real = 10.0,
-	start_timeout_s::Real = _DEFAULT_EXPORT_TIMEOUT_S,
+	timeout_s::Real = _DEFAULT_EXPORT_TIMEOUT_S,
 )
 	backend = ec === nothing ? _electroncall() : ec
 	lock(state.lock)
@@ -11839,7 +11833,6 @@ function _with_export_window(
 			state,
 			backend;
 			timeout_s = timeout_s,
-			start_timeout_s = start_timeout_s,
 		)
 		return f(args...)
 	finally

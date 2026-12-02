@@ -313,7 +313,7 @@ function _ec_decode_reply(ec, reply, window::Bool)
 	return data
 end
 
-# Read and parse one reply line of `app`; the caller holds its `comm_lock`.
+# Read one framed reply line of `app`; the caller holds its `comm_lock`.
 function _ec_read_reply(ec, app)
 	line = try
 		readline(app.connection)
@@ -326,7 +326,7 @@ function _ec_read_reply(ec, app)
 		app.exists = false
 		throw(Base.invokelatest(() -> ec.CommunicationError("Empty response from Electron process")))
 	end
-	return Base.invokelatest(() -> ec.JSON.parse(line))
+	return line
 end
 
 """
@@ -366,7 +366,7 @@ function _ec_run(ec, target, code::AbstractString)
 		# delivered while the reply is awaited.
 		line = string(command, '\n')
 		state.inflight = line
-		answered = false
+		pending = true
 		try
 			disable_sigint() do
 				try
@@ -380,19 +380,23 @@ function _ec_run(ec, target, code::AbstractString)
 				end
 			end
 			while true
-				reply = _ec_read_reply(ec, app)
+				response = _ec_read_reply(ec, app)
+				# Receiving a line settles one request even when its JSON
+				# is invalid. Only a successful decode can identify which.
+				pending = false
+				reply = Base.invokelatest(() -> ec.JSON.parse(response))
 				tag = _ec_reply_tag(reply)
 				if tag == id || (tag === nothing && state.owed == 0)
-					answered = true
 					return _ec_decode_reply(ec, reply, window)
 				end
 				# A reply an abandoned request owed.
 				state.owed = max(state.owed - 1, 0)
+				pending = true
 			end
 		finally
 			# A request interrupted after its write was queued still owes a
 			# reply, even if the write had not finished when the task stopped.
-			answered || (state.owed += 1)
+			pending && app.exists && (state.owed += 1)
 		end
 	end
 end
