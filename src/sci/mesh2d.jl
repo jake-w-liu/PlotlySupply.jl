@@ -1739,6 +1739,12 @@ end
 # plot_pcolormesh
 # ---------------------------------------------------------------------------
 
+# An infinite sum of finite corners can have a representable mean.
+function _mesh2d_overflow_mean4(a::Float64, b::Float64, c::Float64, d::Float64)
+	(isfinite(a) && isfinite(b) && isfinite(c) && isfinite(d)) || return NaN
+	return clamp(a / 4 + b / 4 + c / 4 + d / 4, min(a, b, c, d), max(a, b, c, d))
+end
+
 # Cell values of a (possibly node-valued) C on an m x n node grid, validated
 # in place into one Matrix{Float64} (Z84: no Matrix{Any}, no later pass over
 # C): C of size (m-1, n-1) is per cell; (m, n) is per node and each cell gets
@@ -1754,13 +1760,27 @@ function _mesh2d_cell_values(C::AbstractMatrix, m::Int, n::Int, who::AbstractStr
 		end
 		return out
 	elseif size(C) == (m, n)
-		node = Matrix{Float64}(undef, m, n)
-		for j in 1:n, i in 1:m
-			node[i, j] = _mesh2d_tvalue(C[i, j], who, (j - 1) * m + i)
+		node = if C isa Matrix{Float64}
+			# The cell mean reads the nodes and marks non-finite corners as gaps.
+			C
+		else
+			values = Matrix{Float64}(undef, m, n)
+			for j in 1:n, i in 1:m
+				values[i, j] = _mesh2d_tvalue(C[i, j], who, (j - 1) * m + i)
+			end
+			values
 		end
 		out = Matrix{Float64}(undef, m - 1, n - 1)
-		for j in 1:(n - 1), i in 1:(m - 1)
+		@inbounds for j in 1:(n - 1), i in 1:(m - 1)
 			out[i, j] = (node[i, j] + node[i + 1, j] + node[i + 1, j + 1] + node[i, j + 1]) / 4
+		end
+		# The ordinary loop adds and divides with no per-cell branches.
+		# An infinite result is either an overflow or a non-finite corner.
+		if any(isinf, out)
+			@inbounds for j in 1:(n - 1), i in 1:(m - 1)
+				isinf(out[i, j]) || continue
+				out[i, j] = _mesh2d_overflow_mean4(node[i, j], node[i + 1, j], node[i + 1, j + 1], node[i, j + 1])
+			end
 		end
 		return out
 	end

@@ -754,9 +754,9 @@ function _stream_seeds(seeds, g::_StreamGrid, who::AbstractString)
 end
 
 # Index-space streamlines of the field.
-function _stream_lines(g::_StreamGrid, density::Float64, seeds, direction::Symbol, maxlength::Float64, who::AbstractString)
+function _stream_lines(g::_StreamGrid, density::Float64, seed_indices, direction::Symbol, maxlength::Float64)
 	lines = Vector{Vector{NTuple{2, Float64}}}()
-	if seeds === nothing
+	if seed_indices === nothing
 		n = max(1, round(Int, _STREAMLINE_MASK_PER_DENSITY * density))
 		mask = _StreamMask(n, falses(n, n), (0, 0), Tuple{Int, Int}[])
 		nx1 = length(g.x) - 1
@@ -769,7 +769,7 @@ function _stream_lines(g::_StreamGrid, density::Float64, seeds, direction::Symbo
 			line === nothing || push!(lines, line)
 		end
 	else
-		for (gi, gj) in _stream_seeds(seeds, g, who)
+		for (gi, gj) in seed_indices
 			line = _stream_trace_line(g, nothing, gi, gj, direction, maxlength)
 			line === nothing || push!(lines, line)
 		end
@@ -915,8 +915,9 @@ function _streamlines_traces(
 		isfinite(speed) && (largest = max(largest, speed))
 	end
 	grid = _stream_grid(xs, ys, xlog, ylog, Ugrid, Vgrid, _STREAMLINE_SPEED_FLOOR * largest)
+	seed_indices = seeds === nothing ? nothing : _stream_seeds(seeds, grid, who)
 	lines = largest > 0 ?
-		_stream_lines(grid, Float64(density), seeds, direction_value, Float64(maxlength), who) :
+		_stream_lines(grid, Float64(density), seed_indices, direction_value, Float64(maxlength)) :
 		Vector{Vector{NTuple{2, Float64}}}()
 	isempty(lines) && @warn(
 		"$(who): no streamline could be drawn (the field is zero, NaN or the " *
@@ -990,8 +991,13 @@ function _streamlines_traces(
 		[something(_stream_velocity(grid, point...), (0.0, 0.0, NaN))[3] for point in line]
 		for line in lines
 	]
-	segment_speed(ls, k) = isfinite(ls[k]) && isfinite(ls[k + 1]) ? (ls[k] + ls[k + 1]) / 2 :
-		isfinite(ls[k]) ? ls[k] : ls[k + 1]
+	function segment_speed(ls, k)
+		a, b = ls[k], ls[k + 1]
+		isfinite(a) || return b
+		isfinite(b) || return a
+		s = a + b
+		return isfinite(s) ? s / 2 : a / 2 + b / 2
+	end
 	segment_speeds = Float64[segment_speed(ls, k) for ls in speeds for k in 1:(length(ls) - 1)]
 	# The segment colours are fixed here: joining a colour axis without limits
 	# (a heatmap of the speed with plotly's automatic range), the limits must
