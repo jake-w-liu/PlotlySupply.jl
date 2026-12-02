@@ -334,6 +334,14 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 			(bounds = Dict(:west => NaN),), (center = nothing, center_lon = 3), (bounds_west = 0, bounds = nothing))
 			@test _matomic(fig, () -> update_maps!(fig; kw...))
 		end
+		for (field, leaf) in ((:center, :lat), (:bounds, :east))
+			conflicting = Dict{Any,Any}(leaf => 1, String(leaf) => 2)
+			@test _matomic(fig, () -> update_maps!(fig; field => conflicting), "map update.$field")
+			with = attr()
+			with.fields[field] = conflicting
+			@test _matomic(fig, () -> update_maps!(fig, with), "map update.$field")
+			@test length(conflicting) == 2
+		end
 		# `nothing` clears; structured objects compose with flattened keywords and are not mutated.
 		update_maps!(fig; center = nothing, bounds = nothing)
 		@test _mroot(fig, :map)[:center] === nothing && _mroot(fig, :map2)[:bounds] === nothing

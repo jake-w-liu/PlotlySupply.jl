@@ -31,12 +31,17 @@ function _stage_map_nested_update!(
 		))
 		update.fields[key] = nothing
 	elseif _is_layout_mapping(value)
+		incoming = _map_object_dict(value)
+		original = value isa PlotlyBase.PlotlyAttribute ? value.fields : value
+		length(incoming) == length(original) || throw(ArgumentError(
+			"map update.$key has keys that resolve to the same attribute.",
+		))
 		staged = get(update.fields, key, nothing)
 		merged =
 			_is_layout_mapping(staged) ?
 			_map_object_dict(staged) :
 			Dict{Symbol,Any}()
-		merge!(merged, _map_object_dict(value))
+		merge!(merged, incoming)
 		update.fields[key] = attr(merged)
 	else
 		# Not a mapping: `_require_valid_map_layouts` rejects it with the
@@ -254,8 +259,9 @@ flattened forms combine (`center_lon=1, center=attr(lat=2)` sets both), and
 `center_*` keywords in the same call).
 
 Invalid view values (non-finite numbers), an empty style, or a non-object
-`center`/`bounds` throw `ArgumentError` before anything changes. A `nothing`
-map object is treated as empty. Returns `fig`.
+`center`/`bounds` throw `ArgumentError` before anything changes, as do duplicate
+attribute names within a structured `center` or `bounds` value. A `nothing` map
+object is treated as empty. Returns `fig`.
 
 # Example
 ```julia
