@@ -58,6 +58,45 @@ function _ex_heatmap()
 	return fig
 end
 
+@testset "SVG automatic legend uses the visible equal-aspect axes" begin
+	function geometry(fig, width, height)
+		svg = String(savefig(fig; format = "svg", width, height))
+		axes = match(r"<g class=\"xy\"[^>]*transform=\"translate\(([^,]+),([^)]+)\)\"", svg)
+		clip = match(r"<clipPath class=\"plotclip\"[^>]*><rect height=\"([^\"]+)\" width=\"([^\"]+)\"", svg)
+		legend = match(r"<g class=\"legend\"[^>]*transform=\"translate\(([^,]+),([^)]+)\)\"[^>]*>\s*<rect class=\"bg\"[^>]*width=\"([^\"]+)\"[^>]* x=\"([^\"]+)\"", svg)
+		x, y = parse.(Float64, axes.captures)
+		h, w = parse.(Float64, clip.captures)
+		lx, ly, lw, inset = parse.(Float64, legend.captures)
+		# The rectangle is inset by half the border stroke on both edges.
+		return (x, y, w, h), (lx, ly, lw + 2 * inset)
+	end
+	z = cis.(range(0, 2pi; length = 40)) .* range(1, 1.3; length = 40)
+	fig = plot_complex(z; legend = "z")
+	for (w, h) in ((700, 300), (300, 700))
+		(x, y, wid, hei), (lx, ly, lw) = geometry(fig, w, h)
+		box = fig.layout.fields[:legend]
+		@test isapprox(lx + lw - x, box[:x] * wid; atol = 0.5)
+		@test isapprox(ly - y, (1 - box[:y]) * hei; atol = 0.5)
+	end
+	# Explicitly selecting the very same corner keeps the paper placement.
+	set_legend!(fig; position = :topright)
+	plot_complex!(fig, 0.5 .* z; legend = "w")
+	(x, _, wid, _), (lx, _, lw) = geometry(fig, 700, 300)
+	@test lx + lw > x + wid
+
+	raw = plot_scatter(real.(z), imag.(z); equalar = true, legend = "z")
+	relayout!(raw; legend_x = 0.12)
+	(x, _, _, _), (lx, _, lw) = geometry(raw, 700, 300)
+	@test lx + lw < x
+
+	scatter = plot_scatter(real.(z), imag.(z); legend = "z")
+	@test !occursin("plotlysupply:legendaxes", String(savefig(scatter; format = "json")))
+	axis_equal!(scatter)
+	@test occursin("plotlysupply:legendaxes", String(savefig(scatter; format = "json")))
+	(x, _, wid, _), (lx, _, lw) = geometry(scatter, 700, 300)
+	@test isapprox(lx + lw - x, scatter.layout.fields[:legend][:x] * wid; atol = 0.5)
+end
+
 @testset "savefig: every format from the live renderer" begin
 	p = _ex_heatmap()
 	before = _EX_JSON.json(p)

@@ -5821,7 +5821,28 @@ function _room_coloraxis_entry(plan::_RoomPlan, item::_FinBar)
 	end
 	xdomain, ydomain = _cbar_union(regions)
 	edge = side === :right ? xdomain[2] : ydomain[1]
-	edge_areas = Symbol[k for k in areas if abs(_room_edge(plan.areas[k].current, side) - edge) <= 1e-9]
+	# A horizontal shared bar takes room from the bottom row of the grid
+	# cells using it. An equal-aspect fit can move a lower plot box above
+	# its neighbour: choosing the request's owner from the latest fit then
+	# puts the room back and moves the owner again (a field spanning four
+	# rows alongside a field in row 3). Keep the request with the grid
+	# edge while allowing explicitly changed domains to define their edge.
+	grid_bottom = side === :bottom && length(areas) > 1 &&
+		any(k -> plan.areas[k].grid && plan.areas[k].aspect, areas)
+	function room_edge(key)
+		a = plan.areas[key]
+		at = _room_edge(a.current, side)
+		if grid_bottom && a.grid && a.kind === :xy
+			ref = _layout_axis_domain(_fin_grid_layout(plan.ctx), a.ykey)
+			if ref !== nothing && (_room_recorded(plan, a) ||
+					all(isapprox.(a.current[2], ref; atol = 1e-9)))
+				return ref[1]
+			end
+		end
+		return at
+	end
+	room_at = grid_bottom ? minimum(room_edge, areas) : edge
+	edge_areas = Symbol[k for k in areas if abs(room_edge(k) - room_at) <= 1e-9]
 	isempty(edge_areas) && return nothing
 	own = maximum(plan.areas[k].own[side] for k in edge_areas)
 	# A lone unplaced bar at the paper edge stays at plotly's default.
@@ -5857,7 +5878,7 @@ function _room_coloraxis_entry(plan::_RoomPlan, item::_FinBar)
 		px = _fin_hbar_depth(plan, item)
 	end
 	return (item = item, side = side, areas = areas, edge_areas = edge_areas, pad = pad, ratio = ratio, px = px,
-		anchored = anchored, keep_default = keep_default)
+		anchored = anchored, keep_default = keep_default, grid_bottom = grid_bottom)
 end
 
 # The placement of colorbar `key` after the solve, `nothing` to leave it
@@ -5893,7 +5914,17 @@ function _room_colorbar_placement(plan::_RoomPlan, key::String, entry)
 				:ypad => _room_bar_end_ypad(plan, item, entry.areas))
 		end
 		low = argmin(slot -> slot.edge - slot.offset / plan.Hp, slots)
-		return _room_hbar_placement(plan, item, low.edge, low.offset, (x0 + x1) / 2,
+		bottom = low.edge
+		if entry.grid_bottom
+			# The bar is still drawn below every member's actual box and
+			# axis labels, even if a fitted box extends below the owner's.
+			for k in entry.areas
+				a = plan.areas[k]
+				offset = _room_label_px(a.own[:bottom]) + _ROOM_GAP
+				bottom = min(bottom, a.final[2][1] + (low.offset - offset) / plan.Hp)
+			end
+		end
+		return _room_hbar_placement(plan, item, bottom, low.offset, (x0 + x1) / 2,
 			max(entry.ratio * (x1 - x0), _room_min_hbar_len(plan.font, item.bar, plan.Wp)), release)
 	end
 	slot = first(slots)

@@ -326,7 +326,7 @@ function _ec_read_reply(ec, app)
 		app.exists = false
 		throw(Base.invokelatest(() -> ec.CommunicationError("Empty response from Electron process")))
 	end
-	return Base.invokelatest(ec.JSON.parse, line)
+	return Base.invokelatest(() -> ec.JSON.parse(line))
 end
 
 """
@@ -349,7 +349,8 @@ function _ec_run(ec, target, code::AbstractString)
 		"Cannot execute JavaScript in closed application",
 	)))
 	id = "ps" * string(Threads.atomic_add!(_EC_REQUEST_COUNTER, UInt64(1)) + 1)
-	escaped = Base.invokelatest(ec.escape_json_string, String(_ec_wrapped_script(code, id, window)))
+	wrapped = String(_ec_wrapped_script(code, id, window))
+	escaped = Base.invokelatest(() -> ec.escape_json_string(wrapped))
 	command = window ?
 		string("{\"cmd\":\"runcode\",\"target\":\"window\",\"winid\":", target.id,
 			",\"code\":\"", escaped, "\"}") :

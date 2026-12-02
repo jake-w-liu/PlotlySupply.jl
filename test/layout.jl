@@ -532,6 +532,25 @@ end
     @test !isempty(savefig(sf; format = "svg"))
 end
 
+@testset "A shared bottom colorbar settles on an equal-aspect spanning grid" begin
+    x = range(0, 4; length = 20)
+    y = range(0, 6; length = 30)
+    z = [sin(3a) * cos(2b) for a in x, b in y]
+    for (style, title) in ((:ieee, "I"), (:nature, "I"), (:nature, ""))
+        sf = with_style(style) do
+            fig = subplots(4, 3; sync = false,
+                specs = [Spec(rowspan = 4) Spec() Spec(); missing Spec() Spec();
+                    missing Spec() Spec(); missing Spec() Spec()])
+            plot_heatmap!(fig, x, y, z; row = 1, col = 1, equalar = true)
+            plot_heatmap!(fig, x, y, z; row = 3, col = 2, equalar = true, colorbar_title = title)
+            shared_colorbar!(fig; side = :bottom)
+        end
+        @test _settled(sf)
+        bar = _lf(_lf(sf.plot.layout.fields[:coloraxis])[:colorbar])
+        @test bar[:y] < min(_dom(sf, :yaxis)[1], _dom(sf, :yaxis6)[1])
+    end
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)

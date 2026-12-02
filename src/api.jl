@@ -1561,6 +1561,8 @@ const _LEGEND_OUTSIDE_POSITIONS = (:outside_right, :outside_left, :outside_top, 
 # Layout keys that make up a legend's placement; replacing a placement
 # removes the ones the new placement does not set.
 const _LEGEND_PLACEMENT_KEYS = (:x, :y, :xanchor, :yanchor, :xref, :yref, :orientation)
+const _LEGEND_AXES_PLACEMENT_KEY = Symbol("plotlysupply:legendaxes")
+const _LEGEND_AXES_PLACEMENT_FIELDS = (:x, :y, :xanchor, :yanchor)
 const _LEGEND_ID_PATTERN = r"^legend([2-9]|[1-9][0-9]+)$"
 # Paper tolerance when matching a stored legend position: the room providers
 # store the positions they place rounded to 6 decimals (room_providers.jl),
@@ -1819,6 +1821,39 @@ function _legend_write_block!(
 	_legend_apply_ext!(d, ext)
 	_legend_fill_title_font!(p, d)
 	p.layout.fields[key] = attr(; d...)
+	return nothing
+end
+
+# Preserve ownership of a package-placed, single-panel Cartesian legend
+# through export copies. Plotly.js checks the saved x/y/anchors before
+# drawing it against the axis box. `false` is an explicit `set_legend!`
+# placement, even when it happens to match a package corner.
+function _legend_record_axes_placement!(p::Plot, position; explicit::Bool = false)
+	layout = p.layout
+	fields = layout.fields
+	(layout.subplots.rows == 1 && layout.subplots.cols == 1 &&
+		haskey(fields, :xaxis) && haskey(fields, :yaxis)) || return nothing
+	meta = get(fields, :meta, nothing)
+	(meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute) || return nothing
+	old = _cmn_mapping_get(meta, _LEGEND_AXES_PLACEMENT_KEY)
+	xaxis, yaxis = fields[:xaxis], fields[:yaxis]
+	linked = isequal(_cmn_mapping_get(xaxis, :scaleanchor), "y") || isequal(_cmn_mapping_get(yaxis, :scaleanchor), "x")
+	constrained = linked && isequal(_cmn_mapping_get(xaxis, :constrain), "domain") &&
+		isequal(_cmn_mapping_get(yaxis, :constrain), "domain")
+	(constrained || (explicit && old !== nothing)) || return nothing
+	record = if explicit
+		false
+	elseif position isa Symbol && position in _SCAT_LEGEND_POSITIONS
+		legend = get(fields, :legend, nothing)
+		Any[_cmn_mapping_get(legend, k) for k in _LEGEND_AXES_PLACEMENT_FIELDS]
+	else
+		nothing
+	end
+	isequal(old, record) && return nothing
+	updated = _symbol_dict(meta)
+	record === nothing ? delete!(updated, _LEGEND_AXES_PLACEMENT_KEY) :
+		(updated[_LEGEND_AXES_PLACEMENT_KEY] = record)
+	isempty(updated) ? delete!(fields, :meta) : (fields[:meta] = updated)
 	return nothing
 end
 
@@ -2659,6 +2694,7 @@ function _apply_default_legend!(
 	# figures free of stray legend layout.
 	if overwrite || haskey(p.layout.fields, :legend) ||
 		any(trace -> trace isa GenericTrace && _trace_will_showlegend(trace), p.data)
+		created = !_scat_legend_placed(p)
 		defaults = _legend_default_colors(p)
 		colors = (
 			bgcolor = bgcolor === nothing ? defaults.bgcolor : String(bgcolor),
@@ -2673,6 +2709,7 @@ function _apply_default_legend!(
 			replace_placement = overwrite,
 			replace_colors = overwrite,
 		)
+		(created || overwrite) && _legend_record_axes_placement!(p, legend_position)
 	end
 	# Entries without a column in a column legend (`ncols`) - the new
 	# traces - take one; entries already laid out are not touched.
@@ -2734,6 +2771,7 @@ function _legend_apply_plot!(fig, opts; traces::Bool)
 		replace_placement = true,
 		replace_colors = true,
 	)
+	_legend_placement_given(opts) && _legend_record_axes_placement!(p, nothing; explicit = true)
 	traces && opts.dedupe && _legend_dedupe!(p)
 	traces && _legend_relayout_columns!(p, "legend", opts)
 	_legend_set_showlegend!(p, opts.showlegend, false)
@@ -2915,14 +2953,14 @@ function set_legend!(
 		any(_legend_hides_unnamed, p.data) ||
 		(options.dedupe && !isempty(_legend_dedupe_groups(p))) ||
 		options.ncols > 0 || _legend_column_layout(p, "legend") !== nothing
-	# An explicit position is the user's, not the best-position rule's (the
-	# transaction may run on a copy of `p`, so this happens here).
-	options.position === nothing || _scat_legend_forget!(p)
-	return _transactional_high_level_plot_mutation!(
+	result = _transactional_high_level_plot_mutation!(
 		needs_trace_edits ? _set_legend_traces_impl! : _set_legend_impl!,
 		fig;
 		options = options,
 	)
+	# Keep an explicit position fixed after a successful model commit.
+	_legend_placement_given(options) && _scat_legend_manual!(_plot_obj(fig))
+	return result
 end
 
 # ── set_legend! / subplot_legends! on SubplotFigure ──────────────────────────
@@ -12563,6 +12601,13 @@ function _scat_legend_state(fig)
 	_scat_legend_placed(fig) || return :none
 	_scat_legend_rule_active() || return :fixed
 	p = _plot_obj(fig)
+	record = _fin_meta_get(p.layout, _LEGEND_AXES_PLACEMENT_KEY)
+	record === false && return :fixed
+	if record isa AbstractVector && length(record) == length(_LEGEND_AXES_PLACEMENT_FIELDS)
+		legend = get(p.layout.fields, :legend, nothing)
+		all(isequal(value, _cmn_mapping_get(legend, k)) for (k, value) in
+			zip(_LEGEND_AXES_PLACEMENT_FIELDS, record)) || return :fixed
+	end
 	any(
 		position -> _scat_legend_is(p, position),
 		(_SCAT_LEGEND_POSITIONS..., _SCAT_LEGEND_OUTSIDE_POSITIONS...),
@@ -12571,6 +12616,7 @@ function _scat_legend_state(fig)
 	# without scoring the figure again (one scoring per call).
 	memo = _scat_legend_memo_key(p)
 	placed = memo === nothing ? nothing : get(_SCAT_LEGEND_AUTO, memo, nothing)
+	placed === :fixed && return :fixed
 	placed !== nothing && _scat_legend_is(p, placed) && return :auto
 	position = something(_scat_best_legend_position(p), :topright)
 	return _scat_legend_is(p, position) ? :auto : :fixed
@@ -12591,9 +12637,11 @@ function _scat_place_legend!(fig, before::Symbol)
 	memo = _scat_legend_memo_key(p)
 	memo === nothing || (_SCAT_LEGEND_AUTO[memo] = position)
 	placement = _scat_position_placement(position)
-	_scat_legend_is(p, position) && return nothing
-	_legend_write_block!(p, :legend; placement = placement, replace_placement = true)
-	_legend_stack!(p)
+	if !_scat_legend_is(p, position)
+		_legend_write_block!(p, :legend; placement = placement, replace_placement = true)
+		_legend_stack!(p)
+	end
+	_legend_record_axes_placement!(p, position)
 	return nothing
 end
 
@@ -12601,7 +12649,7 @@ end
 # (weak keys, so an entry goes with its figure; WeakKeyDict locks its own
 # access). `_scat_legend_state` reads it to know a legend the rule placed
 # without scoring the figure as it stood before the call; an explicit
-# placement (`set_legend!`) drops the entry. Keyed by the figure's first trace
+# placement (`set_legend!`) is recorded as fixed. Keyed by the figure's first trace
 # (`_scat_legend_memo_key`): each call runs on a fresh staged clone of the
 # Plot, which shares the trace objects (perf-07: keyed by the Plot, the memo
 # never hit and every append scored the figure twice).
@@ -12611,9 +12659,18 @@ function _scat_legend_memo_key(p::Plot)
 	trace = first(p.data)
 	return trace isa GenericTrace ? trace : nothing
 end
-function _scat_legend_forget!(p::Plot)
+function _scat_legend_manual!(p::Plot)
 	memo = _scat_legend_memo_key(p)
-	memo === nothing || delete!(_SCAT_LEGEND_AUTO, memo)
+	memo === nothing || (_SCAT_LEGEND_AUTO[memo] = :fixed)
+	return nothing
+end
+
+function _scat_legend_after_equal!(p::Plot)
+	memo = _scat_legend_memo_key(p)
+	memo === nothing && return nothing
+	placed = get(_SCAT_LEGEND_AUTO, memo, nothing)
+	placed in _SCAT_LEGEND_POSITIONS && _scat_legend_is(p, placed) &&
+		_legend_record_axes_placement!(p, placed)
 	return nothing
 end
 

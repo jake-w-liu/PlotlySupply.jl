@@ -489,10 +489,8 @@ Layout
 - The axis title of a shared-axis grid keeps its text when fonts are
   restyled.
 - On an autoranged equal-aspect plot (`plot_complex`, `equalar = true`)
-  `annotate!(...; coords = :axes)` uses the drawn plot box.
-<!-- PENDING O1 -->
-- On such a plot the default legend uses the drawn plot box too.
-<!-- /PENDING -->
+  `annotate!(...; coords = :axes)` and automatic inside legends use the drawn
+  plot box in the bundled renderer.
 
 ### Removed
 

@@ -206,6 +206,38 @@ if(_psReservedH>0){
   else K-=_psReservedH;
 }
 if(J){var Q=(u+f)/J;Q>1&&(u/=Q,f/=Q)}if(K){var tt=(m+p)/K;tt>1&&(m/=tt,p/=tt)}"""
+# legend/draw.js anchors an inside legend to the whole paper before the
+# final axis constraints and automargins settle. Before plot_api.js emits
+# the settled afterplot event, move a package-managed primary legend to
+# the solved equal-aspect axes. A marker records the paper placement so
+# a user edit or drag of that placement takes precedence.
+const _PLOTLYJS_LEGEND_AXES_SEAM =
+	raw"""function E(t){var e=t._fullLayout;e._redrawFromAutoMarginCount?e._redrawFromAutoMarginCount--:t.emit("plotly_afterplot")}"""
+const _PLOTLYJS_LEGEND_AXES_REPLACEMENT = raw"""function E(t){var e=t._fullLayout;
+if(e._redrawFromAutoMarginCount){e._redrawFromAutoMarginCount--;return}
+var _psPlacement=e.meta&&e.meta["plotlysupply:legendaxes"];
+if(Array.isArray(_psPlacement)&&e.showlegend){
+  var _psLegend=e.legend,_psX=e.xaxis,_psY=e.yaxis;
+  if(_psLegend&&_psLegend.xref==="paper"&&_psLegend.yref==="paper"&&
+     _psPlacement[0]===_psLegend.x&&_psPlacement[1]===_psLegend.y&&
+     _psPlacement[2]===_psLegend.xanchor&&_psPlacement[3]===_psLegend.yanchor&&
+     _psX&&_psY&&(_psX.scaleanchor==="y"||_psY.scaleanchor==="x")&&
+     _psX.constrain==="domain"&&_psY.constrain==="domain"){
+    var _psGroup=e._infolayer.select("g.legend");
+    var _psH=_psLegend.xanchor==="right"?1:(_psLegend.xanchor==="center"?.5:0);
+    var _psV=_psLegend.yanchor==="bottom"?1:(_psLegend.yanchor==="middle"?.5:0);
+    var _psLeft=_psX._offset+_psLegend.x*_psX._length-_psH*_psLegend._width;
+    var _psTop=_psY._offset+(1-_psLegend.y)*_psY._length-_psV*_psLegend._effHeight;
+    if(isFinite(_psLeft)&&isFinite(_psTop)&&!_psGroup.empty()){
+      if(e.margin.autoexpand){
+        _psLeft=Math.max(0,Math.min(_psLeft,e.width-_psLegend._width));
+        _psTop=Math.max(0,Math.min(_psTop,e.height-_psLegend._effHeight));
+      }
+      _psGroup.attr("transform","translate("+_psLeft+","+_psTop+")");
+    }
+  }
+}
+t.emit("plotly_afterplot")}"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_MATH_FONT_SEAM => _PLOTLYJS_MATH_FONT_REPLACEMENT,
 	_PLOTLYJS_MATH_SIZE_SEAM => _PLOTLYJS_MATH_SIZE_REPLACEMENT,
@@ -225,6 +257,7 @@ const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_CONTOUR_GAP_TEST_SEAM => _PLOTLYJS_CONTOUR_GAP_TEST_REPLACEMENT,
 	_PLOTLYJS_CONTOUR_GAP_LABEL_SEAM => _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT,
 	_PLOTLYJS_AUTO_MARGIN_RESERVE_SEAM => _PLOTLYJS_AUTO_MARGIN_RESERVE_REPLACEMENT,
+	_PLOTLYJS_LEGEND_AXES_SEAM => _PLOTLYJS_LEGEND_AXES_REPLACEMENT,
 	_PLOTLYJS_SVG_QUOTE_TRANSFORMS...,
 )
 

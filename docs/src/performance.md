@@ -116,7 +116,8 @@ Later measurements during 2.0 development found three allocation savings:
   velocity matrices. The conversion path allocated 23.5 MB for the same
   field supplied as views, with identical figure JSON.
 - Applying the bundled renderer's compatibility patches allocated 11 MB,
-  down from 230 MB. The patched bundle was byte-identical.
+  down from 230 MB. Both implementations produced the same bytes when given
+  the same patch set.
 
 ## Running the benchmarks
 

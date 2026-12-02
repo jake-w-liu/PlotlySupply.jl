@@ -69,12 +69,9 @@ blank space is left around the field and the colorbar is as tall as the
 field.
 
 On an autoranged equal-aspect plot without a field (`plot_complex`,
-`plot_scatter(...; equalar = true)`) the plot box is fitted the same way, and
-`annotate!(...; coords = :axes)` refers to the box that is drawn, not to the
-whole plot area.
-<!-- PENDING O1 -->
-The default legend of such a plot is placed in the drawn box too.
-<!-- /PENDING -->
+`plot_scatter(...; equalar = true)`), `annotate!(...; coords = :axes)`
+uses the drawn plot box. In PlotlySupply windows, HTML and image exports,
+an automatically placed inside legend follows that box as the plot resizes.
 
 ```julia
 fig = plot_heatmap(xs, ys, U; equalar = true, colorscale = "viridis")
