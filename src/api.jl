@@ -9627,19 +9627,20 @@ end
 # date unit of matplotlib's `bar(width = ...)`, converted to milliseconds.
 const _MS_PER_DAY = 86_400_000   # inherent: 24 * 60 * 60 * 1000
 
-function _stats_date_positions(fig, key::Symbol, positions)
-	axis_type = _axis_type(fig, key)
+function _stats_date_positions(axis_type::AbstractString, positions)
 	axis_type == "date" && return true
 	axis_type == "-" || return false
 	for v in positions
-		v === nothing && continue
-		return v isa Union{Dates.Date, Dates.DateTime} ||
-			(v isa AbstractString && occursin(_PLOTLY_DATE_PATTERN, v))
+		_scat_coordinate_is_gap(v) && continue
+		v isa Union{Dates.Date, Dates.DateTime} && return true
+		v isa AbstractString && occursin(_PLOTLY_DATE_PATTERN, v) || return false
+		# A bare year string can be a numeric coordinate.
+		_scat_legend_numeric_string(v) === nothing && return true
 	end
 	return false
 end
 
-_stats_days_to_ms(width) = width === nothing ? nothing :
+_stats_days_to_ms(width) =
 	width isa AbstractVector ? Any[w * _MS_PER_DAY for w in width] : width * _MS_PER_DAY
 
 # Bar hatches (`_hatch_pattern`): per series a pattern, `nothing`, or, for
@@ -10433,6 +10434,9 @@ function _scat_nonreal_error(who::AbstractString, name::Symbol, T::DataType)
 		"Pass real numbers; for unitful values, convert to a common unit and strip the units first.",
 	))
 end
+
+# These coordinates all reach plotly.js as JSON null.
+_scat_coordinate_is_gap(v) = v === missing || v === nothing || (v isa AbstractFloat && !isfinite(v))
 
 function _scat_check_values(v::AbstractArray, who::AbstractString, name::Symbol)
 	T = eltype(v)
@@ -13295,12 +13299,18 @@ function _stats_bar!(
 	widths = _stats_bar_widths(o.barwidth, bar_counts, nested, who)
 	bargap = _stats_number(o.bargap, who, "bargap", 0, 1)
 	bargroupgap = _stats_number(o.bargroupgap, who, "bargroupgap", 0, 1)
-	position_key = horizontal ? _scat_twin_key(fig, secondary_y) : :xaxis
+	check_ykey = _scat_twin_key(fig, secondary_y)
+	position_key = horizontal ? check_ykey : :xaxis
+	position_type = horizontal ? options.yscale : options.xscale
+	if isempty(position_type)
+		# A prospective twin has no axis type until the validated call creates it.
+		position_type = position_key === nothing ? "-" : _axis_type(fig, position_key)
+	end
 	traces = Vector{GenericTrace}(undef, count)
 	for index in 1:count
 		series = value_list[index]
 		series_positions = position_list[index]
-		_stats_date_positions(fig, position_key, series_positions) &&
+		widths[index] !== nothing && _stats_date_positions(position_type, series_positions) &&
 			(widths[index] = _stats_days_to_ms(widths[index]))
 		points = length(series)
 		trace_x, trace_y = horizontal ? (series, series_positions) : (series_positions, series)
@@ -13322,7 +13332,7 @@ function _stats_bar!(
 			width = widths[index],
 		)
 	end
-	_stats_validate_options(fig, who, options; ykey = _scat_twin_key(fig, secondary_y))
+	_stats_validate_options(fig, who, options; ykey = check_ykey)
 	# vm-05/style-03: the default legend follows the data, as in the scatter
 	# family (`_scat_place_legend!`; read before the figure changes).
 	legend_state = mutator ? _scat_legend_state(fig) : :none
@@ -22011,23 +22021,16 @@ end
 # `stack = true` puts every series of the call in the stack group "one", which
 # also stacks them on earlier `stack = true` areas of the same axes; otherwise
 # each series is filled to zero.
-# oned-area-gap-filled: plotly.js joins the segments of a filled trace into
-# one fill path, so an area filled across a gap (NaN/missing/nothing in `y`;
-# ±Inf too, which the JSON writes as the same `null`, apia-01),
-# and a stacked one took the gap as zero, both drawing area where there is no
-# data. A gap is an error instead (before any change); the scan stops at the
-# first gap and allocates nothing.
-_area_is_gap(v) = v === missing || v === nothing || (v isa AbstractFloat && !isfinite(v))
-
-function _area_check_gaps(ys, who::AbstractString)
-	for (k, y) in enumerate(ys)
-		i = findfirst(_area_is_gap, y)
+# plotly.js joins segments of a filled trace into one fill path, bridging
+# gaps in either coordinate. Reject explicit gaps before changing the figure.
+function _area_check_gaps(series, who::AbstractString, name::Symbol)
+	for (k, coordinates) in enumerate(series)
+		i = findfirst(_scat_coordinate_is_gap, coordinates)
 		i === nothing && continue
 		throw(ArgumentError(
-			"$(who): `y`$(length(ys) > 1 ? " of series $(k)" : "") has a gap " *
-			"(`$(repr(y[i]))` at position $(i)); a filled area cannot show a gap " *
-			"(plotly.js would fill across it, or take it as 0 when stacked): draw " *
-			"each gap-free part with its own call.",
+			"$(who): `$(name)`$(length(series) > 1 ? " of series $(k)" : "") has a gap " *
+			"(`$(repr(coordinates[i]))` at position $(i)); plotly.js fills across gaps. " *
+			"Draw separate unstacked areas to leave a gap.",
 		))
 	end
 	return nothing
@@ -22070,7 +22073,9 @@ function _area_impl!(
 	))
 	xs, ys, _ = _scat_series(x, y, who)
 	n = length(ys)
-	_area_check_gaps(ys, who)
+	_area_check_gaps(ys, who, :y)
+	# The same x vector can be shared by every series.
+	isempty(xs) || _area_check_gaps(first(xs) === x ? (x,) : xs, who, :x)
 	trace_mode = _scat_mode(something(mode, "lines"), who)
 	xrange = _scat_range_arg(xrange)
 	yrange = _scat_range_arg(yrange)
@@ -22175,11 +22180,10 @@ one-argument form uses `x = 0:length(y)-1` (per series).
 
 - `x`, `y`: vectors of equal length, or a vector of vectors in `y` (one area
   per series) with `x` shared or nested like `y`. Matrices and complex values
-  throw an `ArgumentError`. A `y` value that is `NaN`, `±Inf` (written to the
-  JSON as `null`), `missing` or `nothing` (a gap) is an `ArgumentError` as
-  well: plotly.js would fill
-  across the gap (or, stacked, take it as zero), showing area where there is
-  no data; draw each gap-free part with its own call. With `stack = true`,
+  throw an `ArgumentError`. Gaps in either coordinate (`NaN`, `±Inf`,
+  `missing` or `nothing`) also throw an `ArgumentError`. Plotly fills across
+  gaps, showing area where there is no data. Draw separate unstacked areas
+  to leave a gap. With `stack = true`,
   series on different x grids (nested `x`) are interpolated at the x values
   only the other series have (plotly `stackgaps = "interpolate"`), never taken
   as zero there.

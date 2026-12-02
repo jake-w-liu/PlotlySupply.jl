@@ -271,6 +271,12 @@ end
     # A gap cannot be filled: an error, also when stacked.
     @test occursin("has a gap", _pt_msg(() -> plot_area(1:5, [1.0, 2, NaN, 2, 1])))
     @test occursin("of series 2", _pt_msg(() -> plot_area(1:3, [[1.0, 2, 3], [1.0, missing, 3]]; stack = true)))
+    @test occursin("`x` has a gap", _pt_msg(() -> plot_area([1.0, NaN, 3.0], [1, 2, 3])))
+    @test occursin("`x` of series 2 has a gap",
+        _pt_msg(() -> plot_area([[1, 2, 3], [1, missing, 3]], [[1, 2, 3], [1, 2, 3]]; stack = true)))
+    @test _pt_rejects(() -> plot_area!(g, [1.0, Inf, 3.0], [[1, 2, 3], [3, 2, 1]]), g)
+    x = [1, nothing, 3]
+    @test _pt_wire(plot_scatter(x, [1, 2, 3]).data[1][:x]) == x
     @test _pt_err(() -> plot_area(1:3, [1.0, 2.0, 3.0]; hatch = "?")) isa ArgumentError
 end
 
@@ -390,6 +396,29 @@ end
     @test plot_bar([1.0, 2, 3]; barwidth = [0.1, 0.2, 0.3]).data[1][:width] == [0.1, 0.2, 0.3]
     days = _PT_Dates.Date(2024, 1, 1) .+ _PT_Dates.Day.(0:9)
     @test plot_bar(days, 1:10; barwidth = 0.8).data[1][:width] == 0.8 * 86_400_000   # days on a date axis
+    for gap in (missing, nothing, NaN, Inf, -Inf)
+        @test plot_bar([gap; days], 1:11; barwidth = 0.8).data[1][:width] == 0.8 * 86_400_000
+    end
+    @test plot_bar(_PT_Dates.DateTime.(days), 1:10; barwidth = 0.8).data[1][:width] == 0.8 * 86_400_000
+    years = ["2024", "2025", "2026"]
+    @test plot_bar(years, 1:3; barwidth = 0.8).data[1][:width] == 0.8
+    @test plot_bar(years, 1:3; xscale = "date", barwidth = 0.8).data[1][:width] == 0.8 * 86_400_000
+    date_scale = plot_bar([0, 86_400_000], [1, 2]; xscale = "date", barwidth = 0.8)
+    @test date_scale.data[1][:width] == 0.8 * 86_400_000
+    plot_bar!(date_scale, [1, 2], [1, 2]; xscale = "linear", barwidth = 0.8)
+    @test _axis_type(date_scale, :xaxis) == "linear" && date_scale.data[end][:width] == 0.8
+
+    tw = plot_scatter([1, 2], [3, 4])
+    @test _pt_rejects(() -> plot_bar!(tw, [1, 2], [1, 2]; orientation = "h", secondary_y = true,
+        yscale = "log", yrange = (0, 2)), tw)
+    @test !haskey(tw.layout.fields, :yaxis2)
+    plot_bar!(tw, [1, 2], days[1:2]; orientation = "h", secondary_y = true, barwidth = [0.8, 0.5])
+    @test tw.data[end][:yaxis] == "y2" && tw.data[end][:width] == [0.8, 0.5] .* 86_400_000
+    plot_bar!(tw, [2, 3], days[1:2]; orientation = "h", secondary_y = true, barwidth = 0.25)
+    @test tw.data[end][:yaxis] == "y2" && tw.data[end][:width] == 0.25 * 86_400_000
+    tw = plot_scatter([1, 2], [3, 4])
+    plot_bar!(tw, [1, 2]; orientation = "h", secondary_y = true)
+    @test tw.data[end][:yaxis] == "y2" && !haskey(tw.data[end].fields, :width)
 
     # Log value axis: data-unit range and ticks; outside labels get room.
     lg = plot_bar([1, 2, 3], [[0.045, 0.11, 0.32], [0.038, 0.07, 0.15]]; yscale = "log", yrange = (0.03, 0.5), yticks = [0.03, 0.1, 0.4])
