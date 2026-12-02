@@ -483,6 +483,40 @@ end
 	end
 end
 
+@testset "savefig: distinct output names on the destination filesystem" begin
+	p = Plot(scatter(x = [1, 2], y = [1, 2]))
+	mktempdir() do d
+		control = joinpath(d, "PLOTLY-CASE-PROBE")
+		write(control, "probe")
+		case_insensitive = isfile(joinpath(d, "plotly-case-probe"))
+		rm(control)
+
+		upper, lower = joinpath(d, "Publication.out"), joinpath(d, "publication.out")
+		html, jsonfile = joinpath(d, "figure.html"), joinpath(d, "figure.json")
+		symlink(basename(upper), html)
+		symlink(basename(lower), jsonfile)
+		if case_insensitive
+			# Both destinations are absent, but the second rename would
+			# overwrite the first output on this filesystem.
+			@test_throws ArgumentError savefig(p, [html, jsonfile])
+			@test Set(readdir(d)) == Set([basename(html), basename(jsonfile)])
+			@test !ispath(upper) && !ispath(lower)
+			write(upper, "preserve me")
+			@test_throws ArgumentError savefig(p, [html, jsonfile])
+			@test read(upper, String) == "preserve me"
+			@test length(readdir(d)) == 3
+		else
+			@test savefig(p, [html, jsonfile]) == [html, jsonfile]
+			@test startswith(read(upper, String), "<!DOCTYPE html>")
+			@test startswith(read(lower, String), "{")
+			# realpath also keeps distinct entries with existing targets.
+			@test savefig(p, [html, jsonfile]) == [html, jsonfile]
+			@test startswith(read(upper, String), "<!DOCTYPE html>")
+			@test startswith(read(lower, String), "{")
+		end
+	end
+end
+
 @testset "savefig: round-2 export behaviour" begin
 	# A figure made without a style is exported at 700 x 500 px, also inside with_style.
 	plain = plot_scatter(1:3, 1:3)

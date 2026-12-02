@@ -2364,12 +2364,9 @@ function _create_exclusive_temp(parent::AbstractString)
 	error("savefig: could not create a unique temporary file in $(repr(parent))")
 end
 
-# Fail before anything is drawn when a file cannot be created in the
-# directory of `target` (read-only directory or file system, missing
-# permission): the same exclusive temp file the final write uses is created
-# and removed again.
-function _check_savefig_writable(target::String)
-	parent = dirname(target)
+# Run a check on a temporary file created with the same flags publication uses.
+# The requested destination is untouched.
+function _with_savefig_directory_probe(check, parent::AbstractString)
 	path, file = try
 		_create_exclusive_temp(parent)
 	catch err
@@ -2379,9 +2376,44 @@ function _check_savefig_writable(target::String)
 			sprint(showerror, err),
 		))
 	end
-	close(file)
-	rm(path; force = true)
+	try
+		close(file)
+		return check(path)
+	finally
+		rm(path; force = true)
+	end
+end
+
+function _check_savefig_writable(target::String)
+	_with_savefig_directory_probe(_ -> nothing, dirname(target))
 	return target
+end
+
+function _check_unique_savefig_targets(targets::Vector{String}, names)
+	length(targets) <= 1 && return nothing
+	duplicate() = throw(ArgumentError(
+		"savefig: the same destination appears more than once in $(repr(names)).",
+	))
+	allunique(targets) || duplicate()
+	folded = Set{Tuple{String,String}}()
+	case_sensitive = Set{String}()
+	for target in targets
+		parent, name = splitdir(target)
+		parent in case_sensitive && continue
+		key = (parent, lowercase(name))
+		if key in folded
+			# The final files may not exist yet. Test the directory using our
+			# own temporary file (tempname's basename starts with "jl_").
+			aliases = _with_savefig_directory_probe(parent) do path
+				Base.Filesystem.samefile(path, joinpath(parent, uppercase(basename(path))))
+			end
+			aliases && duplicate()
+			push!(case_sensitive, parent)
+		else
+			push!(folded, key)
+		end
+	end
+	return nothing
 end
 
 # Publish `bytes` at `target` with one rename from a temp file in the same
@@ -2489,9 +2521,7 @@ function _savefig_many(
 	names = String[String(filename) for filename in filenames]
 	formats = String[_filename_export_format(name, nothing) for name in names]
 	targets = String[_resolve_savefig_target(name) for name in names]
-	allunique(targets) || throw(ArgumentError(
-		"savefig: the same destination appears more than once in $(repr(names)).",
-	))
+	_check_unique_savefig_targets(targets, names)
 	plot = _export_plot(p)
 	distinct = unique(formats)
 	prepared = _prepare_export(plot, distinct, kwargs)
