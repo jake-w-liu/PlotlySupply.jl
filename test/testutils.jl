@@ -139,6 +139,7 @@ mutable struct _LifecycleFakeWindow
     uri::String
     width::Int
     height::Int
+    use_content_size::Bool
     title::String
     show::Bool
     close_calls::Int
@@ -184,6 +185,7 @@ function _lifecycle_fake_window(
     uri;
     width,
     height,
+    useContentSize::Bool,
     title,
     show,
 )
@@ -194,6 +196,7 @@ function _lifecycle_fake_window(
         String(uri),
         width,
         height,
+        useContentSize,
         String(title),
         show,
         0,

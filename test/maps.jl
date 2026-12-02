@@ -374,6 +374,7 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 		ec = _LifecycleFakeElectron()
 		sp = PlotlySupply._create_syncplot_window(ec, plot_scattermap([0.0], [0.0]; style = "white-bg"); app = :fake, show = false)
 		try
+			@test sp.window.use_content_size
 			before = _mstate(sp.plot)
 			ec.run_error = ErrorException("injected renderer failure")
 			@test_throws Exception update_maps!(sp; zoom = 4)
