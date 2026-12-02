@@ -13,16 +13,19 @@ end
 _plot_data(fig) = _plot_obj(fig).data
 _plot_layout(fig) = _plot_obj(fig).layout
 
-struct _StagedPlotMutation
-	plot::Plot
-	source::Plot
+mutable struct _StagedPlotMutation
+	const plot::Plot
+	const source::Plot
+	legend_position::Union{Nothing,Symbol}
 end
-_StagedPlotMutation(p::Plot) = _StagedPlotMutation(p, p)
+_StagedPlotMutation(p::Plot, source::Plot = p) = _StagedPlotMutation(p, source, nothing)
 
-struct _HighLevelStagedPlotMutation
-	plot::Plot
-	source::Plot
+mutable struct _HighLevelStagedPlotMutation
+	const plot::Plot
+	const source::Plot
+	legend_position::Union{Nothing,Symbol}
 end
+_HighLevelStagedPlotMutation(p::Plot, source::Plot) = _HighLevelStagedPlotMutation(p, source, nothing)
 
 function _refresh!(fig)
 	p = _plot_obj(fig)
@@ -223,7 +226,7 @@ function _transactional_high_level_plot_mutation!(
 )
 	_check_mutator_keywords(mutator, args, kwargs)
 	result = Ref{Any}(nothing)
-	staged_target = Ref{Any}(nothing)
+	staged_target = Ref{Union{_StagedPlotMutation,_HighLevelStagedPlotMutation}}()
 	# A mutation runs with the style the figure carries (K1), not the active one.
 	full_mutation = _ErasedMutation(function (candidate)
 		staged = _StagedPlotMutation(candidate, _plot_obj(fig))
@@ -252,6 +255,11 @@ function _transactional_high_level_plot_mutation!(
 		end
 		return nothing
 	end)
+	commit_legend = function (p)
+		position = staged_target[].legend_position
+		position === nothing || _scat_legend_remember!(p, position)
+		return nothing
+	end
 	fast_path_allowed =
 		(
 			mutator === _set_legend_impl! ||
@@ -264,11 +272,12 @@ function _transactional_high_level_plot_mutation!(
 
 	if !fast_path_allowed
 		if fig isa SyncPlot
-			_mutate_and_refresh_syncplot!(full_mutation, fig)
+			_mutate_and_refresh_syncplot!(full_mutation, fig; commit_callback = commit_legend)
 		else
 			_transactional_full_plot_mutation!(
 				full_mutation,
-				fig,
+				fig;
+				commit_callback = commit_legend,
 			)
 		end
 	elseif fig isa SyncPlot
@@ -278,6 +287,7 @@ function _transactional_high_level_plot_mutation!(
 				current,
 				fast_mutation,
 				full_mutation,
+				commit_legend,
 			)
 		_syncplot_transaction!(fig, prepare)
 	else
@@ -285,6 +295,7 @@ function _transactional_high_level_plot_mutation!(
 			fast_mutation,
 			full_mutation,
 			fig,
+			commit_legend,
 		)
 	end
 	return result[] === staged_target[] ? fig : result[]
@@ -2778,7 +2789,10 @@ function _legend_apply_plot!(fig, opts; traces::Bool)
 		replace_placement = true,
 		replace_colors = true,
 	)
-	_legend_placement_given(opts) && _legend_record_axes_placement!(p, nothing; explicit = true)
+	if _legend_placement_given(opts)
+		_legend_record_axes_placement!(p, nothing; explicit = true)
+		_scat_legend_remember!(fig, :fixed)
+	end
 	traces && opts.dedupe && _legend_dedupe!(p)
 	traces && _legend_relayout_columns!(p, "legend", opts)
 	_legend_set_showlegend!(p, opts.showlegend, false)
@@ -2960,14 +2974,11 @@ function set_legend!(
 		any(_legend_hides_unnamed, p.data) ||
 		(options.dedupe && !isempty(_legend_dedupe_groups(p))) ||
 		options.ncols > 0 || _legend_column_layout(p, "legend") !== nothing
-	result = _transactional_high_level_plot_mutation!(
+	return _transactional_high_level_plot_mutation!(
 		needs_trace_edits ? _set_legend_traces_impl! : _set_legend_impl!,
 		fig;
 		options = options,
 	)
-	# Keep an explicit position fixed after a successful model commit.
-	_legend_placement_given(options) && _scat_legend_manual!(_plot_obj(fig))
-	return result
 end
 
 # ── set_legend! / subplot_legends! on SubplotFigure ──────────────────────────
@@ -12626,7 +12637,7 @@ function _scat_legend_state(fig)
 	) || return :fixed
 	# Still where the last call of this family put it: the rule placed it,
 	# without scoring the figure again (one scoring per call).
-	placed = get(_SCAT_LEGEND_AUTO, _scat_legend_memo_key(fig), nothing)
+	placed = _scat_legend_memo(fig)
 	placed === :fixed && return :fixed
 	placed !== nothing && _scat_legend_is(p, placed) && return :auto
 	position = something(_scat_best_legend_position(p), :topright)
@@ -12645,7 +12656,7 @@ function _scat_place_legend!(fig, before::Symbol)
 	# A legend created by this call sits at the package default corner.
 	before === :none && !_scat_legend_is(p, :topright) && return nothing
 	position = something(_scat_best_legend_position(p), :topright)
-	_SCAT_LEGEND_AUTO[_scat_legend_memo_key(fig)] = position
+	_scat_legend_remember!(fig, position)
 	placement = _scat_position_placement(position)
 	if !_scat_legend_is(p, position)
 		_legend_write_block!(p, :legend; placement = placement, replace_placement = true)
@@ -12658,19 +12669,22 @@ end
 # A figure's last automatic placement avoids scoring it again before an
 # append. Explicit placement is fixed, including on an empty figure. Key by
 # the originating Plot so staging reuses the memo and independent figures
-# that share trace objects keep their own legend ownership.
+# that share trace objects keep their own legend ownership. Publish a staged
+# position at model commit so a failed renderer write preserves ownership.
 const _SCAT_LEGEND_AUTO = WeakKeyDict{Plot, Symbol}()
-_scat_legend_memo_key(fig) = _plot_obj(fig)
-_scat_legend_memo_key(staged::Union{_StagedPlotMutation, _HighLevelStagedPlotMutation}) = staged.source
-
-function _scat_legend_manual!(p::Plot)
-	_SCAT_LEGEND_AUTO[p] = :fixed
-	return nothing
+_scat_legend_memo(fig) = get(_SCAT_LEGEND_AUTO, _plot_obj(fig), nothing)
+function _scat_legend_memo(staged::Union{_StagedPlotMutation,_HighLevelStagedPlotMutation})
+	position = staged.legend_position
+	return position === nothing ? _scat_legend_memo(staged.source) : position
 end
+_scat_legend_remember!(fig, position::Symbol) =
+	(_SCAT_LEGEND_AUTO[_plot_obj(fig)] = position)
+_scat_legend_remember!(staged::Union{_StagedPlotMutation,_HighLevelStagedPlotMutation}, position::Symbol) =
+	(staged.legend_position = position)
 
 function _scat_legend_after_equal!(fig)
 	p = _plot_obj(fig)
-	placed = get(_SCAT_LEGEND_AUTO, _scat_legend_memo_key(fig), nothing)
+	placed = _scat_legend_memo(fig)
 	placed in _SCAT_LEGEND_POSITIONS && _scat_legend_is(p, placed) &&
 		_legend_record_axes_placement!(p, placed)
 	return nothing

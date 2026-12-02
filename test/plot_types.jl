@@ -216,6 +216,34 @@ end
     set_legend!(empty_plot; position = :topright, dedupe = false)
     plot_scatter!(empty_plot, 1:10, (1:10) .^ 2; legend = "rising")
     @test placement(empty_plot) == ("right", "top")
+
+    # After zooming, a failed live append must preserve the old automatic
+    # position's ownership so the retry can still move it.
+    function zoomed_markers()
+        fig = plot_scatter([0, 10, 5], [0, 0, 10]; mode = "markers", legend = "a")
+        xrange!(fig, (0, 5.15))
+        return fig
+    end
+    control = zoomed_markers()
+    plot_scatter!(control, [5], [10]; mode = "markers", legend = "b")
+    @test placement(control) == ("left", "top")
+    live_model = zoomed_markers()
+    @test placement(live_model) == ("right", "top")
+    failure = ErrorException("legend renderer failed")
+    fail_next = Ref(true)
+    function render_live(_, _)
+        fail_next[] || return "ok"
+        fail_next[] = false
+        throw(failure)
+    end
+    backend = (isopen = w -> true, close = w -> nothing, run = render_live)
+    resources = PlotlySupply._SyncPlotResources(nothing, backend)
+    live = SyncPlot(live_model, nothing, :pt_window, "pt-div", resources)
+    before = _pt_snapshot(live_model)
+    @test _pt_err(() -> plot_scatter!(live, [5], [10]; mode = "markers", legend = "b")) === failure
+    @test _pt_snapshot(live_model) == before
+    plot_scatter!(live, [5], [10]; mode = "markers", legend = "b")
+    @test placement(live_model) == placement(control)
 end
 
 @testset "plot_scatter!, plot! and the style cycle" begin
