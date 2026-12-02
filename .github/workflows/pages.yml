@@ -6,6 +6,11 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
   workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Optional base label for disposable build and publish runners
+        type: string
+        required: false
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.ref || 'documentation-pages' }}
@@ -16,7 +21,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_label && format('{0}-build', inputs.runner_label) || 'ubuntu-latest' }}
     permissions:
       actions: write # julia-actions/cache removes its old caches
       contents: read
@@ -50,7 +55,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-slim
+    runs-on: ${{ inputs.runner_label && format('{0}-publish', inputs.runner_label) || 'ubuntu-slim' }}
     timeout-minutes: 15
     permissions:
       pages: write
