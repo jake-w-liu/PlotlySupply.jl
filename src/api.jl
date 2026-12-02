@@ -9394,12 +9394,15 @@ _stats_is_barlike(trace) =
 # What the stats rules need to know about the SubplotFigure cell being filled.
 # The subplot delegate runs the mutator on an empty staged Plot, so the
 # histogram overlay rule (figure-wide bar mode) and the box/violin collision
-# rule (boxes already in the cell) read the real figure from here.
+# rule (boxes already in the cell) read the real figure from here. Bar widths
+# also consult the original position axis, which may be shared across twins.
 struct _StatsCellContext
 	# Root `layout.barmode` of the SubplotFigure (`nothing` when unset).
 	barmode::Any
 	# Field dictionaries of the traces already drawn on the target cell's axes.
 	traces::Vector{Any}
+	figure::Plot
+	axis_keys::Union{Nothing, NTuple{2, Symbol}}
 end
 
 # `nothing` outside a SubplotFigure call; set by `_stats_subplot_delegate!`.
@@ -9656,6 +9659,47 @@ end
 
 _stats_days_to_ms(width) =
 	width isa AbstractVector ? Any[w * _MS_PER_DAY for w in width] : width * _MS_PER_DAY
+
+# Recognize an untyped axis that an earlier trace establishes as a date axis.
+# Plotly considers traces on the individual axis, independent of their other
+# axis. Only infer the type when a simple first trace has typed dates.
+function _stats_existing_date_axis(fig, key::Union{Nothing, Symbol}, letter::Symbol)
+	key === nothing && return false
+	context = _STATS_SUBPLOT_CELL[]
+	p = _plot_obj(fig)
+	if context !== nothing
+		keys = context.axis_keys
+		keys === nothing && return false
+		p = context.figure
+		key = letter === :x ? keys[1] : keys[2]
+	end
+	isempty(p.data) && return false
+	axis_field = Symbol(letter, :axis)
+	axis_ref = _cmn_axis_ref(key)
+	default_ref = String(letter)
+	kind_cache = Dict{Any, Union{Nothing, String}}()
+	for trace in p.data
+		trace isa GenericTrace || continue
+		fields = trace.fields
+		ref = something(_fin_string(get(fields, axis_field, nothing)), default_ref)
+		(isempty(ref) ? default_ref : ref) == axis_ref || continue
+		_cmn_trace_kind(trace, kind_cache) == "xy" || continue
+		_fin_trace_type(trace) in ("scatter", "scattergl", "bar") || return false
+		get(fields, :visible, true) === true || return false
+		haskey(fields, :transforms) && return false
+		calendar = something(_fin_string(get(fields, Symbol(letter, :calendar), nothing)), "gregorian")
+		calendar == "gregorian" || return false
+		positions = get(fields, letter, nothing)
+		positions isa AbstractVector{<:Union{Dates.Date, Dates.DateTime}} || return false
+		isempty(positions) && return false
+		# The template can supply an axis type even when its layout omits it.
+		template_type = _legend_template_layout_value(p, (axis_field, :type))
+		template_type in (nothing, "-", "date") || return false
+		# Plotly's Gregorian date parser takes four-digit years, including BCE.
+		return -9999 <= Dates.year(first(positions)) <= 9999
+	end
+	return false
+end
 
 # Bar hatches (`_hatch_pattern`): per series a pattern, `nothing`, or, for
 # per-bar hatches, one pattern whose `shape`, `size` and `solidity` are arrays
@@ -10123,7 +10167,8 @@ function _stats_subplot_delegate!(
 		end
 		others_grouped = any(count -> count >= 2, Base.values(others_bars))
 		root_barmode = get(root.layout.fields, :barmode, nothing)
-		context = _StatsCellContext(root_barmode, cell_traces)
+		axis_keys = target.kind === :xy ? (target.xkey, target.ykey) : nothing
+		context = _StatsCellContext(root_barmode, cell_traces, root, axis_keys)
 		result = Base.ScopedValues.with(_STATS_SUBPLOT_CELL => context) do
 			_subplot_delegate_mutator!(
 				sf,
@@ -13312,6 +13357,10 @@ function _stats_bar!(
 	if isempty(position_type)
 		# A prospective twin has no axis type until the validated call creates it.
 		position_type = position_key === nothing ? "-" : _axis_type(fig, position_key)
+	end
+	if position_type == "-" && any(!isnothing, widths) &&
+		_stats_existing_date_axis(fig, position_key, horizontal ? :y : :x)
+		position_type = "date"
 	end
 	traces = Vector{GenericTrace}(undef, count)
 	for index in 1:count

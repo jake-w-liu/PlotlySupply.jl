@@ -460,6 +460,32 @@ end
     plot_bar!(tw, [1, 2]; orientation = "h", secondary_y = true)
     @test tw.data[end][:yaxis] == "y2" && !haskey(tw.data[end].fields, :width)
 
+    # An earlier trace establishes the type of an undeclared position axis.
+    dates = _PT_Dates.DateTime.(days[1:2])
+    epoch_ms = 1000 .* _PT_Dates.datetime2unix.(dates)
+    fig = plot_scatter(dates, [1, 2])
+    plot_bar!(fig, epoch_ms, [3, 4]; barwidth = 0.8)
+    @test fig.data[end][:width] == 0.8 * 86_400_000
+    plot_bar!(fig, epoch_ms, [3, 4]; xscale = "linear", barwidth = 0.8)
+    @test fig.data[end][:width] == 0.8
+
+    fig = plot_scatter([1, 2], [1, 2])
+    plot_scatter!(fig, [1, 2], dates; secondary_y = true)
+    plot_bar!(fig, [3, 4], epoch_ms; secondary_y = true, orientation = "h", barwidth = 0.8)
+    @test fig.data[end][:yaxis] == "y2" && fig.data[end][:width] == 0.8 * 86_400_000
+
+    grid = subplots(1, 2; sync = false, specs = [Spec() Spec(secondary_y = true)])
+    plot_scatter!(grid, [1, 2], [2, 3]; row = 1, col = 1)
+    plot_scatter!(grid, dates, [1, 2]; row = 1, col = 2)
+    plot_bar!(grid, epoch_ms, [3, 4]; row = 1, col = 2, secondary_y = true, barwidth = 0.8)
+    @test grid.plot.data[end][:xaxis] == "x2" && grid.plot.data[end][:width] == 0.8 * 86_400_000
+    plot_bar!(grid, [1, 2], [3, 4]; row = 1, col = 1, barwidth = 0.8)
+    @test grid.plot.data[end][:width] == 0.8
+
+    mixed = plot_scatter([dates[1], 2], [1, 2])
+    plot_bar!(mixed, [1, 2], [3, 4]; barwidth = 0.8)
+    @test mixed.data[end][:width] == 0.8
+
     # Log value axis: data-unit range and ticks; outside labels get room.
     lg = plot_bar([1, 2, 3], [[0.045, 0.11, 0.32], [0.038, 0.07, 0.15]]; yscale = "log", yrange = (0.03, 0.5), yticks = [0.03, 0.1, 0.4])
     @test _lookup(lg.layout, :yaxis, :range) ≈ log10.([0.03, 0.5]) && _lookup(lg.layout, :yaxis, :tickvals) == [0.03, 0.1, 0.4]
