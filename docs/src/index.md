@@ -175,8 +175,11 @@ plot_heatmap!(sf, rand(30, 30))      # each colorbar sits next to its own cell
 - [Live windows](windows.md): `SyncPlot` and Electron.
 - [Other charts and maps](charts.md): pie, sunburst, Sankey, financial charts,
   geographic and tile maps.
-- [Figures for papers](papers.md): from data to a camera-ready figure.
+- [Examples](example.md): rendered plots with the Julia code that produces them.
+- [Figures for papers](papers.md): from data to a camera-ready figure, with a
+  [comparison of journal presets](papers.md#Compare-the-journal-presets).
 - [Gallery](gallery.md): 44 complete figures with their scripts (`docs/gallery/`).
+- [Results demo](results-demo.md): three interactive figures from the gallery.
 - [Performance](performance.md): load time, time to first figure, the precompile workload and the benchmarks.
 - [Coming from matplotlib](matplotlib.md) and [Migrating from 1.x](migration.md).
 

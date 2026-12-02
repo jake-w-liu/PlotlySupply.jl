@@ -1,5 +1,7 @@
 # Gallery
 
+Use the [Results demo](results-demo.md) to explore three of these figures in your browser.
+
 The figures below are drawn by the scripts in `docs/gallery/`. Each script is
 self-contained (synthetic data computed in the script), a header comment says what it
 shows, which matplotlib idiom it replaces and which PlotlySupply calls replace it, and

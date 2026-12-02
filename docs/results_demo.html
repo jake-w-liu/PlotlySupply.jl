@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PlotlySupply results viewer</title>
+  <script>window.PlotlyConfig = { MathJaxConfig: "local" };</script>
+  <!-- MathJax configuration -->
+  <script src="plotly.min.js" defer></script>
+  <style>
+    body {
+      background: #fff;
+      color: #202124;
+      font: 1rem/1.45 system-ui, sans-serif;
+      margin: 0;
+      padding: 0.7rem;
+    }
+    label { font-weight: 600; margin-right: 0.4rem; }
+    select { font: inherit; max-width: 100%; padding: 0.2rem; }
+    #summary { margin: 0.6rem 0; }
+    #status { color: #555; margin: 0; }
+    #plot-region { overflow-x: auto; }
+    #plot { min-width: 520px; height: 315px; }
+    @media (max-width: 480px) { #plot { height: 275px; } }
+  </style>
+</head>
+<body>
+  <label for="example">Example</label>
+  <select id="example" disabled>
+    <option value="mdd_convergence_band">Convergence on log axes (IEEE)</option>
+    <option value="param_heatmaps">Field error on a shared color scale (APS)</option>
+    <option value="topo_cutplanes">3-D cut planes through a cavity (IEEE)</option>
+  </select>
+  <p id="summary" aria-live="polite"></p>
+  <p id="status" role="status">Loading the interactive viewer…</p>
+  <div id="plot-region" role="region" tabindex="0" aria-label="Interactive plot">
+    <div id="plot"></div>
+  </div>
+  <noscript>Enable JavaScript to interact with the figures, or open the static gallery.</noscript>
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      const descriptions = {
+        mdd_convergence_band: "On the left, synthetic relative error falls from about 0.069 at N = 4 to 0.000049 at N = 128. Hover over the markers and compare them with the inverse-square guide.",
+        param_heatmaps: "On the shared color scale, the peak relative field errors are about 0.60 for the fixed encoder and 0.12 for the re-fitted encoder. Hover to compare values in the two panels.",
+        topo_cutplanes: "Drag either view to rotate three slices through the same synthetic cavity mode. The refined mesh samples the field more densely and uses the same color scale."
+      };
+      const chooser = document.getElementById("example");
+      const plot = document.getElementById("plot");
+      const summary = document.getElementById("summary");
+      const status = document.getElementById("status");
+      let drawing = false;
+
+      async function draw() {
+        if (drawing) return;
+        drawing = true;
+        status.textContent = "Drawing the selected example…";
+        const name = chooser.value;
+        try {
+          const response = await fetch(name + ".json");
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          const figure = await response.json();
+          const layout = { ...figure.layout, autosize: true };
+          delete layout.width;
+          delete layout.height;
+          await Plotly.newPlot(plot, figure.data, layout, { ...figure.config, responsive: true });
+          summary.textContent = descriptions[name];
+          status.textContent = "";
+        } catch (error) {
+          console.error(error);
+          status.textContent = "The interactive figure could not load. The figures are also available in the static gallery.";
+        } finally {
+          drawing = false;
+          if (chooser.value !== name) draw();
+        }
+      }
+
+      chooser.addEventListener("change", draw);
+      chooser.disabled = false;
+      draw();
+    });
+  </script>
+</body>
+</html>

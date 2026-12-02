@@ -26,6 +26,7 @@ const PAGES = Any[
 	],
 	"Figures for papers" => "papers.md",
 	"Gallery" => "gallery.md",
+	"Results demo" => "results-demo.md",
 	"Performance" => "performance.md",
 	"Examples" => "example.md",
 	"Coming from matplotlib" => "matplotlib.md",
@@ -58,6 +59,9 @@ makedocs(
 	warnonly = false,
 	pages = PAGES,
 )
+
+include("results_demo.jl")
+build_results_demo(joinpath(@__DIR__, "build", "assets", "results-demo"))
 
 deploydocs(
 	repo = "github.com/jake-w-liu/PlotlySupply.jl.git",
