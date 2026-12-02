@@ -906,9 +906,9 @@ end
     end
     wide = collect(0.0:10.0:100.0)
     large_speed = plot_streamlines(wide, wide, fill(1e308, 11, 11), zeros(11, 11);
-        seeds = [(50.0, 50.0)], direction = :forward, colorby = :speed)
+        seeds = [(50.0, 50.0)], direction = :forward, colorby = :speed, colornorm = :log)
     @test !isempty(_pt_polylines(large_speed))
-    @test _lookup(large_speed.data[end], :marker, :cmin) < 1e308 < _lookup(large_speed.data[end], :marker, :cmax)
+    @test _lookup(large_speed.data[end], :marker, :cmin) < 308 < _lookup(large_speed.data[end], :marker, :cmax)
     hm = plot_heatmap(sx, sy, hypot.(Uv, Vv))
     @test plot_streamlines!(hm, sx, sy, Uv, Vv; color = "white", legend = "flow", linewidth = 2) === nothing
     @test _pt_wire(hm.data[2])["line"] == Dict("color" => "white", "width" => 2) && hm.data[2][:showlegend] == true
@@ -1108,13 +1108,14 @@ end
         vec([(N[i, j] + N[i + 1, j] + N[i + 1, j + 1] + N[i, j + 1]) / 4 for i in 1:2, j in 1:3])
     # Finite node means survive sums outside Float64, on either drawing path.
     huge = [1e308 1e308; 1e308 -1e308]
-    mesh = plot_pcolormesh([0, 1], [0, 1], huge)
-    @test _pt_wire(mesh.data[1])["z"] == [[5e307]]
-    curv = plot_pcolormesh([0.0 0.1; 1.0 1.1], [0.0 1.0; 0.0 1.0], huge; hover = true)
-    @test curv.data[end][:customdata] == [5e307]
+    mesh = plot_pcolormesh([0, 1], [0, 1], huge; colornorm = :log, hover = true)
+    @test _pt_wire(mesh.data[1])["z"] == [[log10(5e307)]]
+    @test only(only(_pt_wire(mesh.data[1])["customdata"])) ≈ 5e307
+    curv = plot_pcolormesh([0.0 0.1; 1.0 1.1], [0.0 1.0; 0.0 1.0], huge; colornorm = :log, hover = true)
+    @test curv.data[end][:customdata] ≈ [5e307]
     huge[1, 1] = Inf
-    @test _pt_wire(plot_pcolormesh([0, 1], [0, 1], huge).data[1])["z"] == [[nothing]]
-    @test _pt_wire(mesh.data[1])["z"] == [[5e307]]
+    @test _pt_wire(plot_pcolormesh([0, 1], [0, 1], huge; colornorm = :log).data[1])["z"] == [[nothing]]
+    @test _pt_wire(mesh.data[1])["z"] == [[log10(5e307)]]
     # Rectilinear: one heatmap whose rows are C[:, j].
     x, y = [0.0, 1.0, 3.0], [0.0, 2.0, 3.0, 5.0]
     h = plot_pcolormesh(x, y, C).data[1]
