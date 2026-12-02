@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-02)
 
 2.0 turns PlotlySupply into a toolkit for scientific and publication figures:
 journal presets with exact column widths, fonts in points and embedded fonts,
