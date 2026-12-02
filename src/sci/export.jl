@@ -96,6 +96,15 @@ function _validated_export_dpi(dpi, who::AbstractString)
 	return value
 end
 
+function _png_density_ppm(dpi::Real)
+	value = _validated_export_dpi(dpi, "savefig")
+	# 1 inch = 0.0254 m (inherent definition).
+	ppm = round(Int64, value / 0.0254)
+	1 <= ppm <= _PNG_MAX_UINT ||
+		throw(ArgumentError("savefig: the resolution $(dpi) dpi cannot be stored in a PNG pHYs chunk."))
+	return ppm
+end
+
 """
 	_png_set_phys(bytes::Vector{UInt8}, dpi::Real) -> Vector{UInt8}
 
@@ -105,11 +114,7 @@ removed and the new one is placed right after `IHDR`, so it always precedes the
 image data. Throws `ArgumentError` for a malformed PNG or an invalid `dpi`.
 """
 function _png_set_phys(bytes::Vector{UInt8}, dpi::Real)::Vector{UInt8}
-	value = _validated_export_dpi(dpi, "savefig")
-	# 1 inch = 0.0254 m (inherent definition).
-	ppm = round(Int64, value / 0.0254)
-	1 <= ppm <= _PNG_MAX_UINT ||
-		throw(ArgumentError("savefig: `dpi` $(dpi) cannot be stored in a PNG pHYs chunk."))
+	ppm = _png_density_ppm(dpi)
 	n = length(bytes)
 	n >= 8 && bytes[1:8] == _PNG_SIGNATURE ||
 		throw(ArgumentError("savefig: the renderer did not return a PNG image."))
@@ -672,8 +677,12 @@ function _tiff_lzw_encode(
 end
 
 # TIFF RATIONAL for a resolution: numerator / 1000, reduced.
-function _tiff_rational(value::Float64)
+function _tiff_rational(dpi::Real)
+	value = _validated_export_dpi(dpi, "savefig")
 	numerator = round(Int64, value * 1000)
+	numerator > 0 || throw(ArgumentError(
+		"savefig: the resolution $(dpi) dpi cannot be stored as a positive TIFF RATIONAL.",
+	))
 	denominator = Int64(1000)
 	g = gcd(numerator, denominator)
 	return (UInt32(numerator ÷ g), UInt32(denominator ÷ g))
@@ -696,7 +705,7 @@ function _tiff_encode(width::Int, height::Int, channels::Int, pixels::Vector{UIn
 	channels in (3, 4) || throw(ArgumentError("savefig: TIFF pixels must be RGB or RGBA."))
 	length(pixels) == width * height * channels ||
 		throw(ArgumentError("savefig: the TIFF pixel buffer does not match its size."))
-	resolution = _validated_export_dpi(dpi, "savefig")
+	res_num, res_den = _tiff_rational(dpi)
 	samples = channels
 	data = pixels
 	if channels == 4 && all(k -> @inbounds(pixels[k]) == 0xff, 4:4:length(pixels))
@@ -737,7 +746,6 @@ function _tiff_encode(width::Int, height::Int, channels::Int, pixels::Vector{UIn
 	nstrips > 1 && foreach(o -> write(io, htol(o)), offsets)
 	counts_at = UInt32(position(io))
 	nstrips > 1 && foreach(strip -> write(io, htol(UInt32(length(strip)))), strips)
-	res_num, res_den = _tiff_rational(resolution)
 	xres_at = UInt32(position(io))
 	write(io, htol(res_num), htol(res_den))
 	yres_at = UInt32(position(io))

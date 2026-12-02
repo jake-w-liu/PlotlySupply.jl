@@ -451,11 +451,15 @@ end
 
 const _CSS_HEX_COLOUR = r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
 const _CSS_FUNCTIONAL_COLOUR =
-	r"^(?:rgba?|hsla?|hsva?)\(\s*[-+0-9.e%]+\s*(?:,\s*[-+0-9.e%]+\s*){2,3}\)$"
+	r"^(?:rgba?|hsla?|hsva?)\(\s*([-+0-9.e%]+)\s*,\s*([-+0-9.e%]+)\s*,\s*([-+0-9.e%]+)\s*(?:,\s*([-+0-9.e%]+)\s*)?\)$"i
 
 function _is_export_colour(colour::String)
 	occursin(_CSS_HEX_COLOUR, colour) && return true
-	occursin(_CSS_FUNCTIONAL_COLOUR, lowercase(colour)) && return true
+	components = match(_CSS_FUNCTIONAL_COLOUR, colour)
+	components === nothing || return all(
+		part -> part === nothing || _parse_rgb_component(part, false) !== nothing,
+		components.captures,
+	)
 	return occursin(r"^[A-Za-z]+$", colour) &&
 		   haskey(PlotlyBase.Colors.color_names, lowercase(colour))
 end
@@ -552,26 +556,7 @@ function _normalize_export_options(p::Plot, kwargs)
 		"savefig: pass either `dpi` or `scale`, not both (`dpi` sets the raster " *
 		"scale to dpi / 96).",
 	))
-	# Every magnification a format of this call can use: `scale` for all
-	# formats (and the 300-dpi TIFF default when neither is given), or dpi / 96
-	# for raster and 1 for vector output.
 	sized = _export_style_is_sized(p)
-	scales = if dpi !== nothing
-		(dpi / _CSS_PX_PER_INCH, 1.0)
-	elseif scale_value === nothing
-		(scale, _DEFAULT_TIFF_DPI / _CSS_PX_PER_INCH)
-	else
-		(scale,)
-	end
-	for factor in scales, (name, size) in (("width", width), ("height", height))
-		scaled = size * factor
-		isfinite(scaled) || throw(ArgumentError(
-			"savefig: $(name) * scale must be finite; got $(size) * $(factor).",
-		))
-		scaled >= 1 || throw(ArgumentError(
-			"savefig: $(name) * scale must be at least 1 px; got $(scaled).",
-		))
-	end
 
 	tight = _export_flag(kwargs, :tight, false)
 	# `tight_layout!` comes from the sci style extension (sci/style.jl); a build
@@ -902,7 +887,28 @@ end
 function _prepare_export(p::Plot, formats, kwargs)
 	options = _normalize_export_options(p, kwargs)
 	for fmt in formats
-		fmt in _RASTER_FORMATS && _format_pixels(options, fmt)
+		fmt in _RENDERER_FORMATS || continue
+		scale = _format_scale(options, fmt)
+		for (name, size) in (("width", options.width), ("height", options.height))
+			scaled = size * scale
+			isfinite(scaled) || throw(ArgumentError(
+				"savefig: $(name) * scale must be finite; got $(size) * $(scale).",
+			))
+			scaled >= 1 || throw(ArgumentError(
+				"savefig: $(name) * scale must be at least 1 px; got $(scaled).",
+			))
+		end
+		fmt in _RASTER_FORMATS || continue
+		_format_pixels(options, fmt)
+		dpi = _format_dpi(options, fmt)
+		dpi === nothing && continue
+		if fmt == "png"
+			_png_density_ppm(dpi)
+		elseif fmt == "tiff"
+			_tiff_rational(dpi)
+		else
+			_validated_export_dpi(dpi, "savefig")
+		end
 	end
 	"eps" in formats && _ghostscript_command()
 	"pdf" in formats && options.fonts === :outline && _ghostscript_command(; purpose = :outline)
@@ -2269,7 +2275,7 @@ function _export_outputs(
 end
 
 function _savefig_prepared(
-	io::IO,
+	io::Union{IO,Nothing},
 	p::Plot,
 	fmt::String,
 	prepared;
@@ -2293,8 +2299,11 @@ function _savefig_prepared(
 		ec = ec,
 		pdf_timeout_s = pdf_timeout_s,
 	)
+	bytes = outputs[fmt]
+	# Publish or return existing bytes without copying them into another buffer.
+	io === nothing && return bytes
 	# User-controlled I/O happens after the renderer lock is released.
-	write(io, outputs[fmt])
+	write(io, bytes)
 	return nothing
 end
 
@@ -2306,27 +2315,34 @@ end
 # `who` is the function the user called (`savefig`, `savejson`).
 function _resolve_savefig_target(filename::AbstractString; who::AbstractString = "savefig")
 	isempty(filename) && throw(ArgumentError("$(who): the file name is empty."))
-	target = abspath(filename)
+	target = String(filename)
 	hops = 0
-	while islink(target)
+	while true
+		parent, name = splitdir(target)
+		isempty(parent) && (parent = ".")
+		isdir(parent) || throw(ArgumentError(
+			ispath(parent) ?
+				"$(who): the destination's parent is not a directory: $(repr(parent))" :
+				"$(who): destination directory does not exist: $(repr(parent))",
+		))
+		# Relative links are interpreted in the actual directory containing
+		# the link. This also gives aliased parents one batch destination.
+		parent = realpath(parent)
+		target = joinpath(parent, name)
+		islink(target) || break
 		# Same bound as the kernel's MAXSYMLINKS on Linux.
 		hops += 1
 		hops > 40 && throw(ArgumentError(
 			"$(who): too many levels of symbolic links: $(repr(filename))",
 		))
 		link = readlink(target)
-		target = isabspath(link) ? link : normpath(joinpath(dirname(target), link))
+		target = isabspath(link) ? link : joinpath(parent, link)
 	end
 	isdir(target) &&
 		throw(ArgumentError("$(who): destination is a directory: $(repr(filename))"))
-	ispath(target) && !isfile(target) && throw(ArgumentError(
+	isfile(target) && return realpath(target)
+	ispath(target) && throw(ArgumentError(
 		"$(who): destination exists and is not a regular file: $(repr(filename))",
-	))
-	parent = dirname(target)
-	isdir(parent) || throw(ArgumentError(
-		ispath(parent) ?
-			"$(who): the destination's parent is not a directory: $(repr(parent))" :
-			"$(who): destination directory does not exist: $(repr(parent))",
 	))
 	return target
 end
@@ -2404,6 +2420,7 @@ end
 
 function _savefig_atomic(
 	filename::AbstractString,
+	target::String,
 	p::Plot,
 	fmt::String,
 	prepared;
@@ -2412,10 +2429,8 @@ function _savefig_atomic(
 	pdf_timeout_s::Union{Nothing,Real} = nothing,
 	renamer = Base.Filesystem.rename,
 )
-	target = _resolve_savefig_target(filename)
-	buffer = IOBuffer()
-	_savefig_prepared(
-		buffer,
+	bytes = _savefig_prepared(
+		nothing,
 		p,
 		fmt,
 		prepared;
@@ -2423,7 +2438,7 @@ function _savefig_atomic(
 		ec = ec,
 		pdf_timeout_s = pdf_timeout_s,
 	)
-	_publish_atomically(target, take!(buffer); renamer = renamer)
+	_publish_atomically(target, bytes; renamer = renamer)
 	return filename
 end
 
@@ -2445,6 +2460,7 @@ function _savefig_filename(
 	_check_savefig_writable(target)
 	return _savefig_atomic(
 		filename,
+		target,
 		plot,
 		fmt,
 		prepared;
@@ -2658,17 +2674,19 @@ function savefig(
 	format = nothing,
 	kwargs...,
 )
-	fmt = _validate_export_format(format === nothing ? "png" : format)
-	prepared = _prepare_savefig(p, fmt, kwargs)
-	return _savefig_prepared(io, p, fmt, prepared)
+	return _savefig_single(io, p, format, kwargs)
 end
 
 savefig(io::IO, sp::SyncPlot; kwargs...) = savefig(io, sp.plot; kwargs...)
 
-function savefig(p::Union{Plot,SyncPlot}; kwargs...)
-	io = IOBuffer()
-	savefig(io, p; kwargs...)
-	return take!(io)
+function savefig(p::Union{Plot,SyncPlot}; format = nothing, kwargs...)
+	return _savefig_single(nothing, _export_plot(p), format, kwargs)
+end
+
+function _savefig_single(io::Union{IO,Nothing}, p::Plot, format, kwargs)
+	fmt = _validate_export_format(format === nothing ? "png" : format)
+	prepared = _prepare_savefig(p, fmt, kwargs)
+	return _savefig_prepared(io, p, fmt, prepared)
 end
 
 function savefig(

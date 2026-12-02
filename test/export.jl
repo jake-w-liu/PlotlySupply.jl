@@ -169,6 +169,10 @@ end
 		@test "LATINMODERNMAIN" in _ex_glyph_sets(math)
 		again = String(savefig(p; format = "svg", width = 88, height = 66, units = :mm, background = :transparent))
 		@test again == svg
+		# DPI affects raster outputs only, even below 1 px at this figure size.
+		lowdpi = String(savefig(p; format = "svg", width = 88, height = 66, units = :mm,
+			dpi = 0.1, background = :transparent))
+		@test lowdpi == svg
 		@test !occursin("OTHERTITLE", again)
 	end
 
@@ -308,6 +312,22 @@ end
 	end
 end
 
+@testset "savefig: bytes, IO and atomic files agree" begin
+	p = plot_scatter(1:3, [1, 4, 2]; title = "Output")
+	sync = SyncPlot(p, nothing, nothing, "headless")
+	mktempdir() do dir
+		for format in (:json, :html, :svg)
+			bytes = savefig(sync; format)
+			io = IOBuffer()
+			@test savefig(io, p; format) === nothing
+			@test take!(io) == bytes
+			path = joinpath(dir, "figure." * String(format))
+			@test savefig(p, path) == path
+			@test read(path) == bytes
+		end
+	end
+end
+
 @testset "savefig: options are validated before anything is written" begin
 	p = plot_scatter(1:3, [1.0, 3.0, 2.0])
 	mktempdir() do dir
@@ -318,7 +338,8 @@ end
 				(width = 1e20,), (height = 65535.5,), (width = 20000, height = 20000), (scale = 1e6,),
 				(scale = "2",), (dpi = 300, scale = 2), (dpi = 0,), (units = "in",), (units = :furlong,),
 				(deterministic = 1,), (timeout = 0,), (timeout = Inf,), (background = "notacolour",),
-				(background = "url(javascript:alert(1))",), (fonts = :type3,), (unknown_option = 1,))
+				(background = "url(javascript:alert(1))",), (background = "rgb(+, ., 1e)",),
+				(background = "rgba(0,1e309,0,.5)",), (fonts = :type3,), (unknown_option = 1,))
 			@test_throws ArgumentError savefig(target, p; bad...)
 		end
 		@test_throws ArgumentError savefig(p; format = "bmp")
@@ -329,6 +350,18 @@ end
 		@test read(target, String) == "sentinel" && readdir(dir) == ["existing.png"]
 		@test PlotlySupply._EXPORT_STATE.window === current_window
 		@test PlotlySupply._raster_pixels(65535.49, 1) == 65535
+
+		# Check file metadata limits from the effective DPI before drawing.
+		@test_throws ArgumentError PlotlySupply._prepare_savefig(p, "png",
+			(; width = 10_000, height = 10_000, dpi = 0.01))
+		@test_throws ArgumentError PlotlySupply._prepare_savefig(p, "tiff",
+			(; width = 10, height = 10, scale = 700))
+		@test_throws ArgumentError PlotlySupply._prepare_savefig(p, "tiff",
+			(; width = 300_000, height = 300_000, dpi = 0.0004))
+		for background in ("RGBA(100%,0%,5%,.5)", "hsl(240,100%,50%)", "hsv(240,100%,50%)")
+			doc = _EX_JSON.parse(String(savefig(p; format = :json, background)))
+			@test doc["layout"]["paper_bgcolor"] == background
+		end
 		# Without Ghostscript, EPS and outlined PDF text are refused up front.
 		withenv("PATH" => dir) do
 			@test occursin("EPS", _ex_err(() -> savefig(p; format = :eps)).msg)
@@ -391,6 +424,39 @@ end
 		finally
 			chmod(locked, 0o755)
 		end
+	end
+end
+
+@testset "savefig: symlinked parents and relative file links" begin
+	p = plot_scatter(1:2, 1:2)
+	mktempdir() do scratch
+		nested = mkpath(joinpath(scratch, "nested", "actual"))
+		alias = joinpath(scratch, "alias")
+		symlink(nested, alias; dir_target = true)
+
+		# Resolving a relative file link uses its actual containing directory.
+		intended = joinpath(dirname(nested), "plot.json")
+		unrelated = joinpath(scratch, "plot.json")
+		write(intended, "original")
+		write(unrelated, "sentinel")
+		symlink(joinpath("..", "plot.json"), joinpath(nested, "figure.json"))
+		via_alias = joinpath(alias, "figure.json")
+		@test savefig(p, via_alias) == via_alias
+		@test islink(via_alias) && startswith(read(intended, String), "{")
+		@test read(unrelated, String) == "sentinel"
+
+		dot_parent = joinpath(alias, "..", "plot.json")
+		@test PlotlySupply._resolve_savefig_target(dot_parent) == realpath(dot_parent)
+
+		# Final entries may not exist. Directory aliases still identify the
+		# same filename and the entire duplicate batch is rejected.
+		direct_new = joinpath(nested, "new.json")
+		alias_new = joinpath(alias, "new.json")
+		@test_throws ArgumentError savefig(p, [direct_new, alias_new])
+		@test !ispath(direct_new)
+		before = read(intended)
+		@test_throws ArgumentError savefig(p, [intended, via_alias])
+		@test read(intended) == before
 	end
 end
 
