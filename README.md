@@ -106,8 +106,9 @@ end
 savefig(sf, "fields.pdf")                  # 17.2 cm wide page
 ```
 
-[Figures for papers](https://jake-w-liu.github.io/PlotlySupply.jl/stable/papers/)
-compares all six journal presets and shows complete publication workflows.
+[Compare all six journal presets](https://jake-w-liu.github.io/PlotlySupply.jl/stable/papers/#Compare-the-journal-presets)
+on the same figure. [Figures for papers](https://jake-w-liu.github.io/PlotlySupply.jl/stable/papers/)
+shows complete publication workflows.
 [Examples](https://jake-w-liu.github.io/PlotlySupply.jl/stable/example/) pairs
 short code samples with the rendered figures. Browse all 44 figures and their
 scripts in the [Gallery](https://jake-w-liu.github.io/PlotlySupply.jl/stable/gallery/)

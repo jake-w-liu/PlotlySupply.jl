@@ -98,10 +98,9 @@ end
 savefig(sf, "fields.pdf")                  # 17.2 cm wide page
 ```
 
-[Figures for papers](papers.md)
-has complete examples (convergence plot, field maps, 3-D surfaces, schematic), and
-the [Gallery](gallery.md) shows 44 figures, each with its script, that recreate the
-figure types of three research projects.
+[Compare all six journal presets](papers.md#Compare-the-journal-presets) on the
+same figure. [Figures for papers](papers.md) covers complete publication workflows,
+and the [Gallery](gallery.md) pairs figures with their Julia scripts.
 
 MATLAB-style subplots: `subplot!` selects the active cell, and the axis helpers
 (`xlabel!`, `ylabel!`, `xrange!`, ...) act on the active cell, so call them

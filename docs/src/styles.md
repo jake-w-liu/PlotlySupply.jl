@@ -8,7 +8,8 @@ width, marker size, tick direction, spines, grid, legend frame, margins, the
 math size and a line-style cycle. The active style applies to figures created
 afterwards; explicit keywords of a call win over it.
 
-Built-in styles:
+Built-in styles include [two general styles](#Compare-the-general-styles) and
+[six journal presets](papers.md#Compare-the-journal-presets).
 
 - `:default` is the PlotlySupply 1.x look: the default template
   (`plotly_white`), black closed spines, outside ticks, plotly's fonts,
@@ -25,9 +26,8 @@ Built-in styles:
   mirrored on all four sides for `:ieee`, `:aps`, `:aip`; outside otherwise;
   `:nature` draws only the left and bottom axes), Okabe-Ito colours with the
   greyscale-safe `:dash_symbol` cycle, and the single-column width at aspect
-  ratio 0.75 as the default figure size. The table with widths, maximum heights
-  and sources is in [Figures for papers](papers.md); `journal_width` returns
-  any width and `figsize!(fig, :ieee; columns = 2)` sizes a figure.
+  ratio 0.75 as the default figure size. The [journal width table](papers.md#2.-Journal-presets)
+  lists the dimensions and sources.
 
 Under the journal presets the axis titles sit half an em of the title font
 from the tick labels (matplotlib's `labelpad`), on every axis side, for plain,
@@ -104,6 +104,34 @@ under `:default` nothing new is written. The colorbar defaults write no
 colours (a colorbar keeps plotly's grey, so a template switch cannot leave a
 stale colour behind). `reference_linewidth` is the default width of `hline!`,
 `vline!`, `arrow!`, `arc!`, the schematic shapes and span outlines.
+
+### Compare the general styles
+
+Both previews use [the same sine and cosine example](papers.md#1.-The-short-path)
+at 3.5 × 2.625 in.
+
+```@raw html
+<link rel="stylesheet" href="../assets/presets/compare.css">
+<div class="preset-grid">
+    <figure>
+        <figcaption><strong>Default</strong> <code>:default</code></figcaption>
+        <a href="../assets/style-previews/default.png"><img src="../assets/style-previews/default.png"
+            alt="Default signal plot, with blue and red traces and a framed legend"
+            width="336" height="252" loading="lazy"></a>
+        <p>Plotly’s sans-serif tick labels, blue and red traces, and a framed legend.</p>
+    </figure>
+    <figure>
+        <figcaption><strong>Publication</strong> <code>:publication</code></figcaption>
+        <a href="../assets/style-previews/publication.png"><img src="../assets/style-previews/publication.png"
+            alt="Publication signal plot, with serif labels and a frameless legend"
+            width="336" height="252" loading="lazy"></a>
+        <p>Black serif labels, Okabe-Ito blue and orange traces, and a frameless legend.</p>
+    </figure>
+</div>
+```
+
+[Compare the six journal presets](papers.md#Compare-the-journal-presets) on the
+same data at their single-column sizes.
 
 ## Templates
 

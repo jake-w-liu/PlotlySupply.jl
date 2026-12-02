@@ -5,6 +5,8 @@ size the figure in the journal's units before drawing, draw, and export in the
 format the publisher asks for. Four complete examples follow: a convergence
 plot, a field-map figure, a row of 3-D surfaces and a schematic.
 
+[Compare the six journal presets](#Compare-the-journal-presets) on the same signal plot.
+
 ## 1. The short path
 
 A journal preset sets the fonts (in points), line and tick weights, the
@@ -55,22 +57,74 @@ journal_width(:nature; columns = 2, units = :mm)        # 183.0
 
 ### Compare the journal presets
 
-Each image uses `signal_figure` from the first example, with its preset's
-default single-column width. The data and labels are identical across all six.
-Compare the typography, frame and tick placement, or change the preset in the
-example to export the same figure for another journal.
+Each preview uses the same sine and cosine data and labels. Figure width
+follows the preset’s single-column setting. Compare the type size, the frame,
+and the direction of the tick marks. Select any two presets to isolate them,
+or open an image at full size. Previews scale to fit the screen.
 
-| IEEE · 3.5 in | APS · 8.6 cm |
-|---|---|
-| ![IEEE sine and cosine plot with a box frame and inward ticks](assets/presets/ieee.png) | ![APS sine and cosine plot with a box frame and inward ticks](assets/presets/aps.png) |
+[Compare the general styles](styles.md#Compare-the-general-styles) at a fixed
+preview size.
 
-| Nature · 89 mm | Elsevier · 90 mm |
-|---|---|
-| ![Nature sine and cosine plot with left and bottom axes and outward ticks](assets/presets/nature.png) | ![Elsevier sine and cosine plot with a box frame and outward ticks](assets/presets/elsevier.png) |
+```@raw html
+<link rel="stylesheet" href="../assets/presets/compare.css">
+<div class="preset-comparison">
+    <form class="preset-picker" aria-label="Compare journal presets" hidden>
+        <label>First preset <select name="first"></select></label>
+        <label>Second preset <select name="second"></select></label>
+        <button type="submit">Compare</button>
+        <button type="button" disabled>Show all six</button>
+    </form>
+    <output aria-live="polite"></output>
+    <div class="preset-grid">
+        <figure>
+            <figcaption><strong>IEEE</strong> <code>:ieee</code> · 3.5 in</figcaption>
+            <a href="../assets/presets/ieee.png"><img src="../assets/presets/ieee.png"
+                alt="IEEE signal plot, with 8 point serif labels and ticks pointing in from all four sides"
+                width="336" height="252" loading="lazy"></a>
+            <p>8 pt serif text. The full frame has inward ticks on all four sides, as in APS and AIP.</p>
+        </figure>
+        <figure>
+            <figcaption><strong>APS</strong> <code>:aps</code> · 8.6 cm</figcaption>
+            <a href="../assets/presets/aps.png"><img src="../assets/presets/aps.png"
+                alt="APS signal plot, with 9 point serif labels and ticks pointing in from all four sides"
+                width="325" height="244" loading="lazy"></a>
+            <p>9 pt serif text, one point larger than IEEE and AIP. The full frame also has inward ticks on all four sides.</p>
+        </figure>
+        <figure>
+            <figcaption><strong>Nature</strong> <code>:nature</code> · 89 mm</figcaption>
+            <a href="../assets/presets/nature.png"><img src="../assets/presets/nature.png"
+                alt="Nature signal plot, with 7 point sans-serif labels and outward ticks on open axes"
+                width="337" height="253" loading="lazy"></a>
+            <p>7 pt sans-serif text, the smallest in the set. Only the left and bottom axes are drawn, with outward ticks.</p>
+        </figure>
+        <figure>
+            <figcaption><strong>Elsevier</strong> <code>:elsevier</code> · 90 mm</figcaption>
+            <a href="../assets/presets/elsevier.png"><img src="../assets/presets/elsevier.png"
+                alt="Elsevier signal plot, with 9 point sans-serif labels and outward ticks on a boxed frame"
+                width="340" height="255" loading="lazy"></a>
+            <p>9 pt sans-serif text and the widest single column. The frame is closed, with outward ticks on the left and bottom.</p>
+        </figure>
+        <figure>
+            <figcaption><strong>Springer</strong> <code>:springer</code> · 84 mm</figcaption>
+            <a href="../assets/presets/springer.png"><img src="../assets/presets/springer.png"
+                alt="Springer signal plot, with 8 point sans-serif labels and outward ticks on a boxed frame"
+                width="318" height="238" loading="lazy"></a>
+            <p>8 pt sans-serif text and the narrowest single column. It shares Elsevier’s closed frame and outward ticks.</p>
+        </figure>
+        <figure>
+            <figcaption><strong>AIP</strong> <code>:aip</code> · 3.37 in</figcaption>
+            <a href="../assets/presets/aip.png"><img src="../assets/presets/aip.png"
+                alt="AIP signal plot, with 8 point serif labels and inward ticks around a narrower boxed frame"
+                width="324" height="243" loading="lazy"></a>
+            <p>8 pt serif text and inward ticks on all four sides, like IEEE, in a narrower single column.</p>
+        </figure>
+    </div>
+</div>
+<script src="../assets/presets/compare.js" defer></script>
+```
 
-| Springer · 84 mm | AIP · 3.37 in |
-|---|---|
-| ![Springer sine and cosine plot with a box frame and outward ticks](assets/presets/springer.png) | ![AIP sine and cosine plot with a box frame and inward ticks](assets/presets/aip.png) |
+Pass a panel's preset to `signal_figure` in [the first example](#1.-The-short-path)
+to export the same chart with that style.
 
 Optica is not included: its figure widths could not be confirmed from Optica's
 own guidelines. For a journal that is not in the table, register a
@@ -86,7 +140,7 @@ register_style!(:mypaper, PlotStyle(; font_family = "Times New Roman, Times, ser
 ```
 
 Text in the presets is Times or Arial/Helvetica (TrueType), so PDF export
-embeds real fonts (section 7). APS and AIP do not name a font; the choice of
+embeds real fonts (see [Export for the publisher](#8.-Export-for-the-publisher)). APS and AIP do not name a font; the choice of
 Times is the package's.
 
 ## 3. Size first, then draw

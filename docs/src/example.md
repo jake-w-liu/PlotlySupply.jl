@@ -5,6 +5,9 @@ after `using PlotlySupply`; add `show = true` to a constructor, or call
 `display(fig)`, to see the figure in a window, or export it with
 [`savefig`](@ref). The images below show the output of each example.
 
+For publication, [compare the six journal presets](papers.md#Compare-the-journal-presets)
+on one signal plot before choosing a style.
+
 ## Lines
 
 ```julia
