@@ -1114,7 +1114,7 @@ end
     curv = plot_pcolormesh([0.0 0.1; 1.0 1.1], [0.0 1.0; 0.0 1.0], huge; colornorm = :log, hover = true)
     @test curv.data[end][:customdata] ≈ [5e307]
     huge[1, 1] = Inf
-    @test _pt_wire(plot_pcolormesh([0, 1], [0, 1], huge; colornorm = :log).data[1])["z"] == [[nothing]]
+    @test _pt_wire(plot_pcolormesh([0, 1], [0, 1], huge; colornorm = :log, crange = (1, 100)).data[1])["z"] == [[nothing]]
     @test _pt_wire(mesh.data[1])["z"] == [[log10(5e307)]]
     # Rectilinear: one heatmap whose rows are C[:, j].
     x, y = [0.0, 1.0, 3.0], [0.0, 2.0, 3.0, 5.0]
