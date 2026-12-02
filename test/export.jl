@@ -259,24 +259,38 @@ end
 	@test occursin("AFTERCLEAN", String(savefig(plot_scatter(1:3, [3, 1, 2]; title = "AFTERCLEAN"); format = "svg")))
 end
 
-@testset "Ghostscript timeout bounds shutdown on Unix" begin
-	# POSIX gives a process the option of ignoring TERM.
+@testset "Ghostscript shutdown escalates on Unix" begin
 	if !Sys.iswindows()
 		mktempdir() do dir
 			program = joinpath(dir, "gs")
-			ready = joinpath(dir, "started")
-			write(program, "#!/bin/sh\ntrap '' TERM\nprintf started > \"\$PLOTLYSUPPLY_TEST_GS_READY\"\nexec /bin/sleep 8\n")
-			chmod(program, 0o700)
 			source = joinpath(dir, "input.pdf")
 			target = joinpath(dir, "output.eps")
+			write(program, "#!/bin/sh\nexec /bin/sleep 120\n")
+			chmod(program, 0o700)
 			write(source, "fixture")
-			withenv("PATH" => dir, "PLOTLYSUPPLY_TEST_GS_READY" => ready) do
-				elapsed = @elapsed begin
-					err = _ex_err(() -> PlotlySupply._pdf_to_eps(source, target; timeout_s = 0.5))
-					@test err isa ErrorException && occursin("Ghostscript did not finish", err.msg)
-				end
-				@test isfile(ready) && !isfile(target)
-				@test elapsed < 7
+			err = withenv("PATH" => dir) do
+				_ex_err(() -> PlotlySupply._pdf_to_eps(source, target; timeout_s = 0.1))
+			end
+			@test err isa ErrorException && occursin("Ghostscript did not finish", err.msg)
+			@test !isfile(target)
+
+			ready = joinpath(dir, "started")
+			script = raw"""
+				trap '' TERM
+				printf started > "$1"
+				exec /bin/sleep 120
+				"""
+			child = run(ignorestatus(`/bin/sh -c $script ghostscript-fixture $ready`); wait = false)
+			try
+				# Start shutdown after the child has installed its TERM disposition.
+				@test timedwait(() -> isfile(ready), 30.0) === :ok
+				@test process_running(child)
+				PlotlySupply._stop_ghostscript!(child)
+				@test process_exited(child)
+				@test child.termsignal == Base.SIGKILL
+			finally
+				process_running(child) && kill(child, Base.SIGKILL)
+				wait(child)
 			end
 		end
 	end
