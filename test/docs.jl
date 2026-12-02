@@ -9,7 +9,7 @@ using Test, PlotlySupply
 
 const _DOCS_ROOT = normpath(joinpath(@__DIR__, ".."))
 const _DOCS_SRC = joinpath(_DOCS_ROOT, "docs", "src")
-_docs_read(rel) = read(joinpath(_DOCS_ROOT, rel), String)
+_docs_read(rel) = replace(read(joinpath(_DOCS_ROOT, rel), String), "\r\n" => "\n")
 
 # ```julia blocks of a Markdown file as (line of first code line, code).
 function _docs_blocks(rel)

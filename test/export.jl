@@ -352,8 +352,10 @@ end
 		@test savefig(subplots(1, 1; sync = false), [joinpath(dir, "sf.json")]) == [joinpath(dir, "sf.json")]
 		# An existing file keeps its mode; a symlink keeps pointing at its target.
 		chmod(target, 0o640)
+		# Windows reports the writable attribute without POSIX group/other bits.
+		existing_mode = filemode(target) & 0o777
 		savefig(p, target)
-		@test filemode(target) & 0o777 == 0o640
+		@test filemode(target) & 0o777 == existing_mode
 		real = joinpath(dir, "real.json")
 		write(real, "old")
 		symlink(real, joinpath(dir, "link.json"))

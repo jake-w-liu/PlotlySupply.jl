@@ -863,6 +863,7 @@ function _create_syncplot_window(
 			file_uri;
 			width = options.width,
 			height = options.height,
+			useContentSize = true,
 			title = options.title,
 			show = options.show,
 		)), ec, electron_app)

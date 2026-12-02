@@ -207,9 +207,9 @@ render has succeeded.
 # Keywords
 - `app = nothing`: the ElectronCall `Application` that hosts the window;
   `nothing` uses PlotlySupply's shared default application.
-- `width::Real = 960`, `height::Real = 720`: window size in pixels, rounded to
-  whole pixels. `0` selects the default; negative, non-finite or sub-pixel
-  sizes throw an `ArgumentError`.
+- `width::Real = 960`, `height::Real = 720`: window content size in CSS pixels,
+  rounded to whole pixels. `0` selects the default. Negative, non-finite or
+  sub-pixel sizes throw an `ArgumentError`.
 - `title::AbstractString = "PlotlySupply"`: window title (`""` selects the
   default).
 - `show::Bool = true`: show the window. `false` creates a hidden window, e.g.

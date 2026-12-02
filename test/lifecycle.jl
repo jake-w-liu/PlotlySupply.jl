@@ -57,6 +57,7 @@ mutable struct _LCWindow
 	msg_channel::Channel{Any}
 	width::Int
 	height::Int
+	use_content_size::Bool
 	title::String
 	close_calls::Int
 	devtools::Int
@@ -71,8 +72,8 @@ end
 _LCElectron() = _LCElectron(_LCWindow[], String[], String[], nothing)
 
 function Base.getproperty(ec::_LCElectron, name::Symbol)
-	name === :Window && return (app, uri; width, height, title, show) ->
-		(w = _LCWindow(true, Channel{Any}(1), width, height, String(title), 0, 0); push!(getfield(ec, :windows), w); w)
+	name === :Window && return (app, uri; width, height, title, show, useContentSize) ->
+		(w = _LCWindow(true, Channel{Any}(1), width, height, useContentSize, String(title), 0, 0); push!(getfield(ec, :windows), w); w)
 	name === :isopen && return w -> w.exists
 	name === :close && return w -> (w.close_calls += 1; w.exists = false; isopen(w.msg_channel) && close(w.msg_channel); nothing)
 	name === :msgchannel && return w -> w.msg_channel
@@ -149,6 +150,7 @@ end
 		sp = _lc_window(ec; width = 0, height = 500.4, title = "A <&> title")
 		window = only(ec.windows)
 		@test (window.width, window.height, window.title) == (960, 500, "A <&> title")   # 0 is the default width
+		@test window.use_content_size
 		@test occursin("<title>A &lt;&amp;&gt; title</title>", read(joinpath(getfield(sp, :_resources).tempdir, "index.html"), String))
 		@test msgchannel(sp) === window.msg_channel
 		@test toggle_devtools(sp) === nothing && window.devtools == 1
@@ -576,14 +578,14 @@ end
 
 @testset "a real Electron window" begin
 	fig = plot_scatter(1:3, [1.0, 4.0, 9.0]; title = raw"$\alpha^2$", xlabel = raw"$x_i$", ylabel = "plain")
-	sp = to_syncplot(fig; show = false, title = "Real <Title>", width = 640.0, height = 0)
+	sp = to_syncplot(fig; show = false, title = "Real <Title>", width = 640.0, height = 520.0)
 	ec = PlotlySupply._syncplot_backend(sp)
 	js(code) = Base.invokelatest(() -> ec.run(sp.window, code))
 	div = "document.getElementById($(PlotlySupply._json_js(sp.divid)))"
 	try
 		@test Base.invokelatest(() -> ec.run(sp.window.app,
 			"require('electron').BrowserWindow.fromId($(sp.window.id)).getTitle()")) == "Real <Title>"
-		@test js("window.innerWidth") == 640
+		@test js("[window.innerWidth, window.innerHeight]") == [640, 520]
 		# plotly.js wraps each MathJax-typeset label in g.<name>-math-group.
 		groups() = sort!(String.(js("Array.from(document.querySelectorAll('g[class\$=\"-math-group\"]')).map(g => g.getAttribute('class'))")))
 		@test _wait_for_lifecycle(() -> groups() == ["gtitle-math-group", "xtitle-math-group"]; timeout = 30.0)
