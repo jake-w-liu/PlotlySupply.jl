@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.1 (2026-12-02)
+
+- Use the requested content dimensions for Electron windows across platforms.
+- Refit field geometry and shared colorbars when a subplot grid is resized.
+  Keep legend ownership local to each plot and commit it with renderer changes.
+- Preserve finite mesh averages, streamline speeds and KDE values at extreme
+  scales. Validate histogram grids, ternary compositions, filled-area gaps
+  and MapLibre update keys before mutating figures.
+- Size bars in the effective axis units for date and twin axes, including
+  axes established by an earlier typed date trace.
+- Resolve aliased export destinations before writing files, validate raster
+  DPI before rendering, and bound Ghostscript cleanup. Return and write
+  prepared export bytes directly.
+- Validate merged map layouts once per transaction.
+
 ## 2.0.0 (2026-12-02)
 
 2.0 turns PlotlySupply into a toolkit for scientific and publication figures:
