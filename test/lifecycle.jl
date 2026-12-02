@@ -655,10 +655,24 @@ end
 			process_running(child) && kill(child, Base.SIGKILL)   # the child started here
 		end
 		stdout_text, stderr_text = read(out, String), read(err, String)
+		owned_exited = occursin(r"(?m)^ELECTRON_EXITED=true\r?$", stderr_text)
+		# ElectronCall warns intentionally when CI uses its development config.
+		# Accept that startup diagnostic without allowing other warnings.
+		sandbox_disabled = PlotlySupply._is_sandboxed_env()
+		sandbox_warning = "┌ Warning: Sandbox disabled - this reduces security. Only disable for development/debugging."
+		unexpected_warnings = filter(split(stderr_text, '\n')) do line
+			occursin("Warning", line) || return false
+			plain = strip(replace(line, r"\e\[[0-9;]*m" => ""))
+			return !(sandbox_disabled && plain == sandbox_warning)
+		end
+		if child.exitcode != 0 || !owned_exited || !isempty(unexpected_warnings)
+			@info "Electron lifecycle subprocess diagnostics" stdout_text stderr_text
+		end
 		@test child.exitcode == 0
 		@test occursin("LOADED_BEFORE_EXPORT=false", stdout_text) && occursin("SAVED", stdout_text)
 		@test occursin("ISOLATED=true", stdout_text)
 		@test isfile(png)
-		@test occursin("ELECTRON_EXITED=true", stderr_text) && !occursin("Warning", stderr_text)
+		@test owned_exited
+		@test isempty(unexpected_warnings)
 	end
 end
