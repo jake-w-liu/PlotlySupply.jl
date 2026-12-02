@@ -368,6 +368,17 @@ end
 	axis = _c_sd(_c_layout(mixed)[:coloraxis])
 	@test !haskey(filled, :coloraxis) && filled[:showscale] == false
 	@test (filled[:zmin], filled[:zmax], filled[:colorscale]) == (axis[:cmin], axis[:cmax], axis[:colorscale])
+	# A shared bar on a lone contour remains a trace bar and participates
+	# in the room solve, including when the contour is in an interior cell.
+	contour = subplots(1, 3; sync = false)
+	plot_scatter!(contour, 1:3, [2, 1, 3]; row = 1, col = 1)
+	plot_contour!(contour, [1.0 3.0; 2.0 4.0]; row = 1, col = 2)
+	plot_scatter!(contour, 1:3, [2, 1, 3]; row = 1, col = 3)
+	shared_colorbar!(contour)
+	bar = _c_sd(_c_bar(contour.plot.data[2]))
+	@test _C._fin_bar_owned(bar)
+	@test _c_domain(contour, :xaxis2)[2] < bar[:x] < _c_domain(contour, :xaxis3)[1]
+	@test _C._finalize_figure!(contour) === false
 	# A pcolormesh drawn for 0 .. 5 beside a heatmap of 0 .. 10 is recoloured for 0 .. 10.
 	x = collect(range(0, 4; length = 21)); y = collect(range(0, 2; length = 11))
 	U = [2.5 * a for a in x, b in y]
@@ -462,6 +473,32 @@ end
 	plot_heatmap!(g, x, y, heat; row = 1, col = 1, colornorm = :log)
 	plot_pcolormesh!(g, MX, MY, mesh; row = 1, col = 2, crange = (1, 10))
 	@test occursin("continuous linear scale", _c_msg(() -> shared_colorbar!(g)))
+end
+
+@testset "Shared axis compares colour mappings independently of ticks" begin
+	z = [1.0 10.0; 25.0 100.0]
+	log_custom = (colornorm = :log, colorbar_ticks = [1, 100], colorbar_ticklabels = ["small", "large"])
+	linear_decades = (colorbar_ticks = [0, 2], colorbar_ticklabels = ["1", "10<sup>2</sup>"])
+	levels_custom = (levels = [1, 10, 100], colorbar_ticks = [1, 100])
+	function panels(a, b)
+		sf = subplots(1, 2; sync = false)
+		plot_heatmap!(sf, z; row = 1, col = 1, a...)
+		plot_heatmap!(sf, z; row = 1, col = 2, b...)
+		return sf
+	end
+	for (a, b) in ((log_custom, (;)), (levels_custom, (;)),
+			((colornorm = :log, levels = [1, 10, 100]), (colornorm = :log, levels = [1, 20, 100])))
+		sf = panels(a, b)
+		before = _c_json(sf)
+		@test_throws ArgumentError shared_colorbar!(sf)
+		@test _c_json(sf) == before
+	end
+	for (a, b) in ((linear_decades, (;)), (log_custom, (colornorm = :log,)),
+			(levels_custom, (levels = [1, 10, 100],)))
+		sf = panels(a, b)
+		@test shared_colorbar!(sf) === sf
+		@test haskey(_c_layout(sf), :coloraxis)
+	end
 end
 
 @testset "constant and huge mesh colour values" begin

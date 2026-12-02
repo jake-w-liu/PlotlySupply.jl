@@ -801,6 +801,11 @@ struct _SubplotInset
 	ydomain::NTuple{2, Float64}
 end
 
+const _SubplotLegendSettings = NamedTuple{
+	(:per_subplot_legends, :legend_position, :legend_inset, :legend_bgcolor, :legend_bordercolor, :legend_borderwidth),
+	Tuple{Bool, Symbol, Tuple{Float64, Float64}, String, String, Float64},
+}
+
 """
 	SubplotFigure
 
@@ -827,6 +832,7 @@ mutable struct SubplotFigure
 	# Staged copies get their own vector, so a failed transactional mutation
 	# never leaks a half-registered inset into the live figure.
 	insets::Vector{_SubplotInset}
+	_initial_legend::_SubplotLegendSettings
 	_lock::ReentrantLock
 end
 
@@ -842,7 +848,11 @@ function SubplotFigure(
 	legend_bgcolor::String,
 	legend_bordercolor::String,
 	legend_borderwidth::Float64,
-	insets::AbstractVector{_SubplotInset} = _SubplotInset[],
+	insets::AbstractVector{_SubplotInset} = _SubplotInset[];
+	initial_legend::_SubplotLegendSettings = (;
+		per_subplot_legends, legend_position, legend_inset, legend_bgcolor,
+		legend_bordercolor, legend_borderwidth,
+	),
 )
 	return SubplotFigure(
 		fig,
@@ -859,6 +869,7 @@ function SubplotFigure(
 		# Always own a fresh vector: a caller's vector (or a live figure's
 		# metadata, when staging) must never be shared with this figure.
 		collect(_SubplotInset, insets),
+		initial_legend,
 		ReentrantLock(),
 	)
 end
@@ -893,7 +904,7 @@ end
 function Base.propertynames(sf::SubplotFigure, private::Bool = false)
 	own = private ?
 		fieldnames(SubplotFigure) :
-		filter(!=(:_lock), fieldnames(SubplotFigure))
+		filter(name -> name ∉ (:_lock, :_initial_legend), fieldnames(SubplotFigure))
 	fig = getfield(sf, :fig)
 	# `getproperty(sf, :plot)` serves the wrapped Plot for both backings, so
 	# `:plot` must be listed for both: `hasproperty(sf, :plot)` is how the
@@ -924,7 +935,8 @@ function _staged_subplot_figure(
 		sf.legend_bgcolor,
 		sf.legend_bordercolor,
 		sf.legend_borderwidth,
-		getfield(sf, :insets),
+		getfield(sf, :insets);
+		initial_legend = getfield(sf, :_initial_legend),
 	)
 end
 
@@ -3908,6 +3920,7 @@ function _subplots_register_insets!(p::Plot, checked::Vector{_SubplotsCheckedIns
 		_cmn_merge_layout_key!(p, ykey, Dict{Symbol, Any}(:domain => collect(ydomain), :automargin => false))
 		push!(records, _SubplotInset(r, c, xkey, ykey, xref, yref, xdomain, ydomain))
 	end
+	_fin_sync_inset_hosts!(layout, records)
 	return records
 end
 
@@ -5248,6 +5261,7 @@ end
 
 function _subplot_purge_impl!(sf::SubplotFigure)
 	p = _plot_obj(sf.fig)
+	compress = _fin_compress_grid(p.layout)
 	# Rebuild the same grid (specs, spacing, ratios, titles) from the stored
 	# PlotlyBase.Subplots with a fresh routing table, then restyle it like a
 	# new `subplots(...)` figure.
@@ -5259,6 +5273,10 @@ function _subplot_purge_impl!(sf::SubplotFigure)
 	merge!(p.layout.fields, fresh.fields)
 	p.layout.subplots = fresh.subplots
 	_apply_default_template!(p)
+	compress || _fin_set_compress!(p.layout, false)
+	for (key, value) in pairs(getfield(sf, :_initial_legend))
+		setfield!(sf, key, value)
+	end
 	# Insets added with `inset!` go; those of `subplots(...; insets)` are part
 	# of the grid and are registered again.
 	empty!(sf.insets)
@@ -5280,7 +5298,7 @@ end
 
 Remove every trace and every layout setting of `sf` but keep its grid: the
 figure is reset to the empty grid `subplots(...)` created (same specs,
-spacing, ratios and subplot titles, default template), insets added with
+spacing, ratios, subplot titles and constructor legend settings, default template), insets added with
 [`inset!`](@ref) are dropped (the `subplots(...; insets)` ones belong to the
 grid and stay registered) and cell `(1, 1)` becomes active. A figure title or size set by
 `subplots(...; title, width, height)` is removed too. A live window is
@@ -5296,7 +5314,7 @@ function PlotlyBase.purge!(sf::SubplotFigure; kwargs...)
 	return _transactional_subplot_mutation!(
 		_subplot_purge_impl!,
 		sf,
-		_SUBPLOT_INSET_METADATA_FIELDS,
+		(_SUBPLOT_INSET_METADATA_FIELDS..., _SUBPLOT_LEGEND_MODE_METADATA_FIELDS...),
 	)
 end
 
@@ -9364,41 +9382,11 @@ end
 
 _stats_label(text::AbstractString) = isempty(text) ? "" : _label(text)
 
-# A plotted series must be data Plotly can draw: complex numbers serialize as
-# {re, im} objects that plotly.js silently does not plot. Abstractly typed
-# containers are scanned because their element type says nothing.
+# A series holds one plottable scalar per sample or bar.
 function _stats_check_series(series, who::AbstractString, name::AbstractString)
-	_scat_require_vector(series, who, Symbol(name))
-	element_type = eltype(series)
-	complex_values = element_type !== Union{} && (
-		element_type <: Complex ||
-		(!isconcretetype(element_type) && any(value -> value isa Complex, series))
-	)
-	complex_values && throw(ArgumentError(
-		"$(who): `$(name)` has complex values, which Plotly cannot draw; pass " *
-		"real.(v), imag.(v), abs.(v) or angle.(v).",
-	))
-	# errors-inputs-r2-02: a time of day or a duration is no plotly.js
-	# coordinate (it is drawn as equally spaced categories, a Period as
-	# {"value": n} objects that draw nothing), as for the 1-D families.
-	if element_type !== Union{}
-		if element_type <: Union{Dates.Time, Dates.Period}
-			_scat_time_error(who, Symbol(name), element_type)
-		elseif !isconcretetype(element_type)
-			index = findfirst(value -> value isa Union{Dates.Time, Dates.Period}, series)
-			index === nothing || _scat_time_error(who, Symbol(name), typeof(series[index]))
-		end
-	end
-	# A series holds one scalar per sample or bar; arrays inside a series that is
-	# not a vector of vectors (e.g. a vector of matrices) cannot be drawn.
-	array_values = element_type !== Union{} && (
-		element_type <: AbstractArray ||
-		(!isconcretetype(element_type) && any(value -> value isa AbstractArray, series))
-	)
-	array_values && throw(ArgumentError(
-		"$(who): `$(name)` entries must be scalars (one per sample or bar), or " *
-		"`$(name)` a vector of vectors (one per series); got $(typeof(series)).",
-	))
+	key = Symbol(name)
+	_scat_require_vector(series, who, key)
+	_scat_check_values(series, who, key)
 	return series
 end
 
@@ -10382,9 +10370,8 @@ function _scat_complex_error(who::AbstractString, name::Symbol)
 	))
 end
 
-# Element check of one coordinate vector: complex numbers and arrays cannot be
-# drawn as coordinates. A concrete element type is checked in O(1); abstractly
-# typed vectors are scanned without allocating.
+# Element check of a coordinate array. A concrete element type is checked in
+# O(1); abstractly typed arrays are scanned without allocating.
 # A time of day or a duration is no plotly.js coordinate: the axis would show
 # the values as equally spaced categories (axes-ticks-08).
 # `nameof` keeps the message the same whether or not `Dates` is imported where
@@ -10397,11 +10384,20 @@ function _scat_time_error(who::AbstractString, name::Symbol, T::DataType)
 	))
 end
 
-function _scat_check_values(v::AbstractVector, who::AbstractString, name::Symbol)
+function _scat_nonreal_error(who::AbstractString, name::Symbol, T::DataType)
+	throw(ArgumentError(
+		"$(who): `$(name)` has a numeric element of type $(T) that Plotly cannot draw on a numeric axis. " *
+		"Pass real numbers; for unitful values, convert to a common unit and strip the units first.",
+	))
+end
+
+function _scat_check_values(v::AbstractArray, who::AbstractString, name::Symbol)
 	T = eltype(v)
+	T <: Real && return nothing
 	if isconcretetype(T)
 		T <: Union{Dates.Time, Dates.Period} && _scat_time_error(who, name, T)
 		T <: Complex && _scat_complex_error(who, name)
+		T <: Number && _scat_nonreal_error(who, name, T)
 		T <: AbstractArray && throw(ArgumentError(
 			"$(who): `$(name)` holds $(T) elements; pass a vector of values, or " *
 			"a vector of vectors for several series.",
@@ -10411,6 +10407,7 @@ function _scat_check_values(v::AbstractVector, who::AbstractString, name::Symbol
 	for value in v
 		value isa Union{Dates.Time, Dates.Period} && _scat_time_error(who, name, typeof(value))
 		value isa Complex && _scat_complex_error(who, name)
+		value isa Number && !(value isa Real) && _scat_nonreal_error(who, name, typeof(value))
 		value isa AbstractArray && throw(ArgumentError(
 			"$(who): `$(name)` holds a $(typeof(value)) element; pass a vector of " *
 			"values, or a vector of vectors for several series.",
@@ -16590,9 +16587,9 @@ function _contour_specs(
 	linecolor_set::Bool = false,
 	log_levels::Bool = false,
 )
-	(ncontours isa Integer && !(ncontours isa Bool) && ncontours >= 0) ||
+	(ncontours isa Integer && !(ncontours isa Bool) && 0 <= ncontours <= typemax(Int)) ||
 		throw(ArgumentError(
-			"$(who): `ncontours` must be an integer ≥ 0 (0 = automatic); got " *
+			"$(who): `ncontours` must be an integer from 0 to $(typemax(Int)) (0 = automatic); got " *
 			"$(repr(ncontours)).",
 		))
 	(coloring isa Symbol || coloring isa AbstractString) || throw(ArgumentError(
@@ -16620,9 +16617,9 @@ function _contour_specs(
 		ncontours > 0 && throw(ArgumentError(
 			"$(who): pass either `levels` or `ncontours`, not both.",
 		))
-		levels >= 1 || throw(ArgumentError(
+		1 <= levels <= typemax(Int) || throw(ArgumentError(
 			"$(who): an integer `levels` is the number of contour levels and " *
-			"must be ≥ 1; got $(levels).",
+			"must be from 1 to $(typemax(Int)); got $(levels).",
 		))
 		kind = :count
 		count = Int(levels)
@@ -16648,6 +16645,9 @@ function _contour_specs(
 				"$(repr(levels)).",
 			))
 			values = log10.(boundaries)
+			all(i -> values[i] < values[i + 1], 1:(length(values) - 1)) || throw(ArgumentError(
+				"$(who): `levels` must remain distinct after the log10 transform.",
+			))
 		else
 			values = copy(boundaries)
 		end
@@ -16947,71 +16947,30 @@ function _contour_add!(
 		isempty(line) || (base[:line] = attr(; line...))
 		isempty(contours) || (base[:contours] = attr(; contours...))
 		push!(traces, contour(; base...))
-	elseif spec.kind === :per_level
-		for (index, level) in enumerate(spec.values)
-			fields = copy(base)
-			fields[:autocontour] = false
-			level_contours = copy(contours)
-			level_contours[:start] = level
-			level_contours[:end] = level
-			# plotly needs a positive size; start == end gives one level.
-			level_contours[:size] = 1
-			level_line = copy(line)
-			if line_levels
-				# The level's colour from the colour map (G15); the carrier
-				# below draws the colorbar.
-				level_contours[:coloring] = "none"
-				level_line[:color] = level_colours[index]
-				showlabels && (level_contours[:labelfont] = attr(color = level_colours[index]))
-				fields[:showscale] = false
-				# plotly.js lists a contour trace with coloring "none" in the
-				# legend (contour/style_defaults: only other colourings default
-				# `showlegend` to false); the levels are one field, not series.
-				fields[:showlegend] = false
-			end
-			fields[:contours] = attr(; level_contours...)
-			isempty(level_line) || (fields[:line] = attr(; level_line...))
-			if index > 1
-				# One colorbar and one hover label for the whole level set.
-				color.coloraxis === nothing && (fields[:showscale] = false)
-				fields[:hoverinfo] = "skip"
-			end
-			push!(traces, contour(; fields...))
-		end
-	else
+	elseif bands
 		k = length(spec.values) - 1
-		# Values outside the levels take the end bands' colours (fields-04), as
-		# with uniform levels and `plot_heatmap(levels)`: the first and last
-		# bands reach down and up to the data extremes.
-		extent = _cbar_real_extrema(color.values)
 		for band in 1:k
 			fill_colour = band_norm.stops[2 * band - 1][2]
 			lower, upper = spec.values[band], spec.values[band + 1]
-			if extent !== nothing
-				band == 1 && (lower = min(lower, extent[1]))
-				band == k && (upper = max(upper, extent[2]))
+			# Plotly fills the region excluded by the constraint. One-sided
+			# constraints extend the end colours and avoid a degenerate
+			# contour at an exact data extremum.
+			operation, value = if band == 1
+				(">", upper)
+			elseif band == k
+				("<", lower)
+			else
+				("][", [lower, upper])
 			end
-			# plotly shades the region a constraint EXCLUDES, so "][" (keep
-			# values outside the band) fills the band itself.
 			band_contours = Dict{Symbol, Any}(
 				:type => "constraint",
-				:operation => "][",
-				:value => Any[lower, upper],
+				:operation => operation,
+				:value => value,
 			)
-			# Constraint contours draw their lines and labels in the fill colour
-			# by default (labels invisible on their own band); use the colour of
-			# an ordinary contour trace instead.
 			band_line_colour = isempty(line_color) ? _CONTOUR_DEFAULT_LINE_COLOR : line_color
-			if showlabels
-				band_contours[:showlabels] = true
-				band_contours[:labelfont] = attr(color = band_line_colour)
-			end
-			isempty(labelformat) ||
-				(band_contours[:labelformat] = String(labelformat))
 			band_line = Dict{Symbol, Any}(
 				:color => band_line_colour,
-				# No outline between bands unless a line width is requested.
-				:width => linewidth > 0 ? linewidth : 0,
+				:width => showlabels ? 0 : linewidth,
 			)
 			isempty(dash_value) || (band_line[:dash] = dash_value)
 			fields = Dict{Symbol, Any}(
@@ -17033,6 +16992,41 @@ function _contour_add!(
 					(fields[:hovertemplate] = _FIELD2D_LOG_HOVERTEMPLATE)
 			else
 				fields[:hoverinfo] = "skip"
+			end
+			push!(traces, contour(; fields...))
+		end
+	end
+	if spec.kind === :per_level || (bands && showlabels)
+		for (index, level) in enumerate(spec.values)
+			fields = copy(base)
+			fields[:autocontour] = false
+			level_contours = copy(contours)
+			level_contours[:start] = level
+			level_contours[:end] = level
+			# plotly needs a positive size; start == end gives one level.
+			level_contours[:size] = 1
+			level_line = copy(line)
+			if line_levels || bands
+				# The carrier draws the only colorbar. The filled-band
+				# labels sit in a line overlay so later fills cannot cover them.
+				level_colour = bands ? get(line, :color, _CONTOUR_DEFAULT_LINE_COLOR) : level_colours[index]
+				level_contours[:coloring] = "none"
+				level_line[:color] = level_colour
+				showlabels && (level_contours[:labelfont] = attr(color = level_colour))
+				bands && (level_line[:width] = linewidth)
+				fields[:showscale] = false
+				fields[:showlegend] = false
+			end
+			fields[:contours] = attr(; level_contours...)
+			isempty(level_line) || (fields[:line] = attr(; level_line...))
+			if index > 1 || bands
+				# One colorbar and one hover label for the whole level set.
+				color.coloraxis === nothing && (fields[:showscale] = false)
+				fields[:hoverinfo] = "skip"
+			end
+			if bands
+				delete!(fields, :customdata)
+				delete!(fields, :hovertemplate)
 			end
 			push!(traces, contour(; fields...))
 		end
@@ -26623,9 +26617,12 @@ end
 
 # Whether a scatter-map `color` is a vector of numbers (coloured through the
 # colour scale) rather than colour names.
-_map_numeric_color(color) =
-	color isa AbstractVector && !isempty(color) &&
-	all(value -> value isa Real && !(value isa Bool), color)
+function _map_numeric_color(color)
+	color isa AbstractVector && !isempty(color) || return false
+	T = eltype(color)
+	T <: Real && typeintersect(T, Bool) === Union{} && return true
+	return all(value -> value isa Real && !(value isa Bool), color)
+end
 
 # The `layout.geo.scope` and `layout.geo.projection.type` values of plotly's
 # schema (PlotlyBase's bundled one, plotly.js 2.3.0), plus the projection the
@@ -26814,7 +26811,11 @@ function _geo_scatter_trace(
 		:lat => lat,
 	)
 	_require_nonempty_map_data(who, "lon", lon)
+	_require_map_numeric_data(who, "lon", lon)
+	_require_map_numeric_data(who, "lat", lat)
 	_require_map_vector_length(who, "color", color, length(lon))
+	numeric_color = _map_numeric_color(color)
+	marker_color = numeric_color ? color : _color_option(color; who)
 	_require_map_vector_length(
 		who,
 		"marker_size",
@@ -26828,7 +26829,7 @@ function _geo_scatter_trace(
 		minimum = 0,
 	)
 	scale = _map_colorscale(who, colorscale)
-	scale === nothing || _map_numeric_color(color) || throw(ArgumentError(
+	scale === nothing || numeric_color || throw(ArgumentError(
 		"$(who): `colorscale` colours numeric `color` values; pass `color` as " *
 		"one number per point to use it.",
 	))
@@ -26849,11 +26850,8 @@ function _geo_scatter_trace(
 	_map_set!(built, lat, :lat)
 	# The flags plotly.js knows, as for plot_ternary (errors-inputs-13).
 	_map_set!(built, _extended_scatter_mode(who, mode), :mode)
-	if color isa Union{AbstractString, Symbol}
-		text = String(color)
-		isempty(text) || _map_set!(built, text, :marker, :color)
-	elseif color !== nothing
-		_map_set!(built, color, :marker, :color)
+	if marker_color !== nothing && !isempty(marker_color)
+		_map_set!(built, marker_color, :marker, :color)
 	end
 	marker_size === nothing || _map_set!(built, marker_size, :marker, :size)
 	scale === nothing || _map_set!(built, scale, :marker, :colorscale)
@@ -26886,6 +26884,7 @@ function _choropleth_trace(
 		:z => z,
 	)
 	_require_nonempty_map_data(who, "locations", locations)
+	_require_map_numeric_data(who, "z", z)
 	has_geojson = _is_plotly_geojson(geojson)
 	geojson === nothing || has_geojson || throw(ArgumentError(
 		"$(who): `geojson` must be a GeoJSON object (Dict, attr or " *

@@ -3398,7 +3398,9 @@ function _axes_power_number(v::Float64, exponent_needed::Bool; sigdigits::Int = 
 	a = abs(v)
 	(exponent_needed || !(1e-4 <= a < 1e15)) || return _axes_offset_label(v; sigdigits = sigdigits)
 	n = floor(Int, log10(a) + 1e-9)
-	m = round(a / exp10(n); sigdigits = sigdigits)
+	# The decimal power can round to zero for the smallest subnormal value.
+	mantissa = n < -308 ? (a * 1e308) / exp10(n + 308) : a / exp10(n)
+	m = round(mantissa; sigdigits = sigdigits)
 	if m >= 10
 		m /= 10
 		n += 1
@@ -3722,11 +3724,15 @@ function _axes_secondary_xaxis!(
 		:title => attr(text = title_text),
 	)
 	axis_type == "-" || (fields[:type] = axis_type)
-	_cmn_copy_axis_style!(fields, get(layout.fields, t.xkey, nothing))
+	primary = get(layout.fields, t.xkey, nothing)
+	_cmn_copy_axis_style!(fields, primary)
+	# A fitted primary and its overlay must contract toward the same edge.
+	toward = _cmn_mapping_get(primary, :constraintoward)
+	toward === nothing || (fields[:constraintoward] = toward)
 	if stacked
 		# The primary's tick direction and length (so the rows start alike),
 		# with invisible marks and no axis line.
-		primary_ticks = _cmn_mapping_get(get(layout.fields, t.xkey, nothing), :ticks)
+		primary_ticks = _cmn_mapping_get(primary, :ticks)
 		primary_ticks isa AbstractString ? (fields[:ticks] = primary_ticks) : delete!(fields, :ticks)
 		fields[:tickcolor] = "rgba(0,0,0,0)"
 		fields[:showline] = false

@@ -107,6 +107,17 @@ Costs found by the benchmarks (the numbers are those of the recorded run; see
 - an SVG export of a figure with 1e6 markers is slow, because plotly.js draws
   every marker as a DOM node.
 
+Later measurements during 2.0 development found three allocation savings:
+
+- An 8 × 8 grid with a named trace in every cell allocated 27 MB for the last
+  append and 12 MB for a repeated layout pass, down from 52 MB and 25 MB.
+  Both versions produced identical figure JSON.
+- A 1,000 × 1,000 streamline field allocated 7.5 MB with dense `Float64`
+  velocity matrices. The conversion path allocated 23.5 MB for the same
+  field supplied as views, with identical figure JSON.
+- Applying the bundled renderer's compatibility patches allocated 11 MB,
+  down from 230 MB. The patched bundle was byte-identical.
+
 ## Running the benchmarks
 
 ```julia

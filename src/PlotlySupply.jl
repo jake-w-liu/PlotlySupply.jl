@@ -15,8 +15,8 @@ Conventions: field matrices are indexed `U[ix, iy]`, with
 `size(U) == (length(x), length(y))`; ranges on logarithmic axes are data
 values, and `(lo, nothing)` / `(nothing, hi)` fix one end of an axis and
 autorange the other; labels mix text and `\$...\$` math (see
-[`mathtext`](@ref)); colorbars, legends, panel titles and labels take room
-from their own cell, never from a neighbour.
+[`mathtext`](@ref)). The layout allocates space for colorbars, legends,
+panel titles and labels.
 
 The PlotlyBase API (`scatter`, `Layout`, `attr`, `relayout!`, ...),
 `meshgrid` from MeshGrid.jl and `L"..."` from LaTeXStrings.jl are

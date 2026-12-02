@@ -351,6 +351,8 @@ update_xaxes!(sf; row = 1, col = 2, title_text = "x (right cell only)")
 - `Dates.Time` and `Period` coordinates raise an `ArgumentError` (plotly.js
   draws them as equally spaced categories); pass numbers, `Date` or
   `DateTime`.
+- Convert unitful numerical coordinates to a common unit and pass their
+  real-valued magnitudes. Put the unit in the axis label.
 - Box and violin series of one call are grouped only when their positions
   collide.
 - Error-bar magnitudes must be non-negative.
@@ -498,7 +500,8 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
 - Layout-only `update_*` verbs on a `SyncPlot` send `Plotly.relayout` with the
   changed leaves instead of `Plotly.react` of the whole figure (same result).
 - HTML and JSON documents have un-panned 3-D cameras.
-- Exports are deterministic by default (`deterministic = true`).
+- Exports use fixed element IDs and omit creation dates by default
+  (`deterministic = true`). See [Export](export.md) for 3-D rendering details.
 - `redraw!` rebuilds the page from the Julia figure.
 - At Julia exit, the Electron processes PlotlySupply started are closed and
   waited for (scripts take 1 to 4 s longer to exit).

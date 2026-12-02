@@ -1817,50 +1817,46 @@ function _shared_colorbar_constant_ticks(carried, limits)
 	return (settings = settings, title = carried.title, constant = carried.constant)
 end
 
-# The colour norm trace `trace` (slot `slot`) was drawn with (fields-03):
-# `(:levels, boundaries)` for the stepped scale `levels` writes (one colour
-# per band, two stops at each inner boundary, the bar ticked at the
-# boundaries), `(:log, nothing)` for a bar labelled as `colornorm = :log`
-# labels it (`_log_tick_label` at log10 positions), else `(:linear, nothing)`.
-# A trace already bound to a coloraxis is drawn with the axis' scale and bar.
+# The norm a trace was drawn with. Tick labels are presentation: changing
+# them must not change whether sharing an axis can preserve the two scales.
 function _cbar_slot_norm(p::Plot, trace::GenericTrace, slot::_CbarSlot)
-	if slot.coloraxis !== nothing
-		holder = get(p.layout.fields, Symbol(slot.coloraxis), nothing)
-		bar = _cmn_mapping_get(holder, :colorbar)
-	else
+	log = _colour_log_trace(trace, slot)
+	if slot.coloraxis === nothing
 		holder = slot.container === :root ? trace.fields : get(trace.fields, slot.container, nothing)
-		bar = _cbar_slot_bar(trace, slot)
+		limits = _cbar_slot_explicit_limits(p, trace, slot)
+	else
+		holder = get(p.layout.fields, Symbol(slot.coloraxis), nothing)
+		lo = _cmn_mapping_get(holder, :cmin)
+		hi = _cmn_mapping_get(holder, :cmax)
+		limits = _fin_isfinite_real(lo) && _fin_isfinite_real(hi) && lo < hi ? (Float64(lo), Float64(hi)) : nothing
 	end
-	ticks = _cmn_mapping_get(bar, :tickvals)
-	labels = _cmn_mapping_get(bar, :ticktext)
-	numeric(v) = v isa AbstractVector && !isempty(v) && all(x -> x isa Real && !(x isa Bool) && isfinite(x), v)
-	# A log bar labels the decades 0 and 1 "1" and "10", as plotly's log axes
-	# (numerics-11): labels that are all plain numbers ("1", "10" at 0 and 1,
-	# a user's linear bar) mark a log bar only on a trace carrying log10 data.
-	if numeric(ticks) && labels isa AbstractVector && length(labels) == length(ticks) &&
-			all(i -> labels[i] isa AbstractString && labels[i] == _log_tick_label(10.0^Float64(ticks[i])),
-				eachindex(ticks)) &&
-			(any(label -> occursin("<sup>", label), labels) ||
-			 _colour_log_trace(trace, slot))
-		return (:log, nothing)
-	end
-	scale = _cmn_mapping_get(holder, :colorscale)
-	if scale isa AbstractVector && length(scale) >= 4 && numeric(ticks) && length(ticks) >= 2
-		positions = Float64[]
-		for stop in scale
-			(stop isa AbstractVector || stop isa Tuple) && length(stop) == 2 && stop[1] isa Real ||
-				return (:linear, nothing)
-			push!(positions, Float64(stop[1]))
+	edges = _cbar_step_edges(_cmn_mapping_get(holder, :colorscale), limits)
+	edges === nothing && return (log ? :log : :linear, nothing)
+	return (log ? :log_levels : :levels, edges)
+end
+
+# BoundaryNorm has two same-colour stops per band, adjacent bands share
+# their boundary, and the outer stops are 0 and 1. Read its boundaries in
+# colour units from the scale and limits, including a one-band scale.
+function _cbar_step_edges(scale, limits)
+	(scale isa AbstractVector && length(scale) >= 2 && iseven(length(scale)) && limits !== nothing) ||
+		return nothing
+	lo, hi = limits
+	span = hi - lo
+	isfinite(span) && span > 0 || return nothing
+	edges = Float64[lo]
+	pos = 0.0
+	for k in 1:2:(length(scale) - 1)
+		a, b = scale[k], scale[k + 1]
+		for stop in (a, b)
+			((stop isa AbstractVector || stop isa Tuple) && length(stop) == 2 &&
+				_fin_isfinite_real(stop[1])) || return nothing
 		end
-		stepped = any(i -> positions[i] == positions[i + 1], 1:(length(positions) - 1))
-		edges = unique(positions)
-		lo, hi = Float64(first(ticks)), Float64(last(ticks))
-		if stepped && hi > lo && length(edges) == length(ticks) &&
-				all(i -> isapprox(edges[i], (Float64(ticks[i]) - lo) / (hi - lo); atol = 1e-9), eachindex(edges))
-			return (:levels, Float64.(ticks))
-		end
+		a[1] == pos && pos < b[1] <= 1 && isequal(a[2], b[2]) || return nothing
+		pos = Float64(b[1])
+		push!(edges, pos == 1.0 ? hi : lo + pos * span)
 	end
-	return (:linear, nothing)
+	return pos == 1.0 ? edges : nothing
 end
 
 # Members of one shared colour axis must be drawn with one colour norm: the
@@ -1881,8 +1877,9 @@ function _shared_colorbar_check_norms(p::Plot, slots::Vector{_CbarSlot}, who::Ab
 			continue
 		end
 		norm == first_norm && continue
-		describe(n) = n[1] === :levels ? "levels $(n[2])" : n[1] === :log ? "colornorm = :log" :
-			"a continuous linear scale"
+		describe(n) = n[1] === :levels ? "levels $(n[2])" :
+			n[1] === :log_levels ? "logarithmic levels at $(n[2]) (log10 coordinates)" :
+			n[1] === :log ? "colornorm = :log" : "a continuous linear scale"
 		throw(ArgumentError(
 			"$(who): trace $(first_index) is drawn with $(describe(first_norm)) and trace " *
 			"$(slot.index) with $(describe(norm)); one colour axis maps every member through one " *
@@ -2022,7 +2019,10 @@ function _shared_colorbar_apply!(
 	end
 
 	xdomain, ydomain = _cbar_union(regions)
-	placement = _cbar_placement(opts.side, xdomain, ydomain, _CBAR_SHARED_PAD)
+	# A bar owned by a single contour cell is a trace bar. Place it at the
+	# cell default so the room engine moves it with that cell.
+	pad = isempty(bound) && length(regions) == 1 ? _CBAR_CELL_PAD : _CBAR_SHARED_PAD
+	placement = _cbar_placement(opts.side, xdomain, ydomain, pad)
 	extent = opts.side === :right ? ydomain[2] - ydomain[1] : xdomain[2] - xdomain[1]
 	placement[:len] = opts.len * extent
 

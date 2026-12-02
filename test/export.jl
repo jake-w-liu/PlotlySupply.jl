@@ -166,7 +166,7 @@ end
 	err = _ex_err(() -> savefig(plot_scatter(collect(1.0:50_000), rand(50_000)); format = "png", timeout = 0.001))
 	@test err isa ErrorException && occursin("timeout", lowercase(sprint(showerror, err)))
 	@test _ex_png_size(savefig(plot_scatter([1.0, 2.0], [1.0, 2.0]); format = "png", width = 300, height = 200)) == (300, 200)
-	@test_throws ErrorException savefig(plot_scatter(1:2, 1:2); format = "png", width = 17_000, height = 17_000)
+	@test_throws ArgumentError savefig(plot_scatter(1:2, 1:2); format = "png", width = 17_000, height = 17_000)
 	# A PDF export that timed out while printing leaves later PDF exports working.
 	small = plot_scatter(1:3, 1:3)
 	@test startswith(String(savefig(small; format = "pdf")[1:5]), "%PDF-")
@@ -248,14 +248,22 @@ end
 	mktempdir() do dir
 		target = joinpath(dir, "existing.png")
 		write(target, "sentinel")
+		current_window = PlotlySupply._EXPORT_STATE.window
 		for bad in ((width = 9,), (width = 0.1, units = :in), (height = -1,), (height = NaN,), (width = true,),
+				(width = 1e20,), (height = 65535.5,), (width = 20000, height = 20000), (scale = 1e6,),
 				(scale = "2",), (dpi = 300, scale = 2), (dpi = 0,), (units = "in",), (units = :furlong,),
 				(deterministic = 1,), (timeout = 0,), (timeout = Inf,), (background = "notacolour",),
 				(background = "url(javascript:alert(1))",), (fonts = :type3,), (unknown_option = 1,))
 			@test_throws ArgumentError savefig(target, p; bad...)
 		end
 		@test_throws ArgumentError savefig(p; format = "bmp")
+		@test_throws ArgumentError savefig(p; format = 3)
+		@test_throws ArgumentError savefig(IOBuffer(), p; format = false)
+		@test_throws ArgumentError savefig(target, p; format = 1.5)
+		@test_throws ArgumentError savefig(p, [target, joinpath(dir, "out.json")]; width = 1e20)
 		@test read(target, String) == "sentinel" && readdir(dir) == ["existing.png"]
+		@test PlotlySupply._EXPORT_STATE.window === current_window
+		@test PlotlySupply._raster_pixels(65535.49, 1) == 65535
 		# Without Ghostscript, EPS and outlined PDF text are refused up front.
 		withenv("PATH" => dir) do
 			@test occursin("EPS", _ex_err(() -> savefig(p; format = :eps)).msg)
@@ -323,7 +331,7 @@ end
 	# A figure made without a style is exported at 700 x 500 px, also inside with_style.
 	plain = plot_scatter(1:3, 1:3)
 	@test _ex_png_size(with_style(() -> savefig(plain; format = "png"), :ieee)) == (700, 500)
-	# Label text an SVG cannot hold is refused before drawing; a PDF holds it.
+	# SVG and raster files refuse XML-incompatible text in the drawing.
 	mktempdir() do dir
 		bad = plot_scatter(1:3, 1:3; xlabel = "\e[31mred\e[0m")
 		before = _EX_JSON.json(bad)
@@ -334,8 +342,23 @@ end
 		end
 		@test occursin("U+001B", _ex_err(() -> savefig(bad; format = "svg")).msg)
 		@test startswith(String(savefig(bad; format = "pdf")[1:5]), "%PDF") && _EX_JSON.json(bad) == before
+		for (label, code) in (("Back\bspace", "0008"), ("Line\fFeed", "000C"), ("F\ufffe", "FFFE"))
+			invalid = plot_scatter(1:3, 1:3; xlabel = label)
+			for fmt in (:svg, :png)
+				err = _ex_err(() -> savefig(invalid; format = fmt))
+				@test err isa ArgumentError && occursin("U+$code", err.msg)
+			end
+		end
+		# The static drawing does not contain hover-only text or unused data.
+		data = Plot(scatter(x = 1:3, y = 1:3, mode = "markers",
+			hovertext = ["not drawn\x01", "", ""], customdata = ["datum\x02", "", ""]))
+		@test occursin("<svg", String(savefig(data; format = :svg)))
+		@test _ex_png_size(savefig(data; format = :png)) == (700, 500)
+		restyle!(data, 1; mode = "markers+text", texttemplate = "%{customdata}")
+		err = _ex_err(() -> savefig(data; format = :svg))
+		@test err isa ArgumentError && occursin("U+0002", err.msg)
 	end
-	@test occursin("中文", String(savefig(plot_scatter(1:3, 1:3; xlabel = "a\tb", title = "µ, 中文"); format = "svg")))
+	@test occursin("中文", String(savefig(plot_scatter(1:3, 1:3; xlabel = raw"\b" * "a\tb", title = "µ, 中文 😀"); format = "svg")))
 	# Repeated exports of a 2-D journal grid with math are byte-identical.
 	xs = collect(range(-2, 2; length = 21)); ys = collect(range(-1, 1; length = 11))
 	U = [exp(-x^2 - 3y^2) for x in xs, y in ys]

@@ -541,16 +541,6 @@ function _s3_lighting(lighting, who::AbstractString; surface::Bool = false)
 	))
 end
 
-# Data arrays that plotly cannot draw are rejected up front (type-driven, no
-# scan of the values).
-function _s3_check_numeric_array(values, who::AbstractString, name::AbstractString)
-	eltype(values) <: Complex && throw(ArgumentError(
-		"$(who): `$(name)` has complex elements, which plotly cannot draw; pass " *
-		"abs.(v), real.(v), imag.(v) or angle.(v).",
-	))
-	return values
-end
-
 # Boolean masks serialize as JSON true/false, which plotly treats as
 # categories; send them as 0/1 instead. Every 3-D coordinate, vector and value
 # array goes through this (#92). Other arrays are returned as the same object
@@ -5151,7 +5141,7 @@ function _s3_array(values, who::AbstractString, name::AbstractString)
 	values isa AbstractArray || throw(ArgumentError(
 		"$(who): `$(name)` must be an array of numbers; got $(typeof(values)).",
 	))
-	_s3_check_numeric_array(values, who, name)
+	_scat_check_values(values, who, Symbol(name))
 	return values
 end
 
@@ -5781,7 +5771,7 @@ function _s3_scatter3d_trace(
 		values isa AbstractVector || throw(ArgumentError(
 			"$(who): `$(name)` must be a vector (or a vector of per-series vectors); got $(typeof(values)).",
 		))
-		_s3_check_numeric_array(values, who, name)
+		_scat_check_values(values, who, Symbol(name))
 	end
 	count = _s3_check_lengths(who, "x" => x, "y" => y, "z" => z)
 	labels = _s3_point_labels(text, count, who)
@@ -5930,7 +5920,6 @@ function _s3_scatter3d_traces(
 			"$(who): `$(name)` must be a vector (one series) or a vector of vectors (several series); " *
 			"got a $(ndims(values))-dimensional $(typeof(values)).",
 		))
-		eltype(values) <: Complex && _s3_check_numeric_array(values, who, name)
 	end
 	mode === nothing && (mode = "")
 	color = _s3_color_text(color, who, "color")
@@ -7662,7 +7651,7 @@ function _s3_polygons3d_traces(
 			"$(who): `values` must be a vector with one value per face ($(length(polygons))); got " *
 			(values isa AbstractVector ? "$(length(values)) values." : "$(typeof(values))."),
 		))
-		_s3_check_numeric_array(values, who, "values")
+		_scat_check_values(values, who, :values)
 		log_norm = _normalize_colornorm(colornorm, who) === :log
 		auto_limits = _is_auto_range(crange)
 		face_values = values

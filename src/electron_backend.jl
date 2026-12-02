@@ -2285,6 +2285,26 @@ function _apply_plotlybase_setter!(
 		_promote_scalar_titles_on_path!(fields, written)
 		_check_setter_path_containers(fields, written, key, verb)
 	end
+	# PlotlyBase's single-Symbol setter expands the first level of an
+	# attribute mapping without converting its String keys to Symbol. Treat
+	# them as attribute names just as the positional update and nested
+	# setters do, without changing opaque mappings such as labelalias.
+	if value isa PlotlyBase._LikeAssociative &&
+			!PlotlyBase._is_assoc_attr_value(key, value) &&
+			any(k -> !(k isa Symbol), keys(value))
+		normalized = Dict{Symbol,Any}()
+		for (raw_key, child) in value
+			child_key = _setter_path_symbol(raw_key)
+			child_key === nothing && throw(ArgumentError(
+				"$verb: keys in `$key` must be strings or symbols; got $(repr(raw_key)).",
+			))
+			haskey(normalized, child_key) && throw(ArgumentError(
+				"$verb: key `$child_key` occurs twice in `$key`.",
+			))
+			normalized[child_key] = child
+		end
+		value = normalized
+	end
 	setindex!(target, value, key)
 	for written in paths
 		_drop_written_nothing!(fields, written)
@@ -9122,22 +9142,25 @@ const _APPEND_TRACE_MUTATION_SCOPE = (
 
 function PlotlyBase.addtraces!(sp::SyncPlot, traces::AbstractTrace...; kwargs...)
 	_compat_reject_keywords("addtraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_addtraces!(current, traces...)
+		_finalize_with_incoming_traces!(current, traces)
 	end
 end
 
 function PlotlyBase.addtraces!(sp::SyncPlot, i::Int, traces::AbstractTrace...; kwargs...)
 	_compat_reject_keywords("addtraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_addtraces!(current, i, traces...)
+		_finalize_with_incoming_traces!(current, traces)
 	end
 end
 
 function PlotlyBase.deletetraces!(sp::SyncPlot, inds::Int...; kwargs...)
 	_compat_reject_keywords("deletetraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_deletetraces!(current, inds...)
+		_finalize_figure!(current)
 	end
 end
 
@@ -10421,7 +10444,7 @@ function PlotlyBase.addtraces!(p::_RefreshablePlot, traces::AbstractTrace...; kw
 	_compat_reject_keywords("addtraces!", kwargs)
 	return _transactional_full_plot_mutation!(p) do current
 		_do_addtraces!(current, traces...)
-		_finalize_figure!(current)
+		_finalize_with_incoming_traces!(current, traces)
 	end
 end
 
@@ -10435,7 +10458,7 @@ function PlotlyBase.addtraces!(
 	_check_trace_indices("addtraces!", p, (i,); upto = length(p.data) + 1)
 	return _transactional_full_plot_mutation!(p) do current
 		_do_addtraces!(current, i, traces...)
-		_finalize_figure!(current)
+		_finalize_with_incoming_traces!(current, traces)
 	end
 end
 
@@ -11669,6 +11692,8 @@ end
 
 function _export_app_is_alive(app)
 	app === nothing && return false
+	proc = _electron_app_process(app)
+	proc !== nothing && process_exited(proc) && return false
 	if hasproperty(app, :exists)
 		try
 			return getproperty(app, :exists) !== false

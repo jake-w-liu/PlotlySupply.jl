@@ -23,11 +23,11 @@
 # cannot be resynchronised (owed replies that never arrive) is given up: its
 # application is shut down (`_ec_poison!`) and a new one is started on demand.
 
-# Serializes the start of the shared default application: ElectronCall's
-# `default_application` checks and creates without a lock, so concurrent first
-# uses (savefig and to_syncplot in several tasks) each started an Electron
-# process, and all but one stayed unused until exit.
+# Live windows and the export renderer share one application. Keeping it
+# separate from ElectronCall's global default establishes ownership even
+# when other packages are using ElectronCall concurrently.
 const _DEFAULT_ELECTRON_APP_LOCK = ReentrantLock()
+const _DEFAULT_ELECTRON_APP = Ref{Any}(nothing)
 
 # Bound (seconds) on starting Electron for a live window: generous, because a
 # first launch (macOS checks a new binary) or a loaded machine takes many
@@ -37,9 +37,8 @@ const _ELECTRON_START_TIMEOUT_S = 120.0
 """
 	_default_electron_app(ec; timeout_s = _ELECTRON_START_TIMEOUT_S, who = "PlotlySupply")
 
-PlotlySupply's shared Electron application (ElectronCall's default
-application), started at most once even under concurrent first use. A start
-that does not finish within `timeout_s` seconds (Electron cannot start: no
+PlotlySupply's shared Electron application, started once even under concurrent
+first use. A start that does not finish within `timeout_s` seconds (Electron cannot start: no
 display, a broken install) is an error naming `who`, not a hang. An
 application whose connection was given up (`_ec_poisoned`) is not returned.
 """
@@ -48,35 +47,23 @@ function _default_electron_app(
 	timeout_s::Real = _ELECTRON_START_TIMEOUT_S,
 	who::AbstractString = "PlotlySupply",
 )
-	start = if _is_sandboxed_env() && isdefined(ec, :development_config)
-		() -> begin
-			security = Base.invokelatest(() -> ec.development_config())
-			Base.invokelatest(() -> ec.default_application(security))
-		end
-	else
-		() -> Base.invokelatest(() -> ec.default_application())
-	end
-	# The binary ElectronCall starts (`Electron_jll.electron_path`, read when
-	# it starts one): a start that times out stops the process it spawned.
-	binary = if isdefined(ec, :get_electron_binary_cmd)
-		try
-			path = Base.invokelatest(ec.get_electron_binary_cmd)
-			path isa AbstractString ? String(path) : nothing
-		catch
-			nothing
-		end
-	else
-		nothing
-	end
 	lock(_DEFAULT_ELECTRON_APP_LOCK) do
-		app = _bounded_electron_start(start, timeout_s, who; binary = binary)
-		if _ec_poisoned(app)
-			# A given-up application is being shut down; ElectronCall hands
-			# out a new default once the old one no longer `exists`.
-			hasproperty(app, :exists) && (app.exists = false)
-			app = _bounded_electron_start(start, timeout_s, who; binary = binary)
+		app = _DEFAULT_ELECTRON_APP[]
+		_export_app_is_alive(app) && !_ec_poisoned(app) && return app
+		# ElectronCall does not return the process handle until after its
+		# handshake. A unique launch argument lets startup cleanup identify
+		# exactly that process if the handshake fails or is interrupted.
+		launch_argument = "--plotlysupply-launch=" * _next_syncplot_id()
+		args = [launch_argument]
+		start = () -> Base.invokelatest() do
+			if _is_sandboxed_env()
+				return ec.Application(; security = ec.development_config(), additional_electron_args = args)
+			end
+			return ec.Application(; additional_electron_args = args)
 		end
+		app = _bounded_electron_start(start, timeout_s, who; launch_argument)
 		_record_owned_electron_app!(app)
+		_DEFAULT_ELECTRON_APP[] = app
 		return app
 	end
 end
@@ -85,7 +72,7 @@ end
 # libuv's handles of the running child processes (`uv_walk` over Julia's event
 # loop, UV_PROCESS handles): each is the `Base.Process` object Julia created
 # when it spawned that child, so a process found here is one this Julia
-# started (no PID, name or parent matching). Used to stop the Electron
+# started (no PID, executable or parent matching). Used to stop the Electron
 # process of a start that timed out: ElectronCall spawns it inside
 # `Application()` and, when the start is interrupted, rethrows without
 # stopping it (platform-deps-01: hung Electron processes outlived Julia).
@@ -129,64 +116,54 @@ function _live_child_processes()
 	return found
 end
 
-# Stop the Electron processes that a timed-out start spawned: children of this
-# Julia that did not exist before the start (`before`) and run `binary`.
-# SIGTERM first, then SIGKILL, each waited for (bounded).
-function _stop_abandoned_electron_starts!(before, binary::Union{Nothing,String})
-	binary === nothing && return 0
-	stopped = 0
+# Stop only the launch with the exact argument generated for that startup.
+function _stop_abandoned_electron_start!(launch_argument::String)
 	for proc in _live_child_processes()
-		proc in before && continue
 		process_exited(proc) && continue
-		exec = proc.cmd isa Base.Cmd ? proc.cmd.exec : String[]
-		(!isempty(exec) && exec[1] == binary) || continue
+		proc.cmd isa Cmd && launch_argument in proc.cmd.exec || continue
 		kill(proc, Base.SIGTERM)
 		if !_wait_process_exit(proc, _ELECTRON_APP_TERM_TIMEOUT_S)
 			kill(proc, Base.SIGKILL)
 			_wait_process_exit(proc, _ELECTRON_APP_KILL_TIMEOUT_S) ||
 				@warn "PlotlySupply: an Electron process that did not start in time could not be stopped." pid = getpid(proc)
 		end
-		stopped += 1
+		return nothing
 	end
-	return stopped
+	return nothing
 end
 
-# Run `start()`, which starts (or returns) an Electron application, with a
+# Run `start()`, which starts an Electron application, with a
 # bound: ElectronCall's `Application()` waits in `accept` for the new Electron
 # process to connect, forever if the process exited at once (no display) or
-# hangs. On timeout the waiting task is interrupted (ElectronCall then closes
-# its pipe servers), the Electron process it spawned (a new child running
-# `binary`) is stopped, and an error is raised, so the caller's locks are
-# released and Julia stays able to exit with no Electron left behind.
+# hangs. When startup fails or is abandoned, interrupt the launch task
+# (ElectronCall then closes its pipe servers) and stop the owned child.
 function _bounded_electron_start(
 	start,
 	timeout_s::Real,
 	who::AbstractString;
-	binary::Union{Nothing,String} = nothing,
+	launch_argument::String,
 )
 	timeout = Float64(timeout_s)
 	(isfinite(timeout) && timeout > 0) || throw(ArgumentError(
 		"$(who): the Electron start timeout must be a positive finite number of " *
 		"seconds; got $(timeout_s).",
 	))
-	before = binary === nothing ? Base.IdSet{Base.Process}() :
-		Base.IdSet{Base.Process}(_live_child_processes())
 	task = @async start()
-	if timedwait(() -> istaskdone(task), timeout; pollint = 0.05) !== :ok
-		istaskdone(task) || schedule(task, InterruptException(); error = true)
-		timedwait(() -> istaskdone(task), 5.0; pollint = 0.05)
-		_stop_abandoned_electron_starts!(before, binary)
-		error(
+	try
+		timedwait(() -> istaskdone(task), timeout; pollint = 0.05) === :ok || error(
 			"$(who): the Electron renderer did not start within $(timeout) s. Electron " *
 			"needs a display (on a headless Linux machine run Julia under `xvfb-run`) " *
 			"and a working Electron_jll installation.",
 		)
-	end
-	try
 		return fetch(task)
 	catch err
-		err isa TaskFailedException || rethrow()
-		throw(err.task.exception)
+		if !istaskdone(task)
+			schedule(task, InterruptException(); error = true)
+			timedwait(() -> istaskdone(task), 5.0; pollint = 0.05)
+		end
+		_stop_abandoned_electron_start!(launch_argument)
+		err isa TaskFailedException && err.task === task && throw(task.exception)
+		rethrow()
 	end
 end
 
@@ -388,19 +365,19 @@ function _ec_run(ec, target, code::AbstractString)
 		# delivered while the reply is awaited.
 		line = string(command, '\n')
 		state.inflight = line
-		disable_sigint() do
-			try
-				write(app.connection, line)
-				flush(app.connection)
-				state.inflight = nothing
-			catch err
-				err isa Base.IOError || rethrow()
-				app.exists = false
-				throw(Base.invokelatest(() -> ec.CommunicationError("Lost connection to Electron process", err)))
-			end
-		end
 		answered = false
 		try
+			disable_sigint() do
+				try
+					write(app.connection, line)
+					flush(app.connection)
+					state.inflight = nothing
+				catch err
+					err isa Base.IOError || rethrow()
+					app.exists = false
+					throw(Base.invokelatest(() -> ec.CommunicationError("Lost connection to Electron process", err)))
+				end
+			end
 			while true
 				reply = _ec_read_reply(ec, app)
 				tag = _ec_reply_tag(reply)
@@ -412,7 +389,8 @@ function _ec_run(ec, target, code::AbstractString)
 				state.owed = max(state.owed - 1, 0)
 			end
 		finally
-			# Interrupted (or failed) before the reply arrived: it is still owed.
+			# A request interrupted after its write was queued still owes a
+			# reply, even if the write had not finished when the task stopped.
 			answered || (state.owed += 1)
 		end
 	end
@@ -444,6 +422,7 @@ function _ec_native(f, ec, app; who::AbstractString = "PlotlySupply")
 				# Interrupted while waiting: the reader must not go on reading
 				# once the lock is released.
 				istaskdone(reader) || schedule(reader, InterruptException(); error = true)
+				wait(reader; throw = false)
 				rethrow()
 			end
 			if !settled

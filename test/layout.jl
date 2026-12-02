@@ -449,6 +449,89 @@ end
     end
 end
 
+@testset "Insets follow their host in raw plot mutations and export copies" begin
+    sf = subplots(1, 2; sync = false)
+    plot_scatter!(sf, 1:3, [1.0, 2, 3]; row = 1, col = 2)
+    plot_heatmap!(sf, 1:5, 1:4, [a + b for a in 1:5, b in 1:4]; row = 1, col = 1,
+        colorbar_title = "value")
+    k = inset!(sf, (1.05, 0.0, 0.25, 1.0); row = 1, col = 1)
+    plot_scatter!(sf, 1:4, [1.0, 3, 2, 4]; inset = k)
+    inset_key = sf.insets[k].xkey
+    fractions(p) = ((host_lo, host_hi) = _ax(p, :xaxis)[:domain];
+        (_ax(p, inset_key)[:domain] .- host_lo) ./ (host_hi - host_lo))
+    @test fractions(sf.plot) ≈ [1.05, 1.30]
+    before = _json(sf)
+    for (w, h) in ((350, 300), (1400, 500))
+        p = PlotlySupply._finalize_export_copy(sf.plot, (width = w, height = h))
+        @test fractions(p) ≈ [1.05, 1.30]
+    end
+    @test _json(sf) == before
+    deletetraces!(sf, 2)
+    @test fractions(sf.plot) ≈ [1.05, 1.30]
+    @test !PlotlySupply._finalize_figure!(sf)
+
+    remove_inset!(sf, k)
+    @test !haskey(sf.plot.layout.fields, inset_key)
+    k = inset!(sf, (0.15, 0.2, 0.2, 0.3); row = 1, col = 2)
+    @test sf.insets[k].xkey == inset_key
+    @test only(PlotlySupply._fin_insets(sf.plot, nothing)).col == 2
+end
+
+@testset "Resizing keeps room for axes after decorations raise both margins" begin
+    x = range(0, 1; length = 12)
+    ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:3]
+    gx = range(-2, 2; length = 15)
+    sf = subplots(1, 2; sync = false)
+    plot_contour!(sf, gx, gx, [exp(-a^2 - b^2) for a in gx, b in gx]; row = 1, col = 1)
+    plot_scatter!(sf, x, ys; row = 1, col = 2, mode = "lines+markers",
+        legend = ["s1", "s2 a long legend entry name", "s3 a long legend entry name"])
+    xlabel!(sf, "position \$x/\\lambda\$ (normalised)"; row = 1, col = 2)
+    secondary_xaxis!(sf, v -> 2v, v -> v / 2; row = 1, col = 2, title = "twice x")
+    panel_labels!(sf)
+    figsize!(sf, 520, 210)
+    @test _margin(sf, :t) + _margin(sf, :b) <= 210 - PlotlySupply._FIN_MIN_PLOT_PX
+    @test _settled(sf)
+    @test !isempty(savefig(sf; format = "svg"))
+end
+
+@testset "Equal-aspect plots settle their tick room" begin
+    for style in (:default, :publication, :ieee)
+        f = with_style(style) do
+            plot_scatter(1:5, [0.21, 0.66, 0.43, 0.92, 0.35])
+        end
+        axis_equal!(f)
+        xrange!(f, (0, 10))
+        tight_layout!(f)
+        yrange!(f, (-1, 3))
+        @test _settled(f)
+        if style === :default
+            reserved = _margin(f, :r)
+            @test reserved > 4
+            relayout!(f; xaxis_showticklabels = false)
+            PlotlySupply._finalize_figure!(f)
+            @test _settled(f) && _margin(f, :r) < reserved
+        end
+    end
+end
+
+@testset "Container legends share the renderer margin budget" begin
+    sf = with_style(:aps) do
+        f = subplots(3, 2; sync = false)
+        x = 10 .^ range(0, 4; length = 12)
+        plot_scatter!(f, x, [x .^ -1, x .^ -2]; row = 1, col = 2, xscale = "log", yscale = "log",
+            mode = "lines+markers", legend = ["\$h^{-1}\$", "\$h^{-2}\$"])
+        t = range(0, 1; length = 12)
+        plot_scatter!(f, t, [[sin(4v + i) + 0.3i * v + 3i for v in t] for i in 1:3]; row = 2, col = 1,
+            mode = "lines+markers", legend = ["s1 a long legend entry name", "s2", "s3 a long legend entry name"])
+        g = range(-2, 2; length = 15)
+        plot_contour!(f, g, g, [exp(-a^2 - b^2) for a in g, b in g]; row = 3, col = 1)
+        legend_entry!(f, "model"; legend_target = :figure, color = "red")
+        set_legend!(f; legend_target = :figure, position = :outside_left)
+        f
+    end
+    @test !isempty(savefig(sf; format = "svg"))
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)
@@ -485,6 +568,24 @@ end
     @test _dom(p, :yaxis) == domain && (p.current_row, p.current_col) == (1, 1)
     plot_scatter!(p, [1.0, 2.0], [1.0, 2.0]; row = 2, col = 1)
     @test p.plot.data[1][:yaxis] == "y2"
+
+    # Constructor settings return even after a mutation switches legend mode.
+    options = (sync = false, compress = false, per_subplot_legends = false,
+        legend_position = :bottomleft, legend_inset = (0.1, 0.2),
+        legend_bgcolor = "#ffeecc", legend_bordercolor = "#112233", legend_borderwidth = 2)
+    original = subplots(1, 2; options...)
+    reset = subplots(1, 2; options...)
+    subplot_legends!(reset; position = :topright, inset = (0.01, 0.02), frame = false)
+    @test reset.per_subplot_legends
+    purge!(reset)
+    @test !PlotlySupply._fin_compress_grid(reset.plot.layout)
+    for key in PlotlySupply._SUBPLOT_LEGEND_MODE_METADATA_FIELDS
+        @test getproperty(reset, key) == getproperty(original, key)
+    end
+    for grid in (original, reset)
+        plot_scatter!(grid, 1:2, [1, 3]; row = 1, col = 2, legend = "series")
+    end
+    @test _json(reset) == _json(original)
 
     # A figure without a window.
     w = subplots(1, 1; sync = false)

@@ -391,7 +391,10 @@ _ExportTimeoutError(message::String) = _ExportTimeoutError(message, false)
 Base.showerror(io::IO, err::_ExportTimeoutError) = print(io, err.message)
 
 # An unsupported format is invalid user input: `ArgumentError`.
-function _validate_export_format(fmt::AbstractString)
+function _validate_export_format(fmt)
+	fmt isa Union{AbstractString,Symbol} || throw(ArgumentError(
+		"savefig: `format` must be a string or a symbol; got $(repr(fmt)).",
+	))
 	name = lowercase(String(fmt))
 	name == "jpg" && return "jpeg"
 	name == "tif" && return "tiff"
@@ -404,12 +407,11 @@ end
 
 function _filename_export_format(
 	filename::AbstractString,
-	format::Union{Nothing,AbstractString,Symbol},
+	format,
 )
 	ext = lowercase(splitext(filename)[2])
 	inferred = isempty(ext) ? "png" : String(lstrip(ext, '.'))
-	fmt = isnothing(format) ? inferred : String(format)
-	return _validate_export_format(fmt)
+	return _validate_export_format(isnothing(format) ? inferred : format)
 end
 
 function _normalize_export_number(name::Symbol, value)
@@ -636,10 +638,18 @@ end
 
 # Device pixels of a raster export of `fmt`: the layout size times the
 # format's scale, rounded to the nearest pixel.
-_format_pixels(options::_ExportOptions, fmt::AbstractString) = (
-	_raster_pixels(options.width, _format_scale(options, fmt)),
-	_raster_pixels(options.height, _format_scale(options, fmt)),
-)
+function _format_pixels(options::_ExportOptions, fmt::AbstractString)
+	scale = _format_scale(options, fmt)
+	w = _raster_pixels(options.width, scale)
+	h = _raster_pixels(options.height, scale)
+	# Chromium's CanvasRenderingContextHost::IsValidImageSize bounds the
+	# canvas area independently of Skia's per-axis size limit.
+	w <= _MAX_RASTER_AREA ÷ h || throw(ArgumentError(
+		"savefig: the requested $(w) × $(h) px canvas exceeds the renderer's " *
+		"pixel limit; reduce width, height, scale or dpi.",
+	))
+	return (w, h)
+end
 
 # ── savefig: the export copy ─────────────────────────────────────────
 # The caller's figure is never mutated: `tight` runs on a deep copy, and
@@ -891,6 +901,9 @@ end
 # no destination is touched.
 function _prepare_export(p::Plot, formats, kwargs)
 	options = _normalize_export_options(p, kwargs)
+	for fmt in formats
+		fmt in _RASTER_FORMATS && _format_pixels(options, fmt)
+	end
 	"eps" in formats && _ghostscript_command()
 	"pdf" in formats && options.fonts === :outline && _ghostscript_command(; purpose = :outline)
 	wants_renderer = any(in(_RENDERER_FORMATS), formats)
@@ -1204,6 +1217,16 @@ function _fetch_renderer_result(ec, win, total, fmt::String)
 	error("savefig: the rendered $(fmt) image did not arrive in $(max_slices) slices.")
 end
 
+# Check the XML Plotly actually drew. Hover labels and custom data need not
+# be in the SVG, but a text template may draw them. The Unicode regexp
+# permits paired surrogates and reports any forbidden XML 1.0 code point.
+const _SVG_XML_CHAR_CHECK_JS = raw"""
+    const invalid = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(svg);
+    if (invalid) {
+      return {invalidXml: invalid[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')};
+    }
+"""
+
 # Draw the figure once with `Plotly.toImage` on the plain figure object (it
 # lays the figure out in its own hidden div; drawing into the export div
 # first would draw everything twice). svg is returned as the SVG markup, a
@@ -1248,21 +1271,19 @@ $(_EXPORT_RESET_DIV_JS)
       else config.plotGlPixelRatio = 4;
     }
 $(_export_mathjax_js(prepared))    const figure = {data: $(prepared.data_js), layout: layout, config: config};
+    // imageDataOnly returns markup instead of an encoded data URL.
+    const svg = await Plotly.toImage(figure, {
+      format: 'svg', width: $width_js, height: $height_js, scale: $(raster ? "1" : "scale"), imageDataOnly: true
+    });
+$(_SVG_XML_CHAR_CHECK_JS)
 """
 	body = if !raster
-		# imageDataOnly: the SVG markup itself, not plotly.js's
-		# encodeURIComponent data URL, which is up to three times longer.
 		draw * """
-    const result = await Plotly.toImage(figure, {
-      format: 'svg', width: $width_js, height: $height_js, scale: scale, imageDataOnly: true
-    });
+    const result = svg;
 $(_RENDERER_RESULT_HANDOFF_JS)
 """
 	else
 		draw * """
-    const svg = await Plotly.toImage(figure, {
-      format: 'svg', width: $width_js, height: $height_js, scale: 1, imageDataOnly: true
-    });
     const pixelsW = $(_json_js(pixels_w));
     const pixelsH = $(_json_js(pixels_h));
     // Give the SVG an intrinsic size of exactly pixelsW x pixelsH (its viewBox,
@@ -1314,6 +1335,12 @@ $(_RENDERER_RESULT_HANDOFF_JS)
 	js = _guarded_export_script(divid, options.timeout, body)
 	result = _ec_run(ec, win, js)
 	reply = _check_renderer_result(result, "rendering the $(fmt) image")
+	if reply isa AbstractDict && haskey(reply, "invalidXml")
+		throw(ArgumentError(
+			"savefig: the rendered figure contains U+$(reply["invalidXml"]), a character " *
+			"an SVG (and so an svg, png, jpeg or tiff export) cannot hold. Remove it from the figure's text.",
+		))
+	end
 	data_url = reply isa AbstractDict && haskey(reply, "resultLength") ?
 		_fetch_renderer_result(ec, win, reply["resultLength"], fmt) : reply
 	data_url isa AbstractString ||
@@ -2151,114 +2178,6 @@ function _discard_captured_pdfs(captures)
 	return nothing
 end
 
-# ── Text an SVG can hold ─────────────────────────────────────────────
-# XML 1.0 allows tab, newline and carriage return below U+0020 and excludes
-# U+FFFE, U+FFFF and unpaired surrogates. plotly.js writes label text into the
-# SVG as it is, so a label with ESC (an ANSI colour code), BEL, NUL or U+FFFE
-# made an svg export write malformed XML and a png/jpeg/tiff export fail after
-# drawing with "the exported SVG could not be decoded" (exp-08). The renderer
-# payload (the figure's JSON: every text of data and layout) is checked before
-# anything is drawn.
-
-_xml_forbidden_codepoint(cp::UInt32) =
-	(cp < 0x20 && !(cp == 0x09 || cp == 0x0a || cp == 0x0d)) || cp == 0xfffe || cp == 0xffff
-
-function _hex4(bytes, i::Int)
-	value = UInt32(0)
-	for k in i:(i + 3)
-		b = bytes[k]
-		digit = UInt8('0') <= b <= UInt8('9') ? b - UInt8('0') :
-			UInt8('a') <= b <= UInt8('f') ? b - UInt8('a') + 0x0a :
-			UInt8('A') <= b <= UInt8('F') ? b - UInt8('A') + 0x0a : nothing
-		digit === nothing && return nothing
-		value = (value << 4) | UInt32(digit)
-	end
-	return value
-end
-
-# The byte index and code point of the first character in the JSON text
-# `json` that XML cannot hold, or `nothing`. JSON writes control characters as
-# `\\uXXXX` escapes; U+FFFE/U+FFFF appear as their UTF-8 bytes.
-function _xml_forbidden_in_json(json::AbstractString)
-	bytes = codeunits(json)
-	n = length(bytes)
-	i = 1
-	@inbounds while i <= n
-		b = bytes[i]
-		if b == UInt8('\\') && i < n
-			if bytes[i + 1] == UInt8('u') && i + 5 <= n
-				cp = _hex4(bytes, i + 2)
-				if cp !== nothing
-					if 0xd800 <= cp <= 0xdbff
-						low = (i + 11 <= n && bytes[i + 6] == UInt8('\\') && bytes[i + 7] == UInt8('u')) ?
-							_hex4(bytes, i + 8) : nothing
-						(low !== nothing && 0xdc00 <= low <= 0xdfff) || return (i, cp)
-						i += 12
-						continue
-					end
-					(0xdc00 <= cp <= 0xdfff || _xml_forbidden_codepoint(cp)) && return (i, cp)
-				end
-				i += 6
-				continue
-			end
-			i += 2
-			continue
-		elseif b == 0xef && i + 2 <= n && bytes[i + 1] == 0xbf && (bytes[i + 2] == 0xbe || bytes[i + 2] == 0xbf)
-			return (i, bytes[i + 2] == 0xbe ? UInt32(0xfffe) : UInt32(0xffff))
-		end
-		i += 1
-	end
-	return nothing
-end
-
-# The JSON string literal of `json` that contains byte `at`, decoded.
-function _json_string_around(json::AbstractString, at::Int)
-	bytes = codeunits(json)
-	start = at
-	while start > 1
-		start -= 1
-		if bytes[start] == UInt8('"')
-			backslashes = 0
-			k = start - 1
-			while k >= 1 && bytes[k] == UInt8('\\')
-				backslashes += 1
-				k -= 1
-			end
-			iseven(backslashes) && break
-		end
-	end
-	stop = at
-	while stop < length(bytes)
-		stop += 1
-		bytes[stop] == UInt8('\\') && (stop += 1; continue)
-		bytes[stop] == UInt8('"') && break
-	end
-	literal = String(bytes[start:stop])
-	return try
-		PlotlyBase.JSON.parse(literal)
-	catch
-		literal
-	end
-end
-
-function _check_xml_text(prepared::_PreparedRendererExport)
-	for json in (prepared.layout_js, prepared.data_js)
-		found = _xml_forbidden_in_json(json)
-		found === nothing && continue
-		at, cp = found
-		text = _json_string_around(json, at)
-		shown = text isa AbstractString && length(text) > 60 ? first(text, 60) * "…" : text
-		code = "U+" * uppercase(string(cp; base = 16, pad = 4))
-		throw(ArgumentError(
-			"savefig: the text $(repr(shown)) contains $(code), a character an SVG (and " *
-			"so an svg, png, jpeg or tiff export) cannot hold" *
-			(cp == 0x1b ? " (an ANSI colour code? `replace(s, r\"\\e\\[[0-9;]*m\" => \"\")` removes them)" : "") *
-			"; remove it from the figure's text.",
-		))
-	end
-	return nothing
-end
-
 # Produce the bytes of every format in `formats` (each drawn once). Decoding,
 # post-processing and Ghostscript run after the export lock is released.
 function _export_outputs(
@@ -2284,9 +2203,6 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	# svg and the rasters (drawn from the serialized SVG) need text XML can hold.
-	isempty(image_formats) || _check_xml_text(renderer)
-
 	urls, captures = _with_export_window(
 		state;
 		ec = ec,
@@ -2523,7 +2439,7 @@ _export_plot(sp::SyncPlot) = sp.plot
 function _savefig_filename(
 	filename::AbstractString,
 	p::Union{Plot,SyncPlot},
-	format::Union{Nothing,AbstractString,Symbol},
+	format,
 	kwargs;
 	state::_ExportState = _EXPORT_STATE,
 	ec = nothing,
@@ -2642,7 +2558,8 @@ What each file contains:
   size must be at least 10 px (plotly.js's layout minimum).
 - `units::Symbol = :px`: unit of `width`/`height`: `:px` (CSS pixel, 1/96 in),
   `:in`, `:cm`, `:mm` or `:pt` (1/72 in). The pdf/eps page is exact in points
-  for any size; a raster gets the nearest whole number of pixels.
+  for supported sizes. A raster gets the nearest whole number of pixels,
+  within Chromium's limits on each canvas dimension and on the total area.
 - `scale::Real`: uniform magnification. png/jpeg/tiff get `scale` times
   more pixels; svg/pdf/eps get a `scale` times larger page with the same
   layout (text, markers and lines grow with it). Default: 1, except for
@@ -2683,10 +2600,9 @@ What each file contains:
 - `deterministic::Bool = true`: blank the PDF creation/modification dates and
   the EPS creation date, and give SVG/PDF elements fixed ids (`uid`s are set
   on the export copy only). Repeated exports of the same 2-D figure are then
-  byte-identical in every format. The WebGL bitmap of a 3-D scene shows the
-  same picture each time, but a few anti-aliased edge pixels can differ
-  between exports, so the bytes of a figure with a 3-D scene (PDF, EPS and
-  rasters among them) are not guaranteed to match.
+  byte-identical in every format. A 3-D scene embeds a WebGL bitmap in an
+  image export. Anti-aliased edge pixels in that bitmap can vary between
+  exports, so files containing it may differ.
 - `background = nothing`: figure background. `nothing` keeps the figure's own
   colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`)
   sets the paper background; `:transparent` clears the paper, plot-area and
@@ -2710,8 +2626,9 @@ A file is written atomically: the output goes to a temporary file in the same
 directory, which then replaces the destination in one rename. A symbolic link
 is followed and its target replaced, an existing file keeps its permission
 bits, and a new file gets the usual mode for new files (umask applied).
-With several file names every distinct format is rendered once, everything is
-validated before anything is drawn, and the files are published one by one.
+With several file names the options and destinations are validated first.
+Each distinct format is rendered once and the files are published one by one
+after all the outputs are ready.
 
 LaTeX labels are typeset by MathJax 2.7 in the font chosen with
 [`set_default_mathtext!`](@ref)`(; font = ...)`, one of `"Latin-Modern"` (the
@@ -2726,8 +2643,9 @@ upright-regular (the font has no bold glyphs for them; `font = "TeX"` has).
 # Errors
 `ArgumentError` for unknown keywords, invalid values, an unsupported format, a
 missing or unwritable destination directory, or EPS (or `fonts = :outline`
-pdf) without Ghostscript, before anything is drawn or any file is touched;
-`ErrorException` for a renderer failure.
+pdf) without Ghostscript, before anything is drawn or any output file is written.
+SVG and raster captures also raise `ArgumentError` if drawn text contains a
+character XML cannot hold. Renderer failures raise `ErrorException`.
 
 ```julia
 fig = plot_scatter(1:10, rand(10); xlabel = "x", ylabel = "y")
@@ -2742,10 +2660,10 @@ bytes = savefig(fig; format = "svg")
 function savefig(
 	io::IO,
 	p::Plot;
-	format::Union{Nothing,AbstractString,Symbol} = nothing,
+	format = nothing,
 	kwargs...,
 )
-	fmt = _validate_export_format(format === nothing ? "png" : String(format))
+	fmt = _validate_export_format(format === nothing ? "png" : format)
 	prepared = _prepare_savefig(p, fmt, kwargs)
 	return _savefig_prepared(io, p, fmt, prepared)
 end
@@ -2761,7 +2679,7 @@ end
 function savefig(
 	filename::AbstractString,
 	p::Union{Plot,SyncPlot};
-	format::Union{Nothing,AbstractString,Symbol} = nothing,
+	format = nothing,
 	kwargs...,
 )
 	return _savefig_filename(filename, p, format, kwargs)

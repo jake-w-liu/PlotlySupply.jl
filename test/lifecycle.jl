@@ -331,6 +331,29 @@ end
 	close(sp)
 end
 
+@testset "a SyncPlot settles layout after trace membership changes" begin
+	x = [1.0, 2, 3]
+	p = plot_scatter(x, x)
+	incoming = heatmap(x = x, y = x, z = [a + b for a in x, b in x])
+	original_trace = json(incoming)
+	original_plot = json(p)
+	sp, renderer = _lc_syncplot(p; outcomes = Any[ErrorException("draw failure"), "ok"])
+	try
+		@test_throws ErrorException addtraces!(sp, 1, incoming)
+		@test json(p) == original_plot && json(incoming) == original_trace
+		@test addtraces!(sp, 1, incoming) === sp
+		@test p.data[1][:type] == "heatmap" && length(p.data) == 2
+		@test PlotlySupply._finalize_figure!(p) === false
+		@test length(renderer.scripts) == 3
+		@test deletetraces!(sp, 1) === sp
+		@test p.data[1][:type] == "scatter" && length(p.data) == 1
+		@test PlotlySupply._finalize_figure!(p) === false
+		@test length(renderer.scripts) == 4
+	finally
+		close(sp)
+	end
+end
+
 @testset "plot and to_syncplot entry points" begin
 	t1, t2 = scatter(y = [1, 2]), scatter(y = [2, 1])
 	lay = Layout(title = attr(text = "WANTED"))
@@ -545,6 +568,20 @@ end
 	@test_throws InvalidStateException relayout!(sp; title = "closed")
 end
 
+@testset "an interrupted application start settles its launch task" begin
+	launch = Channel{Task}(1)
+	starting = @async PlotlySupply._bounded_electron_start(60, "test";
+			launch_argument = "--plotlysupply-test-" * string(time_ns())) do
+		put!(launch, current_task())
+		wait(Base.Event())
+	end
+	worker = take!(launch)
+	schedule(starting, InterruptException(); error = true)
+	wait(starting; throw = false)
+	@test istaskfailed(starting) && starting.exception isa InterruptException
+	@test istaskdone(worker)
+end
+
 @testset "a session: no backend until the first export, no Electron left at exit" begin
 	mktempdir() do dir
 		script = joinpath(dir, "session.jl")
@@ -558,9 +595,26 @@ end
 		fig = plot_scatter(1:3, [1, 2, 3])
 		savefig(IOBuffer(), fig; format = "html")
 		println("LOADED_BEFORE_EXPORT=", haskey(Base.loaded_modules, backend))
-		savefig(fig, $(repr(png)))
-		EXPORT_PROC[] = PlotlySupply._EXPORT_STATE.app.proc
-		println("SAVED")
+		ec = Base.require(backend)
+		foreign = Base.invokelatest() do
+			PlotlySupply._is_sandboxed_env() ?
+				ec.default_application(ec.development_config()) : ec.default_application()
+		end
+		try
+			savefig(fig, $(repr(png)))
+			owned = PlotlySupply._EXPORT_STATE.app
+			EXPORT_PROC[] = owned.proc
+			sp = to_syncplot(fig; show = false, app = foreign)
+			try
+				println("ISOLATED=", foreign !== owned && sp.window.app === foreign &&
+					!any(a -> a === foreign, PlotlySupply._OWNED_ELECTRON_APPS))
+			finally
+				close(sp)
+			end
+			println("SAVED")
+		finally
+			Base.invokelatest(close, foreign)
+		end
 		""")
 		out, err = joinpath(dir, "out.txt"), joinpath(dir, "err.txt")
 		cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
@@ -573,6 +627,7 @@ end
 		stdout_text, stderr_text = read(out, String), read(err, String)
 		@test child.exitcode == 0
 		@test occursin("LOADED_BEFORE_EXPORT=false", stdout_text) && occursin("SAVED", stdout_text)
+		@test occursin("ISOLATED=true", stdout_text)
 		@test isfile(png)
 		@test occursin("ELECTRON_EXITED=true", stderr_text) && !occursin("Warning", stderr_text)
 	end

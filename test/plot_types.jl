@@ -12,6 +12,10 @@ const _PT_JSON = PlotlySupply.PlotlyBase.JSON
 const _PT_Dates = PlotlySupply.Dates
 const _PT_Colors = PlotlySupply.Colors
 
+struct _PT_NonReal <: Number
+    value::Float64
+end
+
 _pt_plot(fig) = PlotlySupply._plot_obj(fig)
 _pt_has(obj, keys...) = try
     _lookup(obj, keys...)
@@ -681,12 +685,17 @@ end
     # colour bar with ticks at the levels.
     f = plot_contour(x, y, U; levels = [100, 150, 300, 500], colorbar_title = "b")
     bands = [_pt_wire(t) for t in _pt_traces(f, "contour")]
-    @test [b["contours"]["value"] for b in bands] == [[100, 150], [150, 300], [300, 500]]
+    @test [(b["contours"]["operation"], b["contours"]["value"]) for b in bands] ==
+        [(">", 150), ("][", [150, 300]), ("<", 300)]
     @test all(b["contours"]["type"] == "constraint" && b["showlegend"] == false for b in bands)
     @test length(unique(b["fillcolor"] for b in bands)) == 3
     carrier = _pt_wire(only(_pt_traces(f, "scatter")))
     @test carrier["marker"]["cmin"] == 100 && carrier["marker"]["cmax"] == 500
     @test carrier["marker"]["colorbar"]["tickvals"] == [100, 150, 300, 500] && carrier["marker"]["colorbar"]["title"]["text"] == "b"
+    labelled = _pt_traces(plot_contour(x, y, U; levels = [100, 150, 300, 500], showlabels = true), "contour")
+    @test all(!get(t[:contours].fields, :showlabels, false) for t in labelled[1:3])
+    @test [t[:contours][:start] for t in labelled[4:end] if t[:contours][:showlabels]] == [100, 150, 300, 500]
+    @test all(t.fields[:z] === labelled[1].fields[:z] for t in labelled)
     # Uneven line levels: one trace per level in its level's colour.
     levels = [11.0, 13.0, 20.0, 33.0]
     l = plot_contour(_PT_G; levels = levels, coloring = "lines", colorscale = "Viridis", showlabels = true)
@@ -701,8 +710,11 @@ end
     @test o["contours"]["coloring"] == "none" && o["contours"]["showlabels"] == true && o["contours"]["labelformat"] == ".0f"
     @test o["line"] == Dict("color" => "white", "width" => 2, "dash" => "dash") && o["showscale"] == false
     @test collect(plot_contour(U; yscale = "log").data[1][:y]) == 1:3
+    too_many = big(typemax(Int)) + 1
     for bad in ((; levels = 5, ncontours = 5), (; levels = [3, 2]), (; linecolor = "white", coloring = :lines),
-            (; coloring = :stripes), (; dash = "wiggly"), (; linecolor = "notacolour"), (; levels = [1.0], coloring = :fill))
+            (; coloring = :stripes), (; dash = "wiggly"), (; linecolor = "notacolour"), (; levels = [1.0], coloring = :fill),
+            (; levels = too_many), (; ncontours = too_many),
+            (; levels = [1e250, nextfloat(1e250), 1e251], colornorm = :log))
         @test _pt_err(() -> plot_contour(x, y, U; bad...)) isa ArgumentError
     end
     @test _pt_err(() -> plot_contour([0.0, 1, 2, 4, 8], [0.0, 1, 3, 9], U)) isa ArgumentError      # no cell edges
@@ -877,7 +889,11 @@ end
     # NaN marks regions without flow.
     Un = copy(Uu)
     Un[21:41, :] .= NaN
-    @test all(p[1] <= 1e-9 for l in _pt_polylines(plot_streamlines(sx, sy, Un, Vu)) for p in l)
+    paths = _pt_polylines(plot_streamlines(sx, sy, Un, Vu))
+    @test all(p[1] <= 1e-9 for l in paths for p in l)
+    Um = map(v -> isnan(v) ? missing : v, Un)
+    @test _pt_polylines(plot_streamlines(sx, sy, Um, Vu)) == paths
+    @test all(==(1.0), @view(Un[1:20, :])) && all(isnan, @view(Un[21:41, :]))
     # Colour by speed: binned traces and a colour bar over the speeds.
     sp = plot_streamlines(sx, sy, Uv, Vv; colorby = :speed, colorscale = "Viridis", colorbar_title = "|v|")
     cm = _pt_wire(sp.data[end])["marker"]
@@ -1151,6 +1167,18 @@ end
     # v = x on the unit square: the 0.5 level is the line x = 0.5.
     c = plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, _PT_SQX; levels = [0.5]).data[1]
     @test all(==(0.5), c[:x]) && sort(c[:y]) == [0.0, 0.5, 1.0]
+    # Rescaling the values, even over an overflowing span, leaves the geometry.
+    wide = ifelse.(_PT_SQX .== 0, -1e308, 1e308)
+    cross = only(plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, wide; levels = [0.0]).data)
+    @test cross[:x] == c[:x] && cross[:y] == c[:y]
+    auto = plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, wide; levels = 3)
+    @test length(auto.data) == 3 && all(t -> all(0 .< t[:x] .< 1), auto.data)
+    @test length(unique(_pt_line_color(t) for t in auto.data)) == 3
+    tiny = nextfloat(0.0)
+    short = only(plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, 2tiny .* _PT_SQX).data)
+    @test short[:x] == c[:x] && occursin("4.94066×10<sup>−324</sup>", short[:hovertemplate])
+    @test isempty(plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, tiny .* _PT_SQX).data)
+    @test_throws ArgumentError plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, _PT_SQX; levels = big(typemax(Int)) + 1)
     # A peak in the middle gives a closed loop.
     loop = plot_tricontour(_PT_TX, _PT_TY, _PT_TRI, [0.0, 0.0, 0.0, 0.0, 1.0]; levels = [0.5]).data[1]
     @test (loop[:x][1], loop[:y][1]) == (loop[:x][end], loop[:y][end])
@@ -1169,6 +1197,15 @@ end
     small = plot_tricontour(_PT_TX, _PT_TY, _PT_TRI, 1e-6 .* (2 .* _PT_TX .+ 3 .* _PT_TY); showlabels = true, levels = 4)
     @test small.data[end][:text] == ["10<sup>−6</sup>", "2×10<sup>−6</sup>", "3×10<sup>−6</sup>", "4×10<sup>−6</sup>"]
     @test sort(plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, [0.0, 1.0, NaN, 1.0]; levels = [0.5]).data[1][:y]) == [0.0, 0.5]
+    # A triangle lost to a gap cannot widen the plotted range of levels.
+    x = [0.0, 1, 0, 2, 3, 2]
+    y = [0.0, 0, 1, 0, 0, 1]
+    triangles = [1 2 3; 4 5 6]
+    values = [0.0, 1, 2, 1e6, 1e6, NaN]
+    only_valid = plot_tricontour(x, y, triangles, values; levels = 3, mask = [false, true])
+    with_gap = plot_tricontour(x, y, triangles, values; levels = 3)
+    @test length(with_gap.data) == 3
+    @test [t[:hovertemplate] for t in with_gap.data] == [t[:hovertemplate] for t in only_valid.data]
     for (call, needle) in (
             (() -> plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, _PT_SQX; levels = [0.5, 0.2]), "strictly increasing"),
             (() -> plot_tricontour(_PT_SQX, _PT_SQY, _PT_SQTRI, _PT_SQX; levels = 0), "must be >= 1"),
@@ -1293,6 +1330,22 @@ end
         @test startswith(_pt_msg(call), "$(who): `") && occursin("DateTime", _pt_msg(call))
     end
     @test plot_bar([D.Date(2024, 1, 1), D.Date(2024, 1, 2)], [1, 2]) isa Plot
+end
+
+@testset "non-real numeric coordinates cannot become category labels" begin
+    data = _PT_NonReal.([1.0, 4.0, 9.0])
+    x = 1:3
+    for (who, call) in (("plot_scatter", () -> plot_scatter(x, data)),
+            ("plot_bar", () -> plot_bar(x, Any[1.0, data[2], 9.0])),
+            ("plot_histogram", () -> plot_histogram(data)),
+            ("plot_box", () -> plot_box(data)))
+        msg = _pt_msg(call)
+        @test startswith(msg, "$(who): ") && occursin("strip the units", msg)
+    end
+    dates = [_PT_Dates.Date(2024, 1, i) for i in 1:3]
+    categories = ["first", "second", "third"]
+    @test only(plot_scatter(dates, categories).data).fields[:x] === dates
+    @test only(plot_bar(categories, x).data).fields[:x] === categories
 end
 
 @testset "contours over huge spans, marker symbols of plotly.js 2.35.2" begin

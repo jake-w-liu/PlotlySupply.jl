@@ -48,6 +48,10 @@ dpi, a pixel-size export records none):
 `width = 3.5, units = :in, dpi = 300` gives a 1050 px wide image that prints
 3.5 in wide.
 
+Chromium limits a raster canvas to 65,535 pixels along either axis and
+268,435,456 pixels in total. Larger requests raise an `ArgumentError` before
+rendering.
+
 Under a style that carries a physical size (the journal presets, and any
 style registered with a width in inches or millimetres) PNG and JPEG default to
 300 dpi like TIFF when neither `dpi` nor `scale` is given: a 3.5 in `:ieee`
@@ -109,6 +113,8 @@ format. Check a file with `pdffonts figure.pdf`.
 - An unwritable destination directory, an unsupported `format` and an invalid
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` raise an `ArgumentError` before anything is
   drawn.
+- SVG and raster exports reject XML-incompatible characters in drawn text.
+  Hover-only labels and trace data that the drawing doesn't use are allowed.
 - Static exports (PDF, SVG, EPS, PNG, JPEG, TIFF) draw every vertex of a line
   (`line.simplify = false`), so the peaks of a dense curve do not show as
   corners at high resolution; windows and HTML files keep plotly.js' line

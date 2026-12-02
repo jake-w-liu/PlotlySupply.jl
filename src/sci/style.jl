@@ -1301,7 +1301,8 @@ A figure carries the style it was built under (every style but the 1.x
 so `fig = with_style(:ieee) do ... end` followed, after the block, by more
 calls on `fig` gives what the same calls give inside it. A figure without a
 record (built under `:default`) that a mutator changes inside a `with_style`
-block adopts that style from then on.
+block uses that style for subsequent changes. Build the figure inside the
+block to apply a preset to the whole figure.
 
 # Example
 ```julia

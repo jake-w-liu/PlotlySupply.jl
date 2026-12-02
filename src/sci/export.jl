@@ -186,6 +186,11 @@ end
 
 # ── Raster pixel counts ─────────────────────────────────────────────
 
+# Chromium 140's CanvasRenderingContextHost::IsValidImageSize: its Skia
+# dimension limit and its maximum pixel area apply to the 2-D canvas we draw on.
+const _MAX_RASTER_DIMENSION = 65535
+const _MAX_RASTER_AREA = 32768 * 8192
+
 """
 	_raster_pixels(css_px::Real, scale::Real) -> Int
 
@@ -199,6 +204,10 @@ function _raster_pixels(css_px::Real, scale::Real)::Int
 	value = Float64(css_px) * Float64(scale)
 	isfinite(value) && value > 0 ||
 		throw(ArgumentError("savefig: the raster size must be positive and finite; got $(value) px."))
+	value < _MAX_RASTER_DIMENSION + 0.5 || throw(ArgumentError(
+		"savefig: each raster dimension must round to at most $(_MAX_RASTER_DIMENSION) px; " *
+		"got $(value) px. Reduce width, height, scale or dpi.",
+	))
 	return max(1, round(Int, value, RoundNearestTiesUp))
 end
 

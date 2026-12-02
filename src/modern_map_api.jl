@@ -105,6 +105,19 @@ function _require_map_vector_length(
 	return nothing
 end
 
+# Coordinates and weights are numbers in the renderer; nulls and nonfinite
+# numbers mark gaps. Keep the caller's arrays, including their gap values.
+function _require_map_numeric_data(who::AbstractString, name::AbstractString, values::AbstractVector)
+	T = Union{Real, Missing, Nothing}
+	eltype(values) <: T && return nothing
+	for (index, value) in pairs(values)
+		value isa T || throw(ArgumentError(
+			"$(who): `$(name)[$(index)]` must be a real number or a gap; got $(repr(value)).",
+		))
+	end
+	return nothing
+end
+
 # A tile-map `style` (MapLibre `map` or legacy `mapbox` family) is `nothing`
 # (keep / plotly.js default), a nonempty style name or URL, or a nonempty
 # style object. An empty or blank name never finishes loading in plotly.js,
@@ -312,6 +325,7 @@ function _choroplethmap_trace(
 		:z => z,
 	)
 	_require_nonempty_map_data(who, "locations", locations)
+	_require_map_numeric_data(who, "z", z)
 	# plotly.js draws nothing (and reports no error) without usable GeoJSON.
 	_is_plotly_geojson(geojson) || throw(ArgumentError(
 		"$who: `geojson` must be a GeoJSON object (Dict, attr or " *
@@ -329,6 +343,7 @@ function _choroplethmap_trace(
 			length(locations),
 		)
 	end
+	line_color = _color_option(marker_line_color; who, name = "marker_line_color")
 	marker_line_width === nothing || _require_bounded_numeric_option(
 		who,
 		"marker_line_width",
@@ -366,11 +381,8 @@ function _choroplethmap_trace(
 	_map_set!(built, z, :z)
 	isempty(featureidkey) || _map_set!(built, String(featureidkey), :featureidkey)
 	scale === nothing || _map_set!(built, scale, :colorscale)
-	if marker_line_color isa Union{AbstractString, Symbol}
-		text = String(marker_line_color)
-		isempty(text) || _map_set!(built, text, :marker, :line, :color)
-	elseif marker_line_color !== nothing
-		_map_set!(built, marker_line_color, :marker, :line, :color)
+	if line_color !== nothing && !isempty(line_color)
+		_map_set!(built, line_color, :marker, :line, :color)
 	end
 	marker_line_width === nothing ||
 		_map_set!(built, marker_line_width, :marker, :line, :width)
@@ -410,6 +422,9 @@ function _densitymap_trace(
 		)
 	end
 	_require_nonempty_map_data(who, "lon", lon)
+	_require_map_numeric_data(who, "lon", lon)
+	_require_map_numeric_data(who, "lat", lat)
+	z === nothing || _require_map_numeric_data(who, "z", z)
 
 	radius_is_default =
 		radius === nothing ||

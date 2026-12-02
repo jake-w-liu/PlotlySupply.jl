@@ -2040,8 +2040,11 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	# narrowed the cell it was scored on, and it went below the cell and
 	# back; vm-gridleg: three cell legends moved each other's cells). Every
 	# candidate is scored at the inset it is drawn at.
-	rule_keys = Set("legend:" * id for id in auto)
-	xdom, ydom = _lt_box_without_room(plan, d; keys = rule_keys)
+	rule_keys, boxes = get!(plan.memo, :cell_legend_reference) do
+		keys = Set("legend:" * id for id in auto)
+		(keys, _lt_boxes_without_room(plan, keys))
+	end
+	xdom, ydom = boxes[d.area]
 	px = _room_plot_px_without(plan, _LT_OWNER, rule_keys)
 	best = _legend_best_cell_position(plan.p, d.id, xdom, ydom; plot_px = px,
 		current = current in _SCAT_LEGEND_OUTSIDE_POSITIONS ? current : nothing,
@@ -2083,21 +2086,23 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	return true
 end
 
-# The final box of the plot area of decoration `d` as the solve gives it
-# without the room `d` requested (the requests of everything else kept), or
-# without the room of every request of this provider keyed in `keys`. The
-# solve is run again on the plan with `d`'s request left out; the plan's
-# requests and every area's room, writable sides and final box are restored.
-function _lt_box_without_room(plan, d::_LtDecor; keys = nothing)
+# All automatic legends score the same alternative layout. Solve it once
+# with their requests removed, then restore the actual plan.
+function _lt_boxes_without_room(plan, drop)
 	requests = plan.requests
+	slots = get(plan.memo, :aspect_slots, nothing)
 	saved = Dict(key => (copy(a.room), copy(a.writable), a.final) for (key, a) in plan.areas)
-	drop = keys === nothing ? (d.key,) : keys
 	plan.requests = filter(r -> !(r.owner === _LT_OWNER && r.key in drop), requests)
 	try
 		_room_solve!(plan)
-		return _lt_final_box(plan.areas[d.area])
+		return Dict(key => _lt_final_box(a) for (key, a) in plan.areas)
 	finally
 		plan.requests = requests
+		if slots === nothing
+			delete!(plan.memo, :aspect_slots)
+		else
+			plan.memo[:aspect_slots] = slots
+		end
 		for (key, (room, writable, final)) in saved
 			a = plan.areas[key]
 			a.room = room

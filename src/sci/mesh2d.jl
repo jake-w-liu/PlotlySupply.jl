@@ -2617,11 +2617,22 @@ end
 # range holding two multiples of one step holds at least one of the next, so
 # the chosen step always yields between 1 and `n` levels.
 function _mesh2d_nice_levels(lo::Float64, hi::Float64, n::Int)
-	e0 = floor(Int, log10((hi - lo) / n)) - 1
+	nextfloat(lo) < hi || return Float64[]
+	span = hi - lo
+	# Divide in log space so a wide span or subnormal step stays finite.
+	logspan = isfinite(span) ? log10(span) : log10(hi / 2 - lo / 2) + log10(2.0)
+	e0 = floor(Int, logspan - log10(n)) - 1
 	for e in e0:(e0 + 2), m in (1.0, 2.0, 2.5, 5.0)
 		# k * m / 10^-e keeps decimal steps exact (0.1 * 3 would not be).
-		level(k) = e < 0 ? k * m / exp10(-e) : k * m * exp10(e)
+		level(k) = if e < -308
+			k * m * exp10(e + 308) / 1e308
+		elseif e < 0
+			k * m / exp10(-e)
+		else
+			k * m * exp10(e)
+		end
 		step = level(1)
+		isfinite(step) && step > 0 || continue
 		# Multiples beyond 2^53 steps from zero are not representable apart;
 		# such a range is far below the resolution of its own offset.
 		max(abs(lo), abs(hi)) / step < 2.0^53 || break
@@ -2630,11 +2641,24 @@ function _mesh2d_nice_levels(lo::Float64, hi::Float64, n::Int)
 		# Candidates are kmin:kmax minus at most one rounding casualty per
 		# end; skip a step with far too many without materialising them.
 		kmax - kmin + 1 > n + 2 && continue
-		out = Float64[level(k) for k in kmin:kmax if lo < level(k) < hi]
+		out = unique!(Float64[level(k) for k in kmin:kmax if lo < level(k) < hi])
 		length(out) <= n && !isempty(out) && return out
 	end
-	# Only reached when the offset swamps the range: n even levels inside it.
-	return unique!(Float64[lo + (hi - lo) * k / (n + 1) for k in 1:n])
+	# The offset can swamp the step. Rounded levels must still be interior.
+	values = Float64[_mesh2d_lerp(lo, hi, k / (n + 1)) for k in 1:n]
+	return unique!(filter!(v -> lo < v < hi, values))
+end
+
+# Linear interpolation in both directions, with rescaling only when the
+# difference of two finite endpoints cannot be represented.
+function _mesh2d_lerp(a::Float64, b::Float64, t::Float64)
+	span = b - a
+	return isfinite(span) ? a + t * span : (1 - t) * a + t * b
+end
+
+function _mesh2d_fraction(value::Float64, a::Float64, b::Float64)
+	span = b - a
+	return isfinite(span) ? (value - a) / span : (value / 2 - a / 2) / (b / 2 - a / 2)
 end
 
 # Label texts of contour levels (numerics-08): plotly's power format (D21) as
@@ -2646,13 +2670,20 @@ _mesh2d_level_texts(levels::AbstractVector{Float64}) = _axes_distinct_power_tick
 # Contour levels: an integer n gives at most n "nice" levels strictly inside
 # the finite data range (none for a constant field); a vector is used as given
 # (finite, strictly increasing).
-function _mesh2d_contour_levels(levels, v::Vector{Float64}, who::AbstractString)
+function _mesh2d_contour_levels(levels, t::_Mesh2dTri, v::Vector{Float64}, who::AbstractString)
 	if levels isa Integer && !(levels isa Bool)
-		levels >= 1 || throw(ArgumentError("$(who): an integer `levels` is a count and must be >= 1; got $(levels)."))
-		extent = _finite_extrema(v)
-		extent === nothing && return Float64[]
-		lo, hi = extent
-		lo == hi && return Float64[]
+		1 <= levels <= typemax(Int) - 2 || throw(ArgumentError(
+			"$(who): an integer `levels` is a count and must be >= 1 and at most $(typemax(Int) - 2); got $(levels).",
+		))
+		# Only triangles with all three values can draw a contour.
+		lo, hi = Inf, -Inf
+		for i in 1:t.ntri
+			_mesh2d_tri_drawn(t, i) || continue
+			a, b, c = v[t.indices[3i - 2]], v[t.indices[3i - 1]], v[t.indices[3i]]
+			(isfinite(a) && isfinite(b) && isfinite(c)) || continue
+			lo, hi = min(lo, a, b, c), max(hi, a, b, c)
+		end
+		lo < hi || return Float64[]
 		return _mesh2d_nice_levels(lo, hi, Int(levels))
 	end
 	out = _checked_real_vector(levels, who, "levels")
@@ -2682,9 +2713,9 @@ function _mesh2d_contour_lines(t::_Mesh2dTri, v::Vector{Float64}, level::Float64
 		key = edge_key(a, b)
 		id = get(point_id, key, 0)
 		if id == 0
-			s = (level - v[a]) / (v[b] - v[a])
-			push!(px, t.x[a] + s * (t.x[b] - t.x[a]))
-			push!(py, t.y[a] + s * (t.y[b] - t.y[a]))
+			s = _mesh2d_fraction(level, v[a], v[b])
+			push!(px, _mesh2d_lerp(t.x[a], t.x[b], s))
+			push!(py, _mesh2d_lerp(t.y[a], t.y[b], s))
 			push!(pkey, key)
 			id = length(px)
 			point_id[key] = id
@@ -2695,7 +2726,7 @@ function _mesh2d_contour_lines(t::_Mesh2dTri, v::Vector{Float64}, level::Float64
 		_mesh2d_tri_drawn(t, tri) || continue
 		n = (t.indices[3tri - 2], t.indices[3tri - 1], t.indices[3tri])
 		va, vb, vc = v[n[1]], v[n[2]], v[n[3]]
-		(isnan(va) || isnan(vb) || isnan(vc)) && continue
+		(isfinite(va) && isfinite(vb) && isfinite(vc)) || continue
 		above = (va >= level, vb >= level, vc >= level)
 		nabove = count(above)
 		(nabove == 0 || nabove == 3) && continue
@@ -2840,13 +2871,7 @@ function _mesh2d_tricontour_impl!(
 	nnodes = length(tri.x)
 	_mesh2d_check_values(values, nnodes, who, "nodes")
 	v = Float64[_mesh2d_tvalue(val, who, i) for (i, val) in enumerate(values)]
-	# Only nodes of drawn triangles set integer levels.
-	used = falses(nnodes)
-	for i in 1:tri.ntri
-		_mesh2d_tri_drawn(tri, i) || continue
-		used[tri.indices[3i - 2]] = used[tri.indices[3i - 1]] = used[tri.indices[3i]] = true
-	end
-	level_values = _mesh2d_contour_levels(levels, Float64[used[i] ? v[i] : NaN for i in 1:nnodes], who)
+	level_values = _mesh2d_contour_levels(levels, tri, v, who)
 	fixed_color = _mesh2d_color(color, who, "color")
 	line_width = _mesh2d_nonnegative(linewidth, who, "linewidth")
 	# `linewidth = 0`: the style's line width (X10), else 1 px.
@@ -2867,7 +2892,7 @@ function _mesh2d_tricontour_impl!(
 		stops = _mesh2d_stops(colorscale, _mesh2d_layout_source(fig, target), who)
 		lo, hi = limits !== nothing ? (Float64(limits[1]), Float64(limits[2])) :
 			isempty(level_values) ? (0.0, 1.0) : (first(level_values), last(level_values))
-		ts = Float64[hi > lo ? clamp((L - lo) / (hi - lo), 0.0, 1.0) : 0.5 for L in level_values]
+		ts = Float64[hi > lo ? _mesh2d_fraction(clamp(L, lo, hi), lo, hi) : 0.5 for L in level_values]
 		isempty(ts) ? String[] : _sample_colorscale(stops, ts)
 	end
 
@@ -2970,8 +2995,8 @@ mesh edges.
 - `levels = 10`: an integer `n` (at most `n` round levels, the multiples of
   the smallest step `{1, 2, 2.5, 5} x 10^k` that leaves at most `n` of them
   strictly inside the range of the drawn nodes' values, like matplotlib's
-  `MaxNLocator`; none for a constant field) or a strictly increasing vector of
-  levels.
+  `MaxNLocator`; none if no representable value lies between the endpoints)
+  or a strictly increasing vector of levels.
 - `color = ""`: one colour for every level; `""` colours each level from
   `colorscale = "Viridis"` (`""`: the template's scale) by its position in
   `crange` (default: from the lowest to the highest level).

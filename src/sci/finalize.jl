@@ -1527,10 +1527,20 @@ function _fin_title_annotation(layout::Layout, key::AbstractString, side::Symbol
 end
 _fin_right_title_annotation(layout::Layout, key::AbstractString) = _fin_title_annotation(layout, key, :right)
 
-# The insets of a figure as `(row, col, xkey, ykey, xref, yref, xdomain,
-# ydomain)`: the SubplotFigure's records, or, for its plot alone (an export
-# copy), every Cartesian axis pair no subplot grid cell uses whose domains lie
-# inside a grid cell's (that cell is its host).
+# The SubplotFigure's inset hosts also travel with its layout. Raw Plot
+# mutations and export copies have the layout but no SubplotFigure wrapper.
+const _FIN_INSET_HOST_KEY = Symbol("plotlysupply:inset_hosts")
+
+function _fin_sync_inset_hosts!(layout::Layout, insets)
+	hosts = isempty(insets) ? nothing :
+		Dict{Symbol, Vector{Int}}(i.xkey => [i.row, i.col] for i in insets)
+	isequal(_fin_meta_get(layout, _FIN_INSET_HOST_KEY), hosts) && return false
+	return _fin_meta_set!(layout, _FIN_INSET_HOST_KEY, hosts)
+end
+
+# Insets come from the wrapper or from the host recorded on the layout.
+# For older layouts an otherwise unassigned axis pair inside a grid cell
+# can still be recognized by containment.
 function _fin_insets(p::Plot, sf)
 	if sf !== nothing
 		return Any[(row = i.row, col = i.col, xkey = i.xkey, ykey = i.ykey, xref = i.xref, yref = i.yref,
@@ -1553,6 +1563,7 @@ function _fin_insets(p::Plot, sf)
 	end
 	found = Any[]
 	isempty(cells) && return found
+	hosts = _fin_meta_get(layout, _FIN_INSET_HOST_KEY)
 	for (key, axis) in layout.fields
 		(_fin_is_axis_key(key) && String(key)[1] == 'x' && !(key in used) && _fin_is_base_axis(layout, key)) ||
 			continue
@@ -1561,12 +1572,17 @@ function _fin_insets(p::Plot, sf)
 		xd = _layout_axis_domain(layout, key)
 		yd = _layout_axis_domain(layout, ykey)
 		(xd === nothing || yd === nothing) && continue
+		host = _cmn_mapping_get(hosts, key)
 		for (r, c, hx, hy) in cells
 			hxd = _layout_axis_domain(layout, hx)
 			hyd = _layout_axis_domain(layout, hy)
 			(hxd === nothing || hyd === nothing) && continue
-			(xd[1] >= hxd[1] - 1e-9 && xd[2] <= hxd[2] + 1e-9 && yd[1] >= hyd[1] - 1e-9 && yd[2] <= hyd[2] + 1e-9) ||
-				continue
+			if host isa AbstractVector && length(host) == 2
+				isequal(host[1], r) && isequal(host[2], c) || continue
+			else
+				(xd[1] >= hxd[1] - 1e-9 && xd[2] <= hxd[2] + 1e-9 &&
+					yd[1] >= hyd[1] - 1e-9 && yd[2] <= hyd[2] + 1e-9) || continue
+			end
 			push!(found, (row = r, col = c, xkey = key, ykey = ykey, xref = _fin_axis_ref(key),
 				yref = _fin_axis_ref(ykey), xdomain = xd, ydomain = yd))
 			break
@@ -1587,8 +1603,10 @@ end
 const _FIN_INSET_KEY = Symbol("plotlysupply:inset")
 
 function _fin_place_insets!(ctx::_FinContext, plan, fits, updates::Dict{Symbol, Any})
-	isempty(ctx.insets) && return false
 	layout = ctx.p.layout
+	if isempty(ctx.insets)
+		return ctx.sf !== nothing && _fin_meta_set!(layout, _FIN_INSET_KEY, nothing)
+	end
 	raw = _fin_meta_get(layout, _FIN_INSET_KEY)
 	record = Dict{String, Vector{Float64}}()
 	if raw isa AbstractDict
@@ -2657,7 +2675,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	end
 	# The last x tick label at the right paper edge: a margin need like the
 	# decorations' (kept when a raise is given back).
-	over = _fin_tick_overhang_px(p, accs, plan.Wp, W; pending = layout_updates)
+	over = _fin_tick_overhang_px(p, accs, plan.Wp, W; pending = layout_updates, fitted = keys(fits))
 	if over > 0
 		_room_note_margin!(plan, :r, over)
 		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), :r)
@@ -2710,20 +2728,14 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		math_b > have + 0.5 && (layout_updates[:margin_b] = _style_number(ceil(math_b)))
 	end
 	_room_margin_updates!(plan)
-	# A raised margin shrinks the plot area this pass solved for.
-	margin = get(layout.fields, :margin, nothing)
-	raised = any(letter -> begin
-		value = get(layout_updates, Symbol(:margin_, letter), nothing)
-		have = _cmn_mapping_get(margin, letter)
-		_fin_isfinite_real(value) && (!_fin_isfinite_real(have) || value > have)
-	end, (:l, :r, :t, :b))
 	# What polar and ternary subplots need outside their discs is kept too
 	# (`_fin_domain_margin_needs`).
 	for (letter, px) in _fin_domain_margin_needs(p, H, W)
 		_room_note_margin!(plan, letter, px)
 	end
-	_fin_cap_margin_sum!(layout, layout_updates, W, H)
 	wrote |= _room_settle_margins!(plan)
+	# A margin change resizes the plot area this pass solved for.
+	margin_changed = any(k -> haskey(layout_updates, k), (:margin_l, :margin_r, :margin_t, :margin_b))
 	if annotations !== nothing
 		_fin_same_annotations(get(layout.fields, :annotations, nothing), annotations) ||
 			(layout_updates[:annotations] = annotations)
@@ -2731,7 +2743,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	wrote |= _fin_relayout!(ctx, layout_updates)
 	wrote |= _fin_thin_bar_ticks!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_place_figure_annotations!(ctx, accs, W, H; margins = _fin_drawn_margins(plan))
-	return wrote, restart && (raised || wrapped)
+	return wrote, restart && (margin_changed || wrapped)
 end
 
 # The plot size (px) explicit margins leave at least: plotly.js 2.35.2's own
@@ -2743,18 +2755,20 @@ end
 # top 67 + bottom 193 px). At most half the figure on a smaller one.
 const _FIN_MIN_PLOT_PX = 64.0
 
-# Lowers the margins on opposite sides, one of which `updates` queues, that
+# Lowers the margins on opposite sides, if queued or owned by the engine, that
 # leave the plot less than `_FIN_MIN_PLOT_PX` of the figure's `W` x `H` px:
 # the queued ones, in proportion, to whole px (a side left to plotly, unset,
 # counts with plotly's default). What they were raised for no longer fits beside
 # the plot: it is drawn over it rather than the export failing.
-function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::Float64, H::Float64)
+function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::Float64, H::Float64;
+		owned = nothing)
 	margin = get(layout.fields, :margin, nothing)
 	base = _fin_margins_base(layout)
 	for (a, b, extent, floor_key) in ((:l, :r, W, :minreducedwidth), (:t, :b, H, :minreducedheight))
 		ka, kb = Symbol(:margin_, a), Symbol(:margin_, b)
-		# Only a pair this pass raises: margins as they are are someone's.
-		(haskey(updates, ka) || haskey(updates, kb)) || continue
+		adjust_a = haskey(updates, ka) || (owned !== nothing && haskey(owned, a))
+		adjust_b = haskey(updates, kb) || (owned !== nothing && haskey(owned, b))
+		(adjust_a || adjust_b) || continue
 		value(key, letter) = begin
 			queued = get(updates, key, nothing)
 			_fin_isfinite_real(queued) && return Float64(queued)
@@ -2765,15 +2779,26 @@ function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::
 		least = get(layout.fields, floor_key, nothing)
 		least = _fin_isfinite_real(least) && least > 0 ? Float64(least) : _FIN_MIN_PLOT_PX
 		limit = extent - min(least, extent / 2)
+		qa = adjust_a ? va : 0.0
+		qb = adjust_b ? vb : 0.0
+		if owned !== nothing
+			ba = min(va, get(owned, a, getfield(base, a)))
+			bb = min(vb, get(owned, b, getfield(base, b)))
+			# Prefer the constructor's or user's margins when they leave a
+			# drawable area. Distribute the reduction across our raises.
+			if ba + bb <= extent - 2
+				limit = max(limit, ba + bb)
+				qa = adjust_a ? va - ba : 0.0
+				qb = adjust_b ? vb - bb : 0.0
+			end
+		end
 		excess = va + vb - limit
 		excess > 0 || continue
-		# Taken from the sides this pass raises, in proportion to them.
-		qa = haskey(updates, ka) ? va : 0.0
-		qb = haskey(updates, kb) ? vb : 0.0
+		qa + qb > 0 || continue
 		share = min(excess / (qa + qb), 1.0)
 		for (key, letter, v, q) in ((ka, a, va, qa), (kb, b, vb, qb))
 			q > 0 || continue
-			capped = floor(v - q * share)
+			capped = max(v - q, floor(v - q * share))
 			# Capped back to the margin the figure has: nothing to write (a
 			# rewrite of the same value on every pass left a small figure
 			# with a bottom colorbar never settled).
@@ -5265,26 +5290,28 @@ function _room_settle_margins!(plan::_RoomPlan)
 	layout = plan.layout
 	record = _room_margin_record(layout)
 	need = get(plan.memo, :margin_need, Dict{Symbol, Float64}())
-	margin = get(layout.fields, :margin, nothing)
+	have = _fin_margins_base(layout)
+	owned = Dict{Symbol, Float64}()
+	for (letter, (base, previous)) in record
+		current = getfield(have, letter)
+		abs(current - previous) <= 0.5 || continue
+		owned[letter] = base
+		key = Symbol(:margin_, letter)
+		haskey(plan.updates, key) && continue
+		want = max(base, ceil(get(need, letter, 0.0)))
+		want < current - 0.5 && (plan.updates[key] = _style_number(want))
+	end
+	# A resize can make two margins that were already raised consume the
+	# whole page. Cap them together with this pass's changes before recording
+	# what was actually written, so later passes can still give back the room.
+	_fin_cap_margin_sum!(layout, plan.updates, plan.W, plan.H; owned)
 	new = Dict{Symbol, NTuple{2, Float64}}()
 	for letter in (:l, :r, :t, :b)
 		key = Symbol(:margin_, letter)
-		current = _cmn_mapping_get(margin, letter)
-		have = _fin_isfinite_real(current) ? Float64(current) : getfield(_fin_margins_base(layout), letter)
-		rec = get(record, letter, nothing)
-		owned = rec !== nothing && abs(have - rec[2]) <= 0.5
-		queued = get(plan.updates, key, nothing)
-		if _fin_isfinite_real(queued) && Float64(queued) > have + 0.5
-			new[letter] = (owned ? rec[1] : have, Float64(queued))
-		elseif owned
-			want = max(rec[1], ceil(get(need, letter, 0.0)))
-			if want < have - 0.5
-				plan.updates[key] = _style_number(want)
-				want > rec[1] + 0.5 && (new[letter] = (rec[1], want))
-			else
-				new[letter] = rec
-			end
-		end
+		current = getfield(have, letter)
+		base = get(owned, letter, current)
+		proposed = get(plan.updates, key, current)
+		abs(proposed - base) > 0.5 && (new[letter] = (base, Float64(proposed)))
 	end
 	new == record && return false
 	value = isempty(new) ? nothing : Dict{Any, Any}(letter => Float64[v[1], v[2]] for (letter, v) in new)
@@ -6421,18 +6448,24 @@ function _finalize_figure!(fig; live = nothing, size = nothing, strict::Bool = f
 	return _fin_run!(fig, live, size, false; strict = strict)
 end
 
+# Raw addtraces! inserts caller-owned traces into an already staged model.
+# A colorbar write gets its own copy. These traces are new to this figure.
+_finalize_with_incoming_traces!(fig, traces) =
+	_fin_run!(fig, traces, nothing, true; before = nothing)
+
 # Colour ranges are scanned once per run (Z83, `_cbar_with_extrema_memo`).
 # The run reads the style the figure carries (K1): its sizes, margins and
 # decade-tick rule never depend on the style active when it runs.
-_fin_run!(fig, live, size, clone_readonly::Bool; strict::Bool = false) = _with_figure_style(fig) do
-	_cbar_with_extrema_memo(() -> _fin_run_scoped!(fig, live, size, clone_readonly, strict))
+_fin_run!(fig, live, size, clone_readonly::Bool; strict::Bool = false, before = live) = _with_figure_style(fig) do
+	_cbar_with_extrema_memo(() -> _fin_run_scoped!(fig, live, size, clone_readonly, strict; before))
 end
 
-function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = false)
-	ctx = _fin_context(fig, live, size, clone_readonly; strict = strict)
+function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = false; before = live)
+	ctx = _fin_context(fig, live, size, clone_readonly; strict, before)
 	p = ctx.p
 	# `strict` is the append-only fast path (`_transactional_high_level_plot_mutation!`).
 	strict && _fin_own_meta!(p.layout)
+	hosts_written = ctx.sf !== nothing && _fin_sync_inset_hosts!(p.layout, ctx.insets)
 	updates = _fin_match_group_updates(p.layout, p.data)
 	orphans = _fin_orphan_cbar_titles(p)
 	orphans === nothing || (updates[:annotations] = orphans)
@@ -6487,7 +6520,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# M5: 3-D scenes are framed for the final domains and margins, at the
 	# export size when there is one (scene3d.jl; layout writes only).
 	_s3_finalize_scenes!(p, ctx.size) && (wrote = true)
-	return wrote
+	return wrote || hosts_written
 end
 
 # Font size (px) of the labels a polar or ternary subplot draws outside its
@@ -6722,7 +6755,8 @@ end
 # instead, a margin sized for the domain of the pass before gave a 1 px step
 # a round, a :nature pair with a panel title going 6 -> 5 -> 4 px past
 # `_FIN_FIT_ROUNDS`).
-function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64; pending::AbstractDict = Dict{Symbol, Any}())
+function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64;
+		pending::AbstractDict = Dict{Symbol, Any}(), fitted = ())
 	layout = p.layout
 	_fin_isfinite_real(_cmn_mapping_get(get(layout.fields, :margin, nothing), :r)) || return 0.0
 	Wp = max(Wp, 1.0)
@@ -6796,8 +6830,14 @@ function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64; pending::
 			chars = _fin_number_chars(tick, decimals) + extra
 		end
 		distance = abs(right - tick) / (hi - lo) * len
-		over = chars * 0.6 * tickfont / 2 - distance - gap
-		over > 0 && (need = max(need, over + 1))
+		over_at_edge = chars * 0.6 * tickfont / 2 - distance
+		over_at_edge > gap || continue
+		# The equal-aspect fit can move its box right when the margin shrinks.
+		# Once the label reaches the margin, reserve its overhang at the edge
+		# so handing back a pixel cannot move the same label into that pixel
+		# again. A label wholly within the plot area still needs no margin.
+		over = any(pair -> pair[1] === key, fitted) ? over_at_edge : over_at_edge - gap
+		need = max(need, over + 1)
 	end
 	return min(need, _TIGHT_MAX_MARGIN_FRACTION * W)
 end
@@ -6808,7 +6848,7 @@ const _FIN_FIT_ROUNDS = 4
 const _FIN_LAST_ROUNDS = Ref(0)
 
 # The `_FinContext` of a finalize run (see `_fin_run!`).
-function _fin_context(fig, live, size, clone_readonly::Bool; strict::Bool = false)
+function _fin_context(fig, live, size, clone_readonly::Bool; strict::Bool = false, before = live)
 	p = fig isa SubplotFigure ? _plot_obj(getfield(fig, :fig)) : _plot_obj(fig)
 	target = fig isa SubplotFigure ? getfield(fig, :fig) : fig
 	readonly = live === nothing ? nothing : Base.IdSet{Any}(live)
@@ -6828,7 +6868,7 @@ function _fin_context(fig, live, size, clone_readonly::Bool; strict::Bool = fals
 		host === nothing || push!(hosts, _fin_axis_key(host.key))
 	end
 	return _FinContext(target, p, sf, readonly, clone_readonly, checked_size,
-		live === nothing ? nothing : collect(Any, live), insets, hosts, Ref{Any}(nothing), Set{Int}(),
+		before === nothing ? nothing : collect(Any, before), insets, hosts, Ref{Any}(nothing), Set{Int}(),
 		strict && readonly !== nothing && !clone_readonly, Dict{Symbol, Set{String}}(), Dict{Any, Any}())
 end
 

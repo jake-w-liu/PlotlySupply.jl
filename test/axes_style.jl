@@ -416,6 +416,10 @@ end
 end
 
 @testset "secondary_xaxis!" begin
+	fitted = plot_heatmap(1.0:5, 1.0:4, [x + y for x in 1.0:5, y in 1.0:4]; equalar = true)
+	secondary_xaxis!(fitted, x -> 2x, x -> x / 2)
+	@test _a_ax(fitted, :xaxis2, :constraintoward) == "right"
+	@test _A._finalize_figure!(fitted) === false
 	c = 299792.458
 	λ = collect(400.0:5:700.0)
 	fig = plot_scatter(λ, exp.(-((λ .- 550) ./ 60) .^ 2))

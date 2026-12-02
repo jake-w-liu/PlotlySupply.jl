@@ -45,6 +45,9 @@ closed, even when no variable refers to it any more. A hidden window
 collected. At Julia exit the Electron processes PlotlySupply started are
 closed.
 
+PlotlySupply's own windows and static exports share one Electron application.
+An application you pass as `app` stays under your control.
+
 A closed window ends editing of its figure: every mutator on the `SyncPlot`
 (`xlabel!`, `plot_scatter!`, `relayout!`, ...), and on a `subplots(...)` grid
 made with the default `sync = true`, throws `InvalidStateException("SyncPlot

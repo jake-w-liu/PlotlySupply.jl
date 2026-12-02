@@ -130,9 +130,7 @@ get(ENV, "PLOTLYSUPPLY_TEST_GALLERY", "") == "1" && @testset "gallery scripts ru
     scripts = sort!(filter(f -> endswith(f, ".jl") && f != "runall.jl", readdir(gallery)))
     args0 = copy(ARGS)
     mktempdir() do out
-        status = redirect_stdout(devnull) do
-            Base.invokelatest(runner.run_gallery, String[out]; render = false)
-        end
+        status = Base.invokelatest(runner.run_gallery, String[out]; render = false)
         @test status == 0
         @test sort(filter(endswith(".png"), readdir(out))) == [f[1:end-3] * ".png" for f in scripts]
         # A finished figure is settled: finalizing it again (as savefig does) changes nothing.
@@ -335,19 +333,19 @@ end
 _rplot(f) = f isa SubplotFigure ? f.plot : f isa SyncPlot ? f.plot : f
 _shapes(f) = get(_rplot(f).layout.fields, :shapes, Any[])
 _annots(f) = get(_rplot(f).layout.fields, :annotations, Any[])
-_json(f) = PlotlySupply.PlotlyBase.JSON.json(_rplot(f))
+_ref_json(f) = PlotlySupply.PlotlyBase.JSON.json(_rplot(f))
 _path_points(p) = [parse.(Float64, split(m.captures[1], ",")) for m in eachmatch(r"[ML]([^ ]+)", p)]
 _refs(s) = (_rf(s, :xref), _rf(s, :yref))
 
 # An ArgumentError whose message contains `needle`, and the figure unchanged.
 function _rejects(f, fig, needle)
-    before = _json(fig)
+    before = _ref_json(fig)
     err = try
         f(); nothing
     catch e
         e
     end
-    return err isa ArgumentError && occursin(needle, err.msg) && _json(fig) == before
+    return err isa ArgumentError && occursin(needle, err.msg) && _ref_json(fig) == before
 end
 
 @testset "hline!/vline!" begin

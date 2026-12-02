@@ -34,9 +34,9 @@ end
 @doc """
 `addtraces!(fig, traces...)`: the PlotlyBase verb. On a [`SyncPlot`](@ref) the
 traces are added to the Julia figure and the open window in one transaction
-(an `InvalidStateException` once the window is closed); on a
-[`SubplotFigure`](@ref) the traces go to the figure as given (use `row`/`col`
-mutators such as [`plot_scatter!`](@ref) to draw into a cell).
+(an `InvalidStateException` once the window is closed). On a
+[`SubplotFigure`](@ref) traces are routed to the active cell, or to the cell
+selected with `row` and `col`.
 """ PlotlyBase.addtraces!
 
 @doc """

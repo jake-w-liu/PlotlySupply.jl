@@ -188,6 +188,24 @@ const _PLOTLYJS_CONTOUR_GAP_LABEL_SEAM =
 	raw"""for(var n=Math.min(Math.ceil(t.len/B),g.LABELMAX),a=0;a<n;a++){var o=e.findBestTextLocation(this,t,r,x,R);if(!o)break;e.addLabelData(o,r,x,v)}}))})),b.remove(),e.drawLabels(y,x,o,m,p?v:null)}"""
 const _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT =
 	raw"""for(var n=Math.min(Math.ceil(t.len/B),g.LABELMAX),a=0,_rt=0;a<n;a++){var o=e.findBestTextLocation(this,t,r,x,R);if(!o)break;if(s._psGap&&s._psGap(o.x,o.y,o.theta,r.width,r.height)){e.addLabelData(o,r,x,[]),x[x.length-1]._psGap=1,_rt++<2*n&&a--;continue}e.addLabelData(o,r,x,v)}}))})),b.remove(),s._psGap&&(s._psGap.el.parentNode&&s._psGap.el.parentNode.removeChild(s._psGap.el),s._psGap=null,x=x.filter((function(t){return!t._psGap}))),e.drawLabels(y,x,o,m,p?v:null)}"""
+# plots.js doAutoMargin caps the paper-coordinate pushes, then adds the
+# space reserved by container-coordinate legends. The two can consume more
+# than the whole plot: at :aps width 325, MathJax and several legends left
+# l=216 and r=120. Charge the reserved space against the same budget, and
+# cap the reservations themselves when no space for the pushes is left.
+const _PLOTLYJS_AUTO_MARGIN_RESERVE_SEAM =
+	raw"""J=Math.max(0,r-X),K=Math.max(0,n-$);if(J){var Q=(u+f)/J;Q>1&&(u/=Q,f/=Q)}if(K){var tt=(m+p)/K;tt>1&&(m/=tt,p/=tt)}"""
+const _PLOTLYJS_AUTO_MARGIN_RESERVE_REPLACEMENT = raw"""J=Math.max(0,r-X),K=Math.max(0,n-$);
+var _psReservedW=s.l+s.r,_psReservedH=s.t+s.b;
+if(_psReservedW>0){
+  if(_psReservedW>=J){s.l*=J/_psReservedW;s.r*=J/_psReservedW;u=f=J=0}
+  else J-=_psReservedW;
+}
+if(_psReservedH>0){
+  if(_psReservedH>=K){s.t*=K/_psReservedH;s.b*=K/_psReservedH;m=p=K=0}
+  else K-=_psReservedH;
+}
+if(J){var Q=(u+f)/J;Q>1&&(u/=Q,f/=Q)}if(K){var tt=(m+p)/K;tt>1&&(m/=tt,p/=tt)}"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_MATH_FONT_SEAM => _PLOTLYJS_MATH_FONT_REPLACEMENT,
 	_PLOTLYJS_MATH_SIZE_SEAM => _PLOTLYJS_MATH_SIZE_REPLACEMENT,
@@ -206,6 +224,7 @@ const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_CONTOUR_GAP_CLIP_SEAM => _PLOTLYJS_CONTOUR_GAP_CLIP_REPLACEMENT,
 	_PLOTLYJS_CONTOUR_GAP_TEST_SEAM => _PLOTLYJS_CONTOUR_GAP_TEST_REPLACEMENT,
 	_PLOTLYJS_CONTOUR_GAP_LABEL_SEAM => _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT,
+	_PLOTLYJS_AUTO_MARGIN_RESERVE_SEAM => _PLOTLYJS_AUTO_MARGIN_RESERVE_REPLACEMENT,
 	_PLOTLYJS_SVG_QUOTE_TRANSFORMS...,
 )
 
@@ -253,16 +272,18 @@ _plotlyjs_file_digest(path::AbstractString) =
 _remove_plotlyjs_compat_directory(path) = rm(path; recursive = true, force = true)
 
 function _patch_plotlyjs_math_fonts(source::AbstractString)
-	patched = source
-	for (needle, replacement) in _PLOTLYJS_COMPAT_TRANSFORMS
-		count(needle, patched) == 1 || error("Plotly.js compatibility seam must occur exactly once")
-		patched = replace(patched, needle => replacement; count = 1)
+	transforms = _PLOTLYJS_COMPAT_TRANSFORMS
+	for (needle, _) in transforms
+		count(needle, source) == 1 || error("Plotly.js compatibility seam must occur exactly once")
 	end
-	restored = patched
-	for (needle, replacement) in reverse(_PLOTLYJS_COMPAT_TRANSFORMS)
-		count(replacement, restored) == 1 || error("Plotly.js compatibility inverse seam must occur exactly once")
-		restored = replace(restored, replacement => needle; count = 1)
+	# Replace all disjoint seams in one pass to avoid copying the bundle once
+	# per patch. The inverse proves that the patches replaced only the seams.
+	patched = replace(source, transforms...)
+	for (_, replacement) in transforms
+		count(replacement, patched) == 1 || error("Plotly.js compatibility inverse seam must occur exactly once")
 	end
+	inverse = map(p -> last(p) => first(p), transforms)
+	restored = replace(patched, inverse...)
 	restored == source || error("Plotly.js compatibility inverse did not restore the source")
 	return patched
 end

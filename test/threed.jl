@@ -183,6 +183,12 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		end
 		@test_throws ArgumentError plot_scatter3d(1:3, 1:2, 1:3)
 		@test_throws ArgumentError plot_scatter3d(1:3, 1:3, [1.0im, 2, 3])
+		@test _t3throws(() -> plot_scatter3d(Day.(1:3), 1:3, 1:3), "plot_scatter3d: `x` holds Day")
+		@test _t3throws(() -> plot_scatter3d(1:3, 1:3, Any[1.0, 2.0im, 3.0]), "plot_scatter3d: `z` holds complex")
+		@test _t3throws(() -> plot_surface(reshape(Any[1.0, 2.0, 3.0, 4.0im], 2, 2)), "holds complex")
+		@test _t3atomic(mm, () -> plot_scatter3d!(mm, [1:3, 4:6], [1:3, 4:6], [1:3, Any[4.0, Time(5), 6.0]]))
+		dates = [Date(2020, 1, k) for k in 1:3]
+		@test only(plot_scatter3d(dates, 1:3, 1:3).data).fields[:x] === dates
 		@test _t3throws(() -> plot_scatter3d([1.0 2 3]', [1.0 2 3]', [1.0 2 3]'), "plot_scatter3d: ")   # not a MethodError
 		@test _t3atomic(mm, () -> plot_scatter3d!(mm, 1:3, 1:3, 1:3; zrange = [1]))
 		@test _t3throws(() -> plot_scatter3d!(mm, 1:2, 1:2, 1:2; show = true), "plot_scatter3d!: `show` is a constructor keyword")

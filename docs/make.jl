@@ -1,6 +1,9 @@
 using Documenter
 using PlotlySupply
 
+_is_upstream_trace(binding) = binding isa Function &&
+	parentmodule(binding) === PlotlyBase && nameof(binding) in PlotlyBase._TRACE_TYPES
+
 # The manual, in navigation order. Every page under docs/src is listed exactly
 # once; Documenter's strict build (warnonly = false) fails on a page that exists
 # but is missing here, and on one listed here that does not exist.
@@ -28,7 +31,10 @@ const PAGES = Any[
 	"Coming from matplotlib" => "matplotlib.md",
 	"Migrating from 1.x" => "migration.md",
 	"API reference" => "api.md",
-	"Re-exported API (PlotlyJS compatibility)" => "compat.md",
+	"PlotlyJS compatibility" => [
+		"Re-exported API" => "compat.md",
+		"Trace constructors" => "compat-traces.md",
+	],
 ]
 
 makedocs(
@@ -41,8 +47,8 @@ makedocs(
 		# The search index of the complete manual is about 660 KiB, over the 500 KiB
 		# default warning limit; the pages are one reference manual, not a size problem.
 		search_size_threshold_warn = 1024 * 1024,
-		# compat.md (the re-exported PlotlyJS API) is about 180 KiB; warn only when a
-		# page nears Documenter's 200 KiB hard limit instead of at the 100 KiB default.
+		# The generated reference pages are longer than the guides. Warn near
+		# Documenter's 200 KiB hard limit.
 		size_threshold_warn = 190 * 1024,
 	),
 	modules = [PlotlySupply],

@@ -480,6 +480,10 @@ end
 
 _stream_float(value) = value === missing ? NaN : Float64(value)
 
+# Integration only reads the matrices and retains the resulting paths.
+_stream_float_grid(values::Matrix{Float64}) = values
+_stream_float_grid(values) = Float64[_stream_float(value) for value in values]
+
 function _stream_axis(v, who::AbstractString, name::AbstractString, log_axis::Bool)
 	_field2d_check_coordinates(v, who, name; log_axis = log_axis)
 	all(value -> value isa Real, v) || throw(ArgumentError(
@@ -903,8 +907,8 @@ function _streamlines_traces(
 		"$(who): U and V must have the same size (length(x), length(y)) = " *
 		"$((length(xs), length(ys))); got $(size(Uf)) and $(size(Vf)).",
 	))
-	Ugrid = Float64[_stream_float(value) for value in Uf]
-	Vgrid = Float64[_stream_float(value) for value in Vf]
+	Ugrid = _stream_float_grid(Uf)
+	Vgrid = _stream_float_grid(Vf)
 	largest = 0.0
 	for k in eachindex(Ugrid, Vgrid)
 		speed = hypot(Ugrid[k], Vgrid[k])

@@ -19,6 +19,8 @@ Documentation: [stable](https://jake-w-liu.github.io/PlotlySupply.jl/stable/),
 
 ## Installation
 
+PlotlySupply 2 requires Julia 1.12 or later.
+
 ```julia
 # fragment: installs the package
 using Pkg
@@ -262,6 +264,12 @@ constructor except `show`. A keyword a function does not take raises an error.
 See the [documentation](https://jake-w-liu.github.io/PlotlySupply.jl/dev/) for
 guides to every area, the matplotlib-to-PlotlySupply table and the migration
 notes from 1.x.
+
+## Development
+
+The 2.0 release includes substantial contributions from Claude Code and
+OpenAI Codex to the scientific plotting API, layout engine, export code,
+tests and documentation.
 
 ## License
 

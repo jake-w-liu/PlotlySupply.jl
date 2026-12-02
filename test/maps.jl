@@ -1,4 +1,4 @@
-using Test, PlotlySupply
+using Test, PlotlySupply, Dates
 
 isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 
@@ -36,6 +36,34 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 		@test c.fields[:type] == "choroplethmap" && c.fields[:geojson] == _MAP_SQUARE
 		d = densitymap(lon = 1:3, lat = 4:6)
 		@test d.fields[:type] == "densitymap" && !haskey(d.fields, :z)
+	end
+
+	@testset "map data and high-level colours" begin
+		lon, lat = 1.0:3.0, 41.0:43.0
+		gaps = Union{Float64, Missing, Nothing}[1.0, missing, nothing]
+		for (ctor, mut) in ((plot_scattergeo, plot_scattergeo!),
+				(plot_scattermap, plot_scattermap!), (plot_scattermapbox, plot_scattermapbox!))
+			fig = ctor(lon, lat)
+			@test _matomic(fig, () -> mut(fig, Any[1.0, 2.0 + im, 3.0], lat), "`lon[2]`")
+			@test _mthrows(() -> ctor(lon, Day.(1:3)), "`lat[1]`")
+			@test _mthrows(() -> ctor(lon, lat; color = :boguscolour), "`color`")
+			@test _mthrows(() -> ctor(lon, lat; color = [:red, :boguscolour, :blue]), "`color[2]`")
+			trace = only(ctor(gaps, lat; color = [:red, :green, :blue]).data)
+			@test trace.fields[:lon] === gaps
+			@test _mF(trace.fields[:marker])[:color] == ["red", "green", "blue"]
+			@test _mF(only(ctor(lon, lat; color = "0.35").data).fields[:marker])[:color] == "#595959"
+			numeric = [1.0, NaN, 3.0]
+			@test _mF(only(ctor(lon, lat; color = numeric, colorscale = "Viridis").data).fields[:marker])[:color] === numeric
+		end
+		for ctor in (plot_densitymap, plot_densitymapbox)
+			@test _mthrows(() -> ctor(lon, lat, Any[1.0, Time(2), 3.0]), "`z[2]`")
+			@test only(ctor(lon, lat, gaps).data).fields[:z] === gaps
+		end
+		@test _mthrows(() -> plot_choropleth(["France"], [1.0 + im]), "`z[1]`")
+		for ctor in (plot_choroplethmap, plot_choroplethmapbox)
+			@test _mthrows(() -> ctor(_MAP_SQUARE, ["A"], [Day(1)]), "`z[1]`")
+			@test _mthrows(() -> ctor(_MAP_SQUARE, ["A"], [1.0]; marker_line_color = ["boguscolour"]), "`marker_line_color[1]`")
+		end
 	end
 
 	@testset "plot_scattermap, plot_choroplethmap, plot_densitymap" begin

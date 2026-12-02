@@ -483,6 +483,9 @@ end
     m = Plot([scatter(y = [1])], Layout(meta = Dict(:a => nothing)))
     relayout!(m; meta = Dict(:b => nothing, :c => 1))
     @test m.layout.fields[:meta] == Dict{Any,Any}(:a => nothing, :b => nothing, :c => 1)
+    relayout!(m; meta = Dict("d" => Dict("value" => 2), "e" => nothing))
+    @test m.layout.fields[:meta] == Dict(:a => nothing, :b => nothing, :c => 1, :d => Dict(:value => 2), :e => nothing)
+    @test _mu_atomic(m, () -> relayout!(m; meta = Dict(1 => 2)), "relayout!:")
     # Dotted Symbol keys are property paths.
     d = Plot([scatter(y = [1, 2], marker = attr(color = "green"))], Layout(title = "T"))
     restyle!(d, 1, Dict(Symbol("marker.color") => "red"))

@@ -4,12 +4,10 @@
 
 2.0 turns PlotlySupply into a toolkit for scientific and publication figures:
 journal presets with exact column widths, fonts in points and embedded fonts,
-TIFF/PDF/EPS export at exact sizes, tight field plots, layouts in which
-colorbars, legends and titles never overlap their neighbours, and a much
-faster first figure. Every name exported by 1.9.4 is still exported. The
-breaking changes below are changes to what 1.9.4 had, listed with before/after
-code in the documentation page "Migrating from 1.x"; functions, keywords and
-styles that 1.x did not have are under "Added".
+TIFF/PDF/EPS export at exact sizes, tight field plots, automatic layout
+for colorbars, legends and titles, and a faster first figure. The release
+keeps every name exported by 1.9.4. See "Migrating from 1.x" for before and
+after examples of breaking changes.
 
 It includes the fixes of 1.9.4 (listed at the end).
 
@@ -20,10 +18,10 @@ It includes the fixes of 1.9.4 (listed at the end).
   points, line widths, ticks, a colour-blind- and greyscale-safe cycle and the
   column width; `figsize!(fig, :nature; columns = 2)` and `journal_width` give
   exact sizes. A figure carries its style.
-- **A layout engine.** Colorbars, outside legends, titles, panel labels and
-  wrapped axis titles get their own room and never overlap a neighbour; legends
-  go to a free corner or outside the plot; fields fit their axes without a
-  white border; `figsize!` at any time re-solves the layout.
+- **A layout engine.** The figure allocates space for colorbars, outside
+  legends, titles, panel labels and wrapped axis titles. Legends can use a
+  free corner or move outside the plot. Fields fit their axes, and `figsize!`
+  recomputes the layout.
 - **Fields and overlays.** Heatmaps, images, contours, `pcolormesh`, triangle
   meshes and polygons with shared colorbars, quiver and streamlines on a field,
   equal-aspect panels, annotated heatmaps and deformed meshes.
@@ -233,7 +231,8 @@ Export, windows and templates
 
 - `savefig` uses the figure's `layout.width`/`layout.height` when no size is
   given (1.x: always 700 x 500 px).
-- Exports are deterministic by default.
+- Exports use fixed element IDs and omit creation dates by default. WebGL
+  antialiasing can vary between renders of 3-D scenes.
 - PDF with `fonts = :auto`: text of a page with Type 3 fonts is outlined by
   Ghostscript (TrueType figures are unchanged).
 - `.tif`/`.tiff` are a format; an unwritable destination raises an
@@ -485,8 +484,8 @@ Labels, templates and windows
 
 Layout
 
-- Colorbars, outside legends, panel titles and panel labels no longer overlap
-  neighbouring panels, and fields fit their axes without a white border.
+- The layout accounts for the space occupied by colorbars, outside legends,
+  panel titles and panel labels. Fields fit their axes without a white border.
 - The axis title of a shared-axis grid keeps its text when fonts are
   restyled.
 - On an autoranged equal-aspect plot (`plot_complex`, `equalar = true`)
