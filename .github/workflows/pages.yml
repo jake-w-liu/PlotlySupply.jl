@@ -20,16 +20,31 @@ permissions:
   contents: read
 
 jobs:
+  refresh-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-slim
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh the site from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # GitHub Pages can keep serving an earlier artifact for a tag deployment
+        # on the same commit. Dispatch the regular branch build after the tag.
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ${{ inputs.runner_label && format('{0}-build', inputs.runner_label) || 'ubuntu-latest' }}
+    outputs:
+      versions_sha256: ${{ steps.site.outputs.versions_sha256 }}
     permissions:
       actions: write # julia-actions/cache removes its old caches
       contents: read
     steps:
       - uses: actions/checkout@v7
         with:
-          # A release refreshes the version selector and the current main docs.
-          ref: ${{ startsWith(github.ref, 'refs/tags/') && 'main' || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: julia-actions/setup-julia@v3
@@ -43,20 +58,25 @@ jobs:
           julia --color=yes --project=docs -e 'using Pkg; Pkg.develop(path=pwd()); Pkg.instantiate()'
           julia --color=yes --project=docs docs/make.jl
       - name: Build versioned site
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        id: site
+        if: github.ref == 'refs/heads/main'
         shell: bash
-        run: bash docs/build_pages.sh "$RUNNER_TEMP/plotlysupply-pages"
+        run: |
+          site="$RUNNER_TEMP/plotlysupply-pages"
+          bash docs/build_pages.sh "$site"
+          checksum=$(sha256sum "$site/versions.js" | cut -d ' ' -f 1)
+          printf 'versions_sha256=%s\n' "$checksum" >> "$GITHUB_OUTPUT"
       - name: Upload site files
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/plotlysupply-pages
 
   publish:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ${{ inputs.runner_label && format('{0}-publish', inputs.runner_label) || 'ubuntu-slim' }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       pages: write
       id-token: write
@@ -67,3 +87,23 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+      - name: Verify the published version list
+        shell: bash
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+          VERSIONS_SHA256: ${{ needs.build.outputs.versions_sha256 }}
+        run: |
+          : "${PAGES_URL:?GitHub Pages did not return a URL}"
+          : "${VERSIONS_SHA256:?The build did not report a version list checksum}"
+          versions="$RUNNER_TEMP/published-versions.js"
+          url="${PAGES_URL%/}/versions.js?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for attempt in {1..40}; do
+            if curl --fail --silent --show-error --max-time 10 --output "$versions" "$url" &&
+               [[ "$(sha256sum "$versions" | cut -d ' ' -f 1)" == "$VERSIONS_SHA256" ]]; then
+              printf 'Verified the published version list on %s\n' "$PAGES_URL"
+              exit 0
+            fi
+            sleep 15
+          done
+          printf 'The version list served by %s does not match the uploaded site.\n' "$PAGES_URL" >&2
+          exit 1
