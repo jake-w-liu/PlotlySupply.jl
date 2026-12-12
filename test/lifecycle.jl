@@ -600,6 +600,83 @@ end
 	@test_throws InvalidStateException relayout!(sp; title = "closed")
 end
 
+# A renderer request abandoned by Ctrl-C still owes its reply. Every request
+# PlotlySupply sends pairs its reply by a tag (`_ec_run`), so the next request
+# skips the stale one: the size measurement of a window that frames a 3-D
+# scene (when it opens, and after a change), and `toggle_devtools`.
+@testset "interrupted window measurements and devtools keep replies paired" begin
+	PS = PlotlySupply
+	ec = PS._electroncall()
+	marker = "[d._fullLayout.width, d._fullLayout.height]"
+	# Main-process script: the next renderer request carrying `marker` (of the
+	# window `id`, or of the next window created) waits `ms` before it runs;
+	# `flag` is written when that request arrives.
+	function delay_measure_js(id, ms, flag)
+		arm = "function (wc) { const run = wc.executeJavaScript.bind(wc); " *
+			"wc.executeJavaScript = function (code, gesture) { " *
+			"if (String(code).indexOf($(PS._json_js(marker))) === -1) return run(code, gesture); " *
+			"wc.executeJavaScript = run; require('fs').writeFileSync($(PS._json_js(flag)), 'delayed'); " *
+			"return new Promise(function (r) { setTimeout(r, $(ms)); }).then(function () { return run(code, gesture); }); }; }"
+		id === nothing && return "(function () { const arm = $arm; global.__ps_next_window = function (e, w) { arm(w.webContents); }; " *
+			"require('electron').app.once('browser-window-created', global.__ps_next_window); return 'armed'; })()"
+		return "(function () { ($arm)(require('electron').BrowserWindow.fromId($(id)).webContents); return 'armed'; })()"
+	end
+	xx = collect(range(-2, 2; length = 12))
+	Z = [exp(-a^2 - b^2) for a in xx, b in xx]
+	probe = to_syncplot(plot_scatter(1:3, [1.0, 2.0, 3.0]; title = "PROBE"); show = false)
+	app = probe.app
+	sf = nothing
+	mktempdir() do dir
+		try
+			# A window opening a 3-D figure without a size measures its page.
+			flag = joinpath(dir, "opening")
+			@test PS._ec_run(ec, app, delay_measure_js(nothing, 3000, flag)) == "armed"
+			opening = @async to_syncplot(plot_surface(xx, xx, Z); show = false)
+			@test _wait_for_lifecycle(() -> isfile(flag); timeout = 60.0)
+			schedule(opening, InterruptException(); error = true)
+			_lc_err(() -> wait(opening))
+			sleep(3.5)                                   # the stale reply has arrived
+			@test relayout!(probe; title = "AFTER OPENING") === probe
+			@test probe.plot.layout[:title] == "AFTER OPENING"
+
+			# A scene added to a window opened without one is framed for the
+			# size the window measures (`_s3_frame_live_window!`).
+			sf = subplots(1, 1; sync = true, show = false, specs = fill(Spec(kind = "scene"), 1, 1))
+			framed = getfield(sf, :fig)
+			flag = joinpath(dir, "framing")
+			@test PS._ec_run(ec, app, delay_measure_js(framed.window.id, 3000, flag)) == "armed"
+			framing = @async plot_surface!(sf, xx, xx, Z)
+			@test _wait_for_lifecycle(() -> isfile(flag); timeout = 60.0)
+			schedule(framing, InterruptException(); error = true)
+			_lc_err(() -> wait(framing))
+			@test PS._ec_owed(app) == 1
+			sleep(3.5)
+			@test relayout!(probe; title = "AFTER FRAMING") === probe
+			@test relayout!(framed; title = "FRAMED") === framed
+
+			# toggle_devtools: the main process takes 1.5 s to toggle (and opens
+			# no developer tools here).
+			@test PS._ec_run(ec, app, "(function () { const wc = require('electron').BrowserWindow.fromId($(probe.window.id)).webContents; " *
+				"wc.toggleDevTools = function () { global.__ps_toggles = (global.__ps_toggles || 0) + 1; " *
+				"const t = Date.now(); while (Date.now() - t < 1500) {} }; return 'armed'; })()") == "armed"
+			toggling = @async toggle_devtools(probe)
+			sleep(0.5)
+			schedule(toggling, InterruptException(); error = true)
+			_lc_err(() -> wait(toggling))
+			@test PS._ec_owed(app) == 1
+			sleep(1.5)
+			@test relayout!(probe; title = "AFTER DEVTOOLS") === probe
+			@test PS._ec_run(ec, app, "global.__ps_toggles") == 1
+			@test occursin("<svg", String(savefig(plot_scatter(1:3, 1:3); format = "svg")))
+		finally
+			PS._ec_run(ec, app, "(function () { const f = global.__ps_next_window; " *
+				"if (f) require('electron').app.removeListener('browser-window-created', f); return 'ok'; })()")
+			sf === nothing || close(getfield(sf, :fig))
+			close(probe)
+		end
+	end
+end
+
 @testset "an interrupted application start settles its launch task" begin
 	launch = Channel{Task}(1)
 	starting = @async PlotlySupply._bounded_electron_start(60, "test";

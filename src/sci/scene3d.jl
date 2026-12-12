@@ -1316,7 +1316,7 @@ function _s3_frame_live_window!(sp)
 		isopen(sp) || return nothing
 		ec = _syncplot_backend(sp)
 		window = getfield(sp, :window)
-		return Base.invokelatest(() -> ec.run(window, js))
+		return _ec_run(ec, window, js)
 	end)
 	settle()
 	return changed

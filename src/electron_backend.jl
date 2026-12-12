@@ -884,12 +884,14 @@ function _create_syncplot_window(
 		_watch_syncplot_window!(sp, ec; retain = options.show)
 		# A 3-D figure without a size of its own is framed for the size this
 		# window draws it at, also when its scenes come later (threed-live-07,
-		# `_s3_watch_window!`).
-		_s3_watch_window!(sp, () -> Base.invokelatest(() -> ec.run(
+		# `_s3_watch_window!`). The measurement pairs its reply by tag
+		# (`_ec_run`), so an interrupted one cannot hand it to a later request.
+		_s3_watch_window!(sp, () -> _ec_run(
+			ec,
 			window,
 			"(() => { const d = document.getElementById($(_json_js(divid))); " *
 			"return d && d._fullLayout ? [d._fullLayout.width, d._fullLayout.height] : null; })()",
-		)))
+		))
 		return sp
 	catch
 		if sp !== nothing
@@ -11160,7 +11162,15 @@ function toggle_devtools(sp::SyncPlot)
 	_require_open_syncplot_window(sp)
 	ec = _syncplot_backend(sp)
 	window = getfield(sp, :window)
-	Base.invokelatest(() -> ec.toggle_devtools(window))
+	if _ec_is_real(ec)
+		# The script of ElectronCall's `toggle_devtools`, sent through `_ec_run`:
+		# its reply is paired by tag, so an interrupted call cannot hand it to
+		# the next request (electron_channel.jl).
+		_ec_run(ec, window.app,
+			"require('electron').BrowserWindow.fromId($(window.id)).webContents.toggleDevTools()")
+	else
+		Base.invokelatest(() -> ec.toggle_devtools(window))
+	end
 	return nothing
 end
 
