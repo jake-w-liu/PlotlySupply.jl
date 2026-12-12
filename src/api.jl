@@ -15763,6 +15763,108 @@ function _field2d_coloraxis_log_ticks!(fig, id::AbstractString)
 	return nothing
 end
 
+# A real value `key` of colour axis `id` (this call's figure first, then the
+# live one), or `nothing`.
+function _field2d_axis_real(fig, id::AbstractString, key::Symbol)
+	for p in _field2d_axis_plots(fig)
+		value = _cbar_real(_symbol_dict(get(p.layout.fields, Symbol(id), nothing)), key, nothing)
+		value === nothing || return value
+	end
+	return nothing
+end
+
+# The colour scale stored on colour axis `id` and its `reversescale`, or
+# `nothing` when the axis sets none.
+function _field2d_axis_scale(fig, id::AbstractString)
+	for p in _field2d_axis_plots(fig)
+		axis = _symbol_dict(get(p.layout.fields, Symbol(id), nothing))
+		scale = get(axis, :colorscale, nothing)
+		_is_unset_colorscale(scale) && continue
+		return (scale, get(axis, :reversescale, false) === true)
+	end
+	return nothing
+end
+
+# The colour scale plotly.js gives a colour axis that sets none
+# (`autocolorscale`, plotly.js 2.35.2 colorscale/calc.js): the layout's
+# `colorscale.diverging` for limits across zero, `.sequential` from zero up,
+# else `.sequentialminus`. It is read from the layout, else from its
+# template (in a SubplotFigure call the live figure's), else from the
+# template a new figure gets (a constructor applies it after building its
+# traces); the template's heatmap scale when none defines it.
+function _field2d_axis_auto_scale(fig, limits)
+	lo, hi = limits
+	kind = lo * hi < 0 ? :diverging : lo >= 0 ? :sequential : :sequentialminus
+	who = "_field2d_axis_auto_scale"
+	templates = Any[]
+	for p in _field2d_axis_plots(fig)
+		scale = _cmn_mapping_get(get(p.layout.fields, :colorscale, nothing), kind)
+		_is_unset_colorscale(scale) || return _colorscale_stops(scale; who = who)
+		push!(templates, _figure_template(p.layout))
+	end
+	push!(templates, _style_template())
+	for template in templates
+		template isa PlotlyBase.Template || continue
+		scale = _cmn_mapping_get(get(_template_layout_fields(template), :colorscale, nothing), kind)
+		_is_unset_colorscale(scale) || return _colorscale_stops(scale; who = who)
+	end
+	return _template_colorscale(nothing)
+end
+
+# The colour limits (colour units) and scale a contour shares with colour
+# axis `id` without being bound to it (`_contour_add!`): the `explicit`
+# limits (its `crange`); else the axis' explicit limits; else the range
+# plotly.js would give the axis (`_field2d_axis_extent`) joined with `own`,
+# the contour's own range, centred on `cmid` (the call's, else the axis')
+# and widened by ±0.5 when constant, as plotly.js ranges a colour axis. The
+# scale is the call's `colorscale`, else the axis', else the one plotly.js
+# picks for the limits; `stops` are its expanded stops (reversed under
+# `reversescale`) for sampling line colours. `nothing` without any finite
+# colour value. An ArgumentError when a member's values are computed by
+# plotly.js (2-D histogram counts) and nothing fixes the limits.
+function _field2d_shared_axis(fig, id::AbstractString, explicit, own, cmid, call_scale, who::AbstractString)
+	limits = explicit === nothing ? _field2d_axis_limits(fig, id) : explicit
+	if limits === nothing
+		members = _field2d_axis_extent(fig, id)
+		members.unknown && throw(ArgumentError(
+			"$(who): colour axis $(repr(id)) holds a trace whose colour values plotly.js " *
+			"computes (a 2-D histogram), so the colour limits this contour would share " *
+			"with it are unknown; pass `crange = (cmin, cmax)`.",
+		))
+		extent = members.extent
+		if own !== nothing
+			extent = extent === nothing ? own : (min(extent[1], own[1]), max(extent[2], own[2]))
+		end
+		extent === nothing && return nothing
+		lo, hi = Float64(extent[1]), Float64(extent[2])
+		mid = cmid === nothing ? _field2d_axis_real(fig, id, :cmid) : Float64(cmid)
+		if mid !== nothing
+			half = max(hi - mid, mid - lo)
+			lo, hi = mid - half, mid + half
+		end
+		if lo == hi
+			lo, hi = lo - 0.5, hi + 0.5
+		end
+		limits = (lo, hi)
+	end
+	scale, reversescale = call_scale, false
+	if _is_unset_colorscale(scale)
+		stored = _field2d_axis_scale(fig, id)
+		if stored === nothing
+			scale = _field2d_axis_auto_scale(fig, limits)
+		else
+			scale, reversescale = stored
+		end
+	end
+	stops = _colorscale_stops(scale; who = who)
+	return (
+		limits = (Float64(limits[1]), Float64(limits[2])),
+		scale = scale,
+		reversescale = reversescale,
+		stops = reversescale ? _reverse_stops(stops) : stops,
+	)
+end
+
 function _field2d_origin(origin, who::AbstractString; allow_unset::Bool)
 	(origin isa Symbol || origin isa AbstractString) || throw(ArgumentError(
 		"$(who): `origin` must be :lower or :upper; got $(repr(origin)).",
@@ -17017,13 +17119,18 @@ function _contour_add!(
 		linecolor_set = !isempty(line_color),
 		log_levels = log_norm,
 	)
+	# The colour axis the contour shares with other traces (validated here;
+	# single-colour lines never join one, see `carried` below).
+	shared_axis = coloraxis === nothing || spec.coloring == "none" ? nothing :
+		_normalize_coloraxis(coloraxis, who)
 	# numerics-02: plotly.js colours the lines of a native contour trace over
 	# contours.start..end, whatever zmin/zmax say, so an explicit colour range
 	# or midpoint on evenly spaced line levels would leave the lines and the
-	# colorbar disagreeing. Such levels take the per-level path, whose colours
-	# come from crange/cmid (as non-uniform levels).
+	# colorbar disagreeing, as would the limits of a shared colour axis. Such
+	# levels take the per-level path, whose colours come from crange/cmid or
+	# the shared axis (as non-uniform levels).
 	if spec.kind === :uniform && spec.coloring == "lines" &&
-		(cmid !== nothing || !_is_auto_range(crange) || !_is_auto_range(zrange))
+		(cmid !== nothing || !_is_auto_range(crange) || !_is_auto_range(zrange) || shared_axis !== nothing)
 		spec = merge(spec, (kind = :per_level,))
 	end
 	single_colour = spec.coloring == "none"
@@ -17063,6 +17170,19 @@ function _contour_add!(
 	# which hid the bar of the axis' other members; they leave the axis alone
 	# (an invalid axis id is still refused).
 	single_colour && coloraxis !== nothing && _normalize_coloraxis(coloraxis, who)
+	# plotly.js 2.35.2 binds a contour coloured by its levels (filled bands,
+	# level-coloured lines) to a colour axis only beside other such contours:
+	# next to a heatmap it reports the axis "linked to incompatible
+	# colorscales" and drops it from every member, which then draw two bars,
+	# each over its own range. A contour whose levels plotly.js picks is
+	# therefore drawn with the axis' colour scale and limits (`zmin`/`zmax`,
+	# as `shared_colorbar!` gives a contour) beside an invisible carrier bound
+	# to the axis (`banded`); its bands take the axis' colours at their
+	# centres to within the half level step by which plotly.js's levels miss
+	# the limits. Lines drawn one trace per level take their level's colour
+	# on the axis. The axis then keeps these limits as explicit ones.
+	banded = shared_axis !== nothing && spec.kind in (:auto, :count) &&
+		spec.coloring in ("", "fill", "lines")
 	color = _field2d_color(
 		Z,
 		who;
@@ -17082,6 +17202,29 @@ function _contour_add!(
 	user_crange = _checked_range(zrange, who, "zrange") === nothing ? crange : zrange
 	user_ticklabels = colorbar_ticklabels === nothing ? nothing :
 		_field2d_labels(colorbar_ticklabels, who, "colorbar_ticklabels")
+	# The limits and scale shared with the colour axis (colour units): the
+	# call's `crange`, the axis' limits, or the range of the axis' members
+	# joined with the contour's own (its data, or the span of the levels of
+	# line contours drawn one trace per level).
+	shared = nothing
+	if banded || (line_levels && shared_axis !== nothing)
+		own = if line_levels && length(spec.values) >= 2
+			(spec.values[1], spec.values[end])
+		else
+			_cbar_extrema(color.values)
+		end
+		lo = get(color.fields, banded ? :cmin : :zmin, nothing)
+		hi = get(color.fields, banded ? :cmax : :zmax, nothing)
+		shared = _field2d_shared_axis(
+			fig,
+			shared_axis,
+			lo isa Real && hi isa Real ? (Float64(lo), Float64(hi)) : nothing,
+			own,
+			cmid,
+			get(color.fields, :colorscale, nothing),
+			who,
+		)
+	end
 	band_norm = nothing
 	if bands || uniform_fill
 		# Filled bands between the levels: the band colours and the stepped
@@ -17111,6 +17254,7 @@ function _contour_add!(
 			colorscale = colorscale,
 			colorbar_ticks = colorbar_ticks,
 			colorbar_ticklabels = user_ticklabels,
+			shared = shared,
 		)
 		level_colours = line_norm.colours
 		carrier_norm = line_norm
@@ -17142,6 +17286,20 @@ function _contour_add!(
 	end
 	base = Dict{Symbol, Any}(:x => x, :y => y, :z => transpose(color.values))
 	_field2d_color_trace_fields!(base, color)
+	if banded
+		# The axis' scale and limits in place of the axis (none without any
+		# finite colour value: nothing is drawn then, and the axis is left).
+		delete!(base, :coloraxis)
+		base[:showscale] = false
+		if shared === nothing
+			color = merge(color, (coloraxis = nothing,))
+		else
+			base[:colorscale] = shared.scale
+			shared.reversescale && (base[:reversescale] = true)
+			base[:zauto] = false
+			base[:zmin], base[:zmax] = shared.limits
+		end
+	end
 	# Filled contours draw the field: tight/loose `meta`. Line contours are
 	# overlays and carry no field `meta` (a native contour trace already
 	# counts as tight); `tight = false` still opts them out (CONTRACT.md §1).
@@ -17301,7 +17459,7 @@ function _contour_add!(
 				),
 			)
 			axis_fields = Dict{Symbol, Any}(
-				:colorscale => carrier_norm.stops,
+				:colorscale => shared === nothing ? carrier_norm.stops : shared.scale,
 				:cmin => carrier_norm.cmin,
 				:cmax => carrier_norm.cmax,
 			)
@@ -17314,6 +17472,25 @@ function _contour_add!(
 				nested = (:colorbar,),
 			)
 		end
+	end
+	if banded && shared !== nothing
+		# The carrier joins the axis to the contour's cell; the axis takes the
+		# shared scale and limits, with the call's colorbar settings.
+		push!(
+			traces,
+			_colorbar_carrier_trace(;
+				cmin = shared.limits[1],
+				cmax = shared.limits[2],
+				coloraxis = shared_axis,
+				log = log_norm,
+				who = who,
+			),
+		)
+		axis_fields = copy(color.fields)
+		axis_fields[:colorscale] = shared.scale
+		axis_fields[:cmin], axis_fields[:cmax] = shared.limits
+		delete!(axis_fields, :cmid)
+		color = merge(color, (fields = axis_fields,))
 	end
 
 	ykey, yref = _stats_target_y!(fig, secondary_y, who)
@@ -17390,9 +17567,11 @@ end
 # the colorbar that explains them. matplotlib's line contours normalise
 # between the lowest and the highest level; an explicit `crange` (with a
 # `cmid` two-slope remap) wins, `cmid` alone centres the levels' span on it,
-# and a single level spans the data. Level values and limits are in plotted
-# units (log10 under colornorm = :log). Colorbar ticks sit at the levels
-# (`_contour_tick_subset`) unless `colorbar_ticks` are given.
+# and a single level spans the data. On a shared colour axis the limits and
+# the colour stops are those of the axis (`shared`, `_field2d_shared_axis`).
+# Level values and limits are in plotted units (log10 under colornorm =
+# :log). Colorbar ticks sit at the levels (`_contour_tick_subset`) unless
+# `colorbar_ticks` are given.
 function _contour_line_norm(
 	spec,
 	values,
@@ -17403,6 +17582,7 @@ function _contour_line_norm(
 	colorscale,
 	colorbar_ticks,
 	colorbar_ticklabels,
+	shared = nothing,
 )
 	log_norm = _normalize_colornorm(colornorm, who) === :log
 	norm = _apply_color_norm(
@@ -17416,7 +17596,9 @@ function _contour_line_norm(
 		who = who,
 	)
 	levels = spec.values
-	if norm.cmin !== nothing && norm.cmax !== nothing
+	if shared !== nothing
+		lower, upper = shared.limits
+	elseif norm.cmin !== nothing && norm.cmax !== nothing
 		lower, upper = Float64(norm.cmin), Float64(norm.cmax)
 	else
 		if length(levels) >= 2
@@ -17434,7 +17616,7 @@ function _contour_line_norm(
 			lower, upper = lower - 0.5, upper + 0.5
 		end
 	end
-	stops = _concrete_norm_stops(norm.stops, nothing, who)
+	stops = shared === nothing ? _concrete_norm_stops(norm.stops, nothing, who) : shared.stops
 	colours = _sample_colorscale(
 		stops,
 		[clamp((level - lower) / (upper - lower), 0.0, 1.0) for level in levels],
@@ -17511,7 +17693,14 @@ Colour: `colorscale`, `crange` (alias `zrange`), `cmid`, `colornorm`,
 `colorbar_ticks`, `colorbar_ticklabels`, `coloraxis` as for
 [`plot_heatmap`](@ref) (`showscale = true` with single-colour lines throws).
 Single-colour lines draw no colours, so they are not bound to a `coloraxis`
-and leave it unchanged.
+and leave it unchanged. plotly.js cannot give contour and heatmap colours one
+colour axis, so filled contours and colour-mapped lines join a shared
+`coloraxis` through an invisible trace bound to it (`coloring = "heatmap"`
+contours are bound to it directly): filled contours at given `levels` give
+the axis their stepped scale and limits; the others take the axis' colour
+scale and limits (`crange`, else the axis' limits, else the range of its
+traces and of the contour), which the axis keeps. Colour-mapped lines at
+given `levels` are then drawn one trace per level.
 
 Axes and figure: `xlabel`, `ylabel`, `title`, `xrange`, `yrange`, `xscale`,
 `yscale`, `xticks`, `xticklabels`, `xtickformat`, `yticks`, `yticklabels`,

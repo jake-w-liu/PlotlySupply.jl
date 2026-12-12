@@ -896,8 +896,76 @@ end
         @test !haskey(overlay.fields, :coloraxis) && overlay[:showscale] == false && _pt_line_color(overlay) == "white"
     end
 
+    # plotly.js 2.35.2 cannot bind a contour coloured by its levels (filled
+    # bands, level-coloured lines) to a colour axis other trace types share:
+    # it reported the axis "linked to incompatible colorscales" and dropped it
+    # from every member, which then drew two bars, each trace over its own
+    # range. Such a contour takes the axis' colour scale and limits
+    # (`zmin`/`zmax`) instead, and an invisible carrier joins the axis. The
+    # limits are those of the axis, else the extent of its members and of the
+    # contour, as the axis shows them.
+    xa = collect(range(0, 1; length = 21)); xb = collect(range(2, 3; length = 21)); yb = collect(range(0, 1; length = 11))
+    H = [a for a in xa, b in yb]                  # 0 .. 1
+    C = [10 * (a - 2) for a in xb, b in yb]       # 0 .. 10
+    function shared_contour(kw; subplot = false)
+        fig = subplot ? subplots(1, 2; sync = false) : plot_heatmap(xa, yb, H; coloraxis = :shared)
+        subplot && plot_heatmap!(fig, xa, yb, H; coloraxis = :shared, row = 1, col = 1)
+        plot_contour!(fig, xb, yb, C; coloraxis = :shared, (subplot ? (row = 1, col = 2) : NamedTuple())..., kw...)
+        return fig
+    end
+    for kw in ((;), (coloring = "fill",), (coloring = "lines",), (ncontours = 5,)), subplot in (false, true)
+        p = _pt_plot(shared_contour(kw; subplot))
+        contour_trace = only(t for t in p.data if t[:type] == "contour")
+        carrier = only(t for t in p.data if t[:type] == "scatter")
+        axis(key) = _lookup(p.layout, :coloraxis, key)
+        @test p.data[1][:coloraxis] == "coloraxis" && !haskey(contour_trace.fields, :coloraxis)
+        @test _lookup(carrier, :marker, :coloraxis) == "coloraxis"
+        @test (axis(:cmin), axis(:cmax)) == (0.0, 10.0)
+        @test (contour_trace[:zmin], contour_trace[:zmax], contour_trace[:zauto]) == (0.0, 10.0, false)
+        @test contour_trace[:colorscale] == axis(:colorscale) && contour_trace[:showscale] === false
+    end
+    # The heatmap keeps its look: an axis without a scale gets the one plotly
+    # chooses for its limits (the template's sequential scale for 0 .. 10,
+    # its diverging scale across zero).
+    template_scale(kind) = PlotlySupply._colorscale_stops(
+        PlotlySupply._template_layout_fields(_pt_plot(plot_heatmap(H)).layout.fields[:template])[:colorscale][kind];
+        who = "test")
+    @test _lookup(shared_contour((;)).layout, :coloraxis, :colorscale) == template_scale(:sequential)
+    mixed = plot_heatmap(xa, yb, H .- 0.5; coloraxis = :shared)
+    plot_contour!(mixed, xb, yb, C; coloraxis = :shared)
+    @test _lookup(mixed.layout, :coloraxis, :colorscale) == template_scale(:diverging)
+    # Lines at uniform levels are drawn one trace per level, in the colour of
+    # their level on the axis (plotly.js spreads the colours of its own line
+    # contours over the levels, not over the axis' limits).
+    lined = plot_heatmap(xa, yb, H; coloraxis = :shared, colorscale = "viridis")
+    plot_contour!(lined, xb, yb, C ./ 10; levels = 0.2:0.2:0.8, coloring = "lines", coloraxis = :shared)
+    lines = _pt_traces(lined, "contour")
+    viridis = PlotlySupply._colorscale_stops("viridis"; who = "test")
+    @test length(lines) == 4 && all(t -> !haskey(t.fields, :coloraxis), lines)
+    @test [_pt_line_color(t) for t in lines] == PlotlySupply._sample_colorscale(viridis, collect(0.2:0.2:0.8))
+    @test (_lookup(lined.layout, :coloraxis, :cmin), _lookup(lined.layout, :coloraxis, :cmax)) == (0.0, 1.0)
+    # A contour drawn first fixes the limits a later heatmap is drawn with.
+    later = plot_contour(xb, yb, C; coloraxis = :shared)
+    plot_heatmap!(later, xa, yb, H; coloraxis = :shared)
+    @test (_lookup(later.layout, :coloraxis, :cmin), _lookup(later.layout, :coloraxis, :cmax)) == (0.0, 10.0)
+    @test !haskey(only(_pt_traces(later, "contour")).fields, :coloraxis)
+    # colornorm = :log: limits in decades, decade ticks over them.
+    lg = plot_heatmap(xa, yb, 10 .^ (2 .* H); coloraxis = :shared, colornorm = :log)
+    plot_contour!(lg, xb, yb, 10 .^ (C ./ 2.5); coloraxis = :shared, colornorm = :log)
+    @test (_lookup(lg.layout, :coloraxis, :cmin), _lookup(lg.layout, :coloraxis, :cmax)) == (0.0, 4.0)
+    @test _lookup(lg.layout, :coloraxis, :colorbar, :ticktext) == ["1", "10", "10<sup>2</sup>", "10<sup>3</sup>", "10<sup>4</sup>"]
+    # 2-D histogram counts are computed by plotly.js, so the limits of an axis
+    # they share are unknown: `crange` is asked for.
+    hc = plot_histogram2d(collect(range(0, 1; length = 50)), collect(range(0, 1; length = 50)); coloraxis = :shared)
+    @test _pt_rejects(() -> plot_contour!(hc, xb, yb, C; coloraxis = :shared), hc)
+    @test occursin("crange", _pt_msg(() -> plot_contour!(hc, xb, yb, C; coloraxis = :shared)))
+    plot_contour!(hc, xb, yb, C; coloraxis = :shared, crange = (0, 20))
+    @test _lookup(hc.layout, :coloraxis, :cmax) == 20
+
     # Rendered: one bar, the shared axis'.
     bars(fig) = [m.captures[1] for m in eachmatch(r"class=\"([^\"]*colorbar)\"", String(savefig(fig; format = "svg")))]
+    @test bars(shared_contour((;))) == ["cbcoloraxis colorbar"]
+    @test bars(shared_contour((coloring = "lines",); subplot = true)) == ["cbcoloraxis colorbar"]
     overlay = plot_heatmap(x, y, U; coloraxis = :shared)
     plot_contour!(overlay, x, y, U; levels = [150.0], linecolor = "white", coloraxis = :shared)
     @test bars(overlay) == ["cbcoloraxis colorbar"]
