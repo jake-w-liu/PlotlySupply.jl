@@ -15,6 +15,9 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 	@testset "the compatibility patch applies to the bundled plotly.js only" begin
 		@test patched != source
 		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, patched) && !occursin(PS._PLOTLYJS_MATH_FONT_SEAM, patched)
+		# Plotly.toImage settles the subplot data layers of its copy before it captures it.
+		@test occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT, patched) &&
+			!occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_SEAM, patched)
 		# a source without its seams, or with one twice, or already patched, is refused
 		seam = PS._PLOTLYJS_MATH_FONT_SEAM
 		for bad in (replace(source, seam => ""), source * seam, patched)

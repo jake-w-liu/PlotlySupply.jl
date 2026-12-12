@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Keep the data of every Cartesian subplot on its axes in pdf, eps, svg, png,
+  jpeg and tiff exports and in `to_image` and `download_image`. A typeset
+  legend that pushed a margin after plotly.js had placed the data (a MathJax
+  legend above the panels next to MathJax panel tags) left every curve off its
+  values, by up to 17 px. Such a figure is now redrawn with its margins fixed
+  at the pushed size, and an export whose data still misses its axes fails
+  instead of writing the figure. The exports of other figures are unchanged.
+
 ## 2.0.1 (2026-12-02)
 
 - Use the requested content dimensions for Electron windows across platforms.

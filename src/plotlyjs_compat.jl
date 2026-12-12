@@ -1235,7 +1235,9 @@ const _SVG_XML_CHAR_CHECK_JS = raw"""
 
 # Draw the figure once with `Plotly.toImage` on the plain figure object (it
 # lays the figure out in its own hidden div; drawing into the export div
-# first would draw everything twice). svg is returned as the SVG markup, a
+# first would draw everything twice). The patched toImage puts subplot data
+# that a late margin push left off its axes back on them before it captures
+# (`_PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT`). svg is returned as the SVG markup, a
 # raster as a data URL; a result longer than `_RENDERER_RESULT_CHUNK` is
 # fetched in slices.
 # Raster formats are rasterized here, not by toImage: toImage sizes its canvas
@@ -1702,7 +1704,11 @@ const _FLATTEN_TRANSLUCENCY_JS = """
       // strength. A translucent (not fully transparent) paper gets the opaque
       // colour it shows over white.
       if (paperColour[3] > 0 && paperColour[3] < 1) sceneUpdate['paper_bgcolor'] = css(paper);
-      if (Object.keys(sceneUpdate).length > 0) await Plotly.relayout(div, sceneUpdate);
+      if (Object.keys(sceneUpdate).length > 0) {
+        await Plotly.relayout(div, sceneUpdate);
+        // The figure was laid out again: its data is checked against its axes again.
+        await ($(_SETTLE_SUBPLOT_LAYERS_JS))(div, Plotly);
+      }
       var areas = [];
       var areaBelow = new Map();
       function areaAt(el, count) {
@@ -1828,9 +1834,11 @@ const _FLATTEN_TRANSLUCENCY_JS = """
 
 # Draw the figure for printing: laid out at width x height and magnified by
 # `scale` with a CSS transform, so a PDF `scale` enlarges the page and its
-# content uniformly, exactly like the png/jpeg/svg `scale`. With
-# `flatten_translucency` (the EPS page) translucent colours are blended over
-# their background first (`_FLATTEN_TRANSLUCENCY_JS`).
+# content uniformly, exactly like the png/jpeg/svg `scale`. Subplot data that
+# a late margin push left off its axes is redrawn on them first
+# (`_SETTLE_SUBPLOT_LAYERS_JS`); a figure that still draws it off its axes is
+# not printed. With `flatten_translucency` (the EPS page) translucent colours
+# are blended over their background first (`_FLATTEN_TRANSLUCENCY_JS`).
 function _pdf_render_script(
 	divid::String,
 	prepared::_PreparedRendererExport;
@@ -1858,6 +1866,8 @@ $(_EXPORT_RESET_DIV_JS)
     // ppi when `scale` enlarges the page (192 ppi at scale 2).
     if (config.plotGlPixelRatio == null) config.plotGlPixelRatio = 4;
 $(_export_mathjax_js(prepared))    await Plotly.newPlot(div, $(prepared.data_js), layout, config);
+    // Data that a late margin push left off its axes is redrawn on them.
+    await ($(_SETTLE_SUBPLOT_LAYERS_JS))(div, Plotly);
 $(_SHARPEN_PIXELATED_IMAGES_JS)
 $(_FLATTEN_COLORBAR_GRADIENTS_JS)
 $(flatten_translucency ? _FLATTEN_TRANSLUCENCY_JS : "")

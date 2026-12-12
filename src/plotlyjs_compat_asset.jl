@@ -238,6 +238,88 @@ if(Array.isArray(_psPlacement)&&e.showlegend){
   }
 }
 t.emit("plotly_afterplot")}"""
+# plotly.js can draw the data of a cartesian subplot off its axes. In
+# `_doPlot`, `layoutStyles` first applies the margin pushes recorded so far
+# (`doAutoMargin`), then moves each subplot's data layer (`_plots[id].plot`)
+# to its axis offsets and sizes the layer's clip, with the offsets the axes
+# took before those pushes. When a push was recorded in between (as with a
+# MathJax legend above the plot next to MathJax panel tags), `_size` has moved,
+# `Axes.draw` rescales the axes to it, and the layers keep the old geometry:
+# nothing redraws them, as `doAutoMargin` redraws only when `_replotting` is
+# unset (traced: the layer was moved to y = 80 px with `_size.t` = 81 and the
+# axis still at 80; the axis then went to 81).
+# Measured: every curve 1 px (minimal case) to 17 px (a two-panel figure under
+# a four-column math legend) above its value. A redraw with the margins fixed
+# at the pushed size (`margin.autoexpand` false) gives layers, clips and axes
+# one geometry; one that keeps autoexpand pushed every margin out by another
+# pixel each time.
+# `function (gd, api)` compares the layer offset and clip size of every
+# subplot of the drawn `gd` with its axes and, while one differs, redraws
+# through `api.relayout` (at most twice). It resolves to the number of
+# redraws, 0 when every layer is in place (nothing is changed), and rejects
+# when a subplot stays off its axes. ES5: it is also patched into plotly.js.
+const _SETTLE_SUBPLOT_LAYERS_JS = raw"""function (gd, api) {
+  var TOLERANCE = 1e-3;
+  function translation(node) {
+    var text = String(node.getAttribute('transform') || '').trim();
+    if (text === '') return [0, 0];
+    if (text.indexOf('translate(') !== 0 || text.charAt(text.length - 1) !== ')') return null;
+    var parts = text.slice(10, -1).split(',').join(' ').split(' ').filter(function (part) { return part !== ''; });
+    if (parts.length < 1 || parts.length > 2) return null;
+    var x = parseFloat(parts[0]), y = parts.length > 1 ? parseFloat(parts[1]) : 0;
+    return isFinite(x) && isFinite(y) ? [x, y] : null;
+  }
+  function clipSize(selection, name) {
+    var node = selection && typeof selection.node === 'function' ? selection.node() : null;
+    return node ? parseFloat(node.getAttribute(name)) : NaN;
+  }
+  function differs(drawn, axis) { return isFinite(drawn) && Math.abs(drawn - axis) > TOLERANCE; }
+  function misplaced() {
+    var full = gd._fullLayout, found = [];
+    if (!full || !full._plots || full._hasOnlyLargeSploms) return found;
+    for (var id in full._plots) {
+      var info = full._plots[id];
+      var xa = info && info.xaxis, ya = info && info.yaxis;
+      var node = info && info.plot && typeof info.plot.node === 'function' ? info.plot.node() : null;
+      if (!node || !xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset)) continue;
+      var at = translation(node);
+      if (!at) continue;
+      var w = clipSize(info.clipRect, 'width'), h = clipSize(info.clipRect, 'height');
+      if (differs(at[0], xa._offset) || differs(at[1], ya._offset) || differs(w, xa._length) || differs(h, ya._length)) {
+        found.push(id + ' (data at ' + at[0] + ', ' + at[1] + ' px in a ' + w + ' x ' + h + ' px clip; axes at ' +
+          xa._offset + ', ' + ya._offset + ' px, ' + xa._length + ' x ' + ya._length + ' px)');
+      }
+    }
+    return found;
+  }
+  function settle(redraws) {
+    var found = misplaced();
+    if (found.length === 0) return redraws;
+    if (redraws >= 2) {
+      throw new Error('subplot ' + found.join('; ') +
+        ' still draws its data off its axes after the margins were fixed at the size plotly.js computed');
+    }
+    var size = gd._fullLayout._size;
+    return Promise.resolve(api.relayout(gd, {
+      'margin.l': size.l, 'margin.r': size.r, 'margin.t': size.t, 'margin.b': size.b, 'margin.autoexpand': false
+    })).then(function () { return settle(redraws + 1); });
+  }
+  return Promise.resolve().then(function () { return settle(0); });
+}"""
+# Plotly.toImage (savefig svg/png/jpeg/tiff, `to_image`, `download_image` and
+# the modebar's camera button) captures a copy of the figure that it draws in a
+# hidden div. Its subplot layers are settled (`_SETTLE_SUBPLOT_LAYERS_JS`)
+# after the colorbar redraw and the WebGL delay, just before the capture; after
+# a redraw both are repeated. A copy that stays misplaced is removed and the
+# toImage promise rejects. `full-json` captures no drawing and is left as is.
+const _PLOTLYJS_TO_IMAGE_SETTLE_SEAM =
+	raw"""i.newPlot(k,r,A,M).then(S).then(E).then(C)"""
+const _PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT = raw"""i.newPlot(k,r,A,M).then(S).then(E).then(function(){
+if("full-json"===v)return null;
+return(""" * _SETTLE_SUBPLOT_LAYERS_JS * raw""")(k,i).then(function(redraws){if(redraws){S();return E()}}).catch(function(err){
+try{i.purge(k)}catch(e2){}
+if(k.parentNode)k.parentNode.removeChild(k);
+throw err})}).then(C)"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_MATH_FONT_SEAM => _PLOTLYJS_MATH_FONT_REPLACEMENT,
 	_PLOTLYJS_MATH_SIZE_SEAM => _PLOTLYJS_MATH_SIZE_REPLACEMENT,
@@ -258,6 +340,7 @@ const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_CONTOUR_GAP_LABEL_SEAM => _PLOTLYJS_CONTOUR_GAP_LABEL_REPLACEMENT,
 	_PLOTLYJS_AUTO_MARGIN_RESERVE_SEAM => _PLOTLYJS_AUTO_MARGIN_RESERVE_REPLACEMENT,
 	_PLOTLYJS_LEGEND_AXES_SEAM => _PLOTLYJS_LEGEND_AXES_REPLACEMENT,
+	_PLOTLYJS_TO_IMAGE_SETTLE_SEAM => _PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT,
 	_PLOTLYJS_SVG_QUOTE_TRANSFORMS...,
 )
 
