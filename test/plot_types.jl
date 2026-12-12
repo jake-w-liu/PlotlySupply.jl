@@ -851,6 +851,29 @@ end
     @test hm.data[2][:showscale] == false && _pt_line_color(hm.data[2]) == "white"
 end
 
+@testset "plot_contour: shared colour axes" begin
+    x, y, U = _PT_X, _PT_Y, _PT_U
+    # A single-colour overlay has no colour scale: it is not bound to a shared
+    # colour axis and leaves the axis alone (it wrote `showscale = false`
+    # there, which hid the shared bar).
+    for fig in (plot_heatmap(x, y, U; coloraxis = :shared, colorscale = "viridis"), subplots(1, 1; sync = false))
+        kw = fig isa SubplotFigure ? (row = 1, col = 1) : NamedTuple()
+        fig isa SubplotFigure && plot_heatmap!(fig, x, y, U; coloraxis = :shared, colorscale = "viridis", kw...)
+        scale = _lookup(_pt_plot(fig).layout, :coloraxis, :colorscale)
+        plot_contour!(fig, x, y, U; levels = [150.0], linecolor = "white", coloraxis = :shared, kw...)
+        overlay = _pt_plot(fig).data[end]
+        @test !_pt_has(_pt_plot(fig).layout, :coloraxis, :showscale)
+        @test _lookup(_pt_plot(fig).layout, :coloraxis, :colorscale) == scale
+        @test !haskey(overlay.fields, :coloraxis) && overlay[:showscale] == false && _pt_line_color(overlay) == "white"
+    end
+
+    # Rendered: one bar, the shared axis'.
+    bars(fig) = [m.captures[1] for m in eachmatch(r"class=\"([^\"]*colorbar)\"", String(savefig(fig; format = "svg")))]
+    overlay = plot_heatmap(x, y, U; coloraxis = :shared)
+    plot_contour!(overlay, x, y, U; levels = [150.0], linecolor = "white", coloraxis = :shared)
+    @test bars(overlay) == ["cbcoloraxis colorbar"]
+end
+
 @testset "plot_quiver" begin
     f = plot_quiver([0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [0.0, 2.0])
     shafts = _quiver_shafts(f.data[1])

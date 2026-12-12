@@ -16965,6 +16965,12 @@ function _contour_add!(
 	# `plot_heatmap(levels)` do (`_contour_uniform_fill_scale`).
 	uniform_fill = spec.kind === :uniform && spec.coloring in ("", "fill")
 	carried = bands || line_levels || uniform_fill
+	# Single-colour lines have no colour scale: plotly.js sets up none for a
+	# contour with coloring = "none", so such a contour never joins a colour
+	# axis. Bound to a shared axis they wrote their `showscale = false` there,
+	# which hid the bar of the axis' other members; they leave the axis alone
+	# (an invalid axis id is still refused).
+	single_colour && coloraxis !== nothing && _normalize_coloraxis(coloraxis, who)
 	color = _field2d_color(
 		Z,
 		who;
@@ -16979,7 +16985,7 @@ function _contour_add!(
 		colorbar_title_side = title_side,
 		colorbar_ticks = carried ? nothing : colorbar_ticks,
 		colorbar_ticklabels = carried ? nothing : colorbar_ticklabels,
-		coloraxis = carried ? nothing : coloraxis,
+		coloraxis = carried || single_colour ? nothing : coloraxis,
 	)
 	user_crange = _checked_range(zrange, who, "zrange") === nothing ? crange : zrange
 	user_ticklabels = colorbar_ticklabels === nothing ? nothing :
@@ -17412,6 +17418,8 @@ Colour: `colorscale`, `crange` (alias `zrange`), `cmid`, `colornorm`,
 `showscale`, `colorbar_title`, `colorbar_title_side = :top`,
 `colorbar_ticks`, `colorbar_ticklabels`, `coloraxis` as for
 [`plot_heatmap`](@ref) (`showscale = true` with single-colour lines throws).
+Single-colour lines draw no colours, so they are not bound to a `coloraxis`
+and leave it unchanged.
 
 Axes and figure: `xlabel`, `ylabel`, `title`, `xrange`, `yrange`, `xscale`,
 `yscale`, `xticks`, `xticklabels`, `xtickformat`, `yticks`, `yticklabels`,
