@@ -1025,6 +1025,13 @@ function _fin_number_chars(v::Float64, decimals::Int)
 	return sign + whole + (decimals > 0 ? decimals + 1 : 0)
 end
 
+# Decimals of plotly's label of an explicit tick value `v`: plotly.js 2.35.2
+# formats array ticks on a step a hundred times finer than the automatic one
+# (axes.js prepTicks) and numFormat drops trailing zeros, so each value
+# shows the decimals it has ("0.125" next to "0.25"), at most 6 here.
+_fin_value_decimals(v::Float64) =
+	isinteger(v) ? 0 : something(findfirst(k -> isapprox(round(v; digits = k), v; rtol = 1e-9), 1:6), 6)
+
 # Characters of plotly's power-format label of `v` on a linear axis whose
 # largest |value| shown is `top` ("−0.25×10⁴": plotly.js 2.35 axes.js
 # autoTickRound factors 10^e out of every label once |e| > minexponent; the
@@ -1103,9 +1110,8 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	if (values isa AbstractVector || values isa Tuple) && !isempty(values)
 		reals = [Float64(v) for v in values if _fin_isfinite_real(v)]
 		isempty(reals) && return 4 + extra
-		decimals = maximum(v -> v == round(v) ? 0 : clamp(ceil(Int, -log10(abs(v - round(v)) + eps())), 0, 6), reals)
 		top = maximum(abs, reals)
-		return maximum(v -> label_chars(v, decimals, top), reals) + extra
+		return maximum(v -> label_chars(v, _fin_value_decimals(v), top), reals) + extra
 	end
 	# errors-inputs-10: limits whose span overflows (+-1e308) estimate no labels.
 	(isfinite(lo) && isfinite(hi) && hi > lo && isfinite(hi - lo)) || return 4 + extra
@@ -3428,6 +3434,11 @@ function _fin_bar_two_ticks_written(bar::Dict{Symbol, Any})
 	return (values isa AbstractVector || values isa Tuple) && length(values) >= 2
 end
 
+# `bar` without the tick values and count `_fin_thin_bar_ticks!` wrote: the
+# automatic ticks they stand in for.
+_fin_bar_without_written_ticks(bar::Dict{Symbol, Any}) =
+	filter(entry -> !(first(entry) in (:tickmode, :tickvals, :nticks)), bar)
+
 # `(automatic, ours)`: whether the ticks of `bar` are plotly's automatic ones,
 # and whether its `nticks` is ours (written with an explicit `tickmode =
 # "auto"` by `_fin_thin_bar_ticks!`; an `nticks` set without it is the user's).
@@ -3464,7 +3475,12 @@ function _fin_bar_nticks(layout::Layout, item::_FinBar, Wp::Float64, Hp::Float64
 		_FIN_BAR_TICK_SPACING_EM * font
 	else
 		lo, hi = item.range === nothing ? (NaN, NaN) : item.range
-		max(_fin_tick_chars(bar, lo, hi, axis_px, false, false), 1) * 0.6 * font + font
+		# The labels of the automatic ticks, also while the bar holds the two
+		# values `_fin_bar_two_ticks` wrote: measured on those (fewer
+		# decimals), a pass found plotly's own count fitting and handed the bar
+		# back, and the next pass thinned it again (a write on every finalize).
+		labels = _fin_bar_two_ticks_written(bar) ? _fin_bar_without_written_ticks(bar) : bar
+		max(_fin_tick_chars(labels, lo, hi, axis_px, false, false), 1) * 0.6 * font + font
 	end
 	default = clamp(axis_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	# Two ticks at least: a bar shows where its colour range starts and how it grows.
@@ -6902,17 +6918,15 @@ function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64;
 		tick, chars = 0.0, 0
 		if (values isa AbstractVector || values isa Tuple) && !isempty(values)
 			best = nothing
-			decimals = 0
 			for (i, v) in enumerate(values)
 				_fin_isfinite_real(v) || continue
-				decimals = max(decimals, v == round(v) ? 0 : clamp(ceil(Int, -log10(abs(v - round(v)) + eps())), 0, 6))
 				lo - 1e-9 * (hi - lo) <= v <= hi + 1e-9 * (hi - lo) || continue
 				(best === nothing || abs(right - v) < abs(right - best[2])) && (best = (i, Float64(v)))
 			end
 			best === nothing && continue
 			tick = best[2]
 			text = (texts isa AbstractVector || texts isa Tuple) && best[1] <= length(texts) ? string(texts[best[1]]) : nothing
-			chars = text === nothing ? _fin_number_chars(tick, decimals) + extra : _fin_text_chars(text)
+			chars = text === nothing ? _fin_number_chars(tick, _fin_value_decimals(tick)) + extra : _fin_text_chars(text)
 		else
 			dtick = _cmn_mapping_get(axis, :dtick)
 			step = _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), false)

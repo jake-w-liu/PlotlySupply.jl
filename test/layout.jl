@@ -1128,6 +1128,29 @@ end
     end
 end
 
+@testset "a thinned horizontal colorbar settles" begin
+    # The thinning measures plotly's automatic labels ("0.15", "0.25"), also
+    # while the bar holds the two values it wrote: measured on those, a pass
+    # found the automatic count fitting, handed the bar back, and the next
+    # thinned it again (every finalize wrote, 4 rounds each).
+    z = reshape(collect(range(0.12, 0.28; length = 100)), 10, 10)
+    for len in (0.18, 0.19, 0.2, 0.21)
+        fig = plot_heatmap(z)
+        colorbar!(fig; side = :bottom, len = len)
+        before = _json(fig)
+        @test _settled(fig) && _json(fig) == before
+        @test _LY._FIN_LAST_ROUNDS[] == 1
+        values = get(_bar(fig.data[1]), :tickvals, nothing)
+        @test values isa AbstractVector && length(values) >= 2 && issubset(values, [0.15, 0.2, 0.25])
+    end
+    # Explicit values are labelled with their own decimals (an array tick is
+    # formatted on a step a hundred times finer, trailing zeros dropped):
+    # "0.125" is 5 characters, "0.25" 4.
+    est(values) = _LY._fin_tick_chars(Dict{Symbol, Any}(:tickvals => values), 0.0, 0.5, 300.0, false, true)
+    @test est([0, 0.125, 0.25, 0.375, 0.5]) == 5
+    @test est([0.15, 0.25]) == 4 && est([0.2, 0.4]) == 3 && est([1, 2]) == 1
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with
