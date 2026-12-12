@@ -745,6 +745,35 @@ end
     sh = plot_heatmap(x, y, U; coloraxis = :shared, crange = (0, 500))
     plot_heatmap!(sh, x, y, 2 .* U; coloraxis = :shared)
     @test all(t[:coloraxis] == "coloraxis" for t in sh.data) && _lookup(sh.layout, :coloraxis, :cmax) == 500
+    # A log colour axis shared by several calls keeps decade ticks over its
+    # whole range (each call wrote ticks over its own data, so a narrow last
+    # call left "10", "16" on a bar of six decades): in either order, in
+    # SubplotFigure cells, for a 2-D histogram binned in Julia and within
+    # explicit limits; ticks a call gives stay.
+    wide = [10.0^(ix + iy) for ix in 0:3, iy in 0:3]       # 1 .. 1e6
+    narrow = [10.0 + ix + iy for ix in 0:3, iy in 0:3]     # 10 .. 16
+    decades(top) = (collect(0.0:top), [k == 0 ? "1" : k == 1 ? "10" : "10<sup>$(k)</sup>" for k in 0:top])
+    log_bar(fig) = (b = (_pt_plot(fig).layout, :coloraxis, :colorbar);
+        (collect(Float64, _lookup(b..., :tickvals)), collect(_lookup(b..., :ticktext))))
+    for (first_z, second_z) in ((wide, narrow), (narrow, wide))
+        f = plot_heatmap(0:3, 0:3, first_z; colornorm = :log, coloraxis = :shared)
+        plot_heatmap!(f, 5:8, 0:3, second_z; colornorm = :log, coloraxis = :shared)
+        @test log_bar(f) == decades(6)
+        cells = subplots(1, 2; sync = false)
+        plot_heatmap!(cells, 0:3, 0:3, first_z; row = 1, col = 1, colornorm = :log, coloraxis = :shared)
+        plot_heatmap!(cells, 0:3, 0:3, second_z; row = 1, col = 2, colornorm = :log, coloraxis = :shared)
+        @test log_bar(cells) == decades(6)
+    end
+    counts = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_histogram2d!(counts, collect(range(10, 11; length = 200)), collect(range(0, 1; length = 200));
+        colornorm = :log, coloraxis = :shared)
+    @test log_bar(counts) == decades(6)
+    limited = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared, crange = (1, 1e4))
+    plot_heatmap!(limited, 5:8, 0:3, narrow; colornorm = :log, coloraxis = :shared)
+    @test log_bar(limited) == decades(4)
+    own = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_heatmap!(own, 5:8, 0:3, narrow; colornorm = :log, coloraxis = :shared, colorbar_ticks = [10, 15])
+    @test log_bar(own)[1] == log10.([10, 15])
 
     T = ["ix$(ix)iy$(iy)" for ix in 1:4, iy in 1:3]
     tt = _pt_wire(plot_heatmap(x, y, U; text = T, textsize = 9).data[1])

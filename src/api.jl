@@ -8534,8 +8534,10 @@ function _field2d_subplot!(
 		yr = _field2d_checked_range(get(forwarded, :yrange, nothing), who, "yrange")
 		forwarded = Base.structdiff(forwarded, NamedTuple{(:xrange, :yrange)})
 	end
+	# The mutator reads the colour axes it shares from the live figure
+	# (`_field2d_axis_plots`).
 	if !equalar && xr === nothing && yr === nothing
-		return Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+		return Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => sf) do
 			_subplot_delegate_mutator!(
 				sf,
 				mutator,
@@ -8553,7 +8555,7 @@ function _field2d_subplot!(
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
 	) do staged
-		Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+		Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => staged) do
 			_subplot_delegate_mutator_impl!(
 				staged,
 				mutator,
@@ -15639,6 +15641,10 @@ function _field2d_color(
 		customdata = norm.customdata,
 		fields = fields,
 		coloraxis = axis_id,
+		# The colorbar ticks are the automatic decades of the log norm, set
+		# over the whole axis when it is shared (`_field2d_apply_coloraxis!`).
+		log_ticks = _normalize_colornorm(colornorm, who) === :log && levels === nothing &&
+			colorbar_ticks === nothing,
 	)
 end
 
@@ -15667,6 +15673,91 @@ function _field2d_apply_coloraxis!(fig, color)
 		fig,
 		Symbol(color.coloraxis),
 		color.fields;
+		nested = (:colorbar,),
+	)
+	color.log_ticks && _field2d_coloraxis_log_ticks!(fig, color.coloraxis)
+	return nothing
+end
+
+# ── Shared colour axes of the 2-D field and histogram calls ─────────────────
+#
+# A call bound to a colour axis shares it with every trace already bound to
+# it. Inside a SubplotFigure call the traces are built on the delegate's
+# empty scratch figure, so the axis' other members, limits and scale are read
+# from the live figure as well: `_field2d_subplot!` publishes it here while
+# the delegate (which holds the figure's lock) runs, and the 2-D histogram's
+# delegate in `_STATS_SUBPLOT_CELL`.
+const _FIELD2D_LIVE_FIGURE = Base.ScopedValues.ScopedValue{Any}(nothing)
+
+# The plots whose colour axes a call shares: the figure it writes to, then
+# the live SubplotFigure plot when it runs in a delegate.
+function _field2d_axis_plots(fig)
+	own = _plot_obj(fig)
+	live = _FIELD2D_LIVE_FIGURE[]
+	if live === nothing
+		cell = _STATS_SUBPLOT_CELL[]
+		cell === nothing || (live = cell.figure)
+	end
+	live === nothing && return (own,)
+	live = _cmn_plot(live)
+	return live === own ? (own,) : (own, live)
+end
+
+# Explicit colour limits `cmin < cmax` of colour axis `id` (colour units): on
+# the figure the call writes to (this call's), else on the live figure;
+# `nothing` when plotly.js ranges the axis itself.
+function _field2d_axis_limits(fig, id::AbstractString)
+	for p in _field2d_axis_plots(fig)
+		axis = _symbol_dict(get(p.layout.fields, Symbol(id), nothing))
+		lo = _cbar_real(axis, :cmin, nothing)
+		hi = _cbar_real(axis, :cmax, nothing)
+		(lo !== nothing && hi !== nothing && lo < hi) && return (lo, hi)
+	end
+	return nothing
+end
+
+# The range plotly.js gives colour axis `id` without explicit limits: the
+# finite extent of the colour values of every trace bound to it (a colorbar
+# carrier's values are its limits), and whether some member's values are
+# computed by plotly.js (2-D histogram counts), which leaves the extent
+# unknown. `extent` is `nothing` without finite values.
+function _field2d_axis_extent(fig, id::AbstractString)
+	lo, hi = Inf, -Inf
+	unknown = false
+	for p in _field2d_axis_plots(fig), (index, trace) in enumerate(p.data)
+		slot = _cbar_slot(trace, index)
+		(slot === nothing || slot.coloraxis != id) && continue
+		values = _cbar_slot_values(trace, slot)
+		if values === nothing
+			unknown = true
+			continue
+		end
+		part = _cbar_extrema(values)
+		part === nothing && continue
+		lo, hi = min(lo, part[1]), max(hi, part[2])
+	end
+	return (extent = lo <= hi ? (lo, hi) : nothing, unknown = unknown)
+end
+
+# The automatic colorbar ticks of a log colour norm on a shared colour axis:
+# decade ticks (`_log_colorbar_ticks`) over the axis' explicit limits, else
+# over the extent of all its members, this call's included. Each call
+# computes its ticks over its own data, and the last call's replaced those of
+# the axis: a narrow last field left two ticks ("10", "16") on a bar of six
+# decades. Ticks given by a call (`colorbar_ticks`) are not touched.
+function _field2d_coloraxis_log_ticks!(fig, id::AbstractString)
+	range = _field2d_axis_limits(fig, id)
+	range === nothing && (range = _field2d_axis_extent(fig, id).extent)
+	range === nothing && return nothing
+	tickvals, ticktext = _log_colorbar_ticks(Float64(range[1]), Float64(range[2]))
+	_cmn_merge_layout_key!(
+		fig,
+		Symbol(id),
+		Dict{Symbol, Any}(:colorbar => Dict{Symbol, Any}(
+			:tickmode => "array",
+			:tickvals => tickvals,
+			:ticktext => ticktext,
+		));
 		nested = (:colorbar,),
 	)
 	return nothing
@@ -16507,7 +16598,8 @@ Colour (spec C21):
 - `colorbar_ticks = nothing` (tick values in data units),
   `colorbar_ticklabels = nothing` (same length as `colorbar_ticks`).
 - `coloraxis = nothing`: `:shared` (or `"coloraxis2"`, ...) binds the trace to
-  a shared `layout.coloraxis`, which then receives the colour settings.
+  a shared `layout.coloraxis`, which then receives the colour settings (the
+  decade ticks of `colornorm = :log` then span the whole axis).
 
 Cells and text (spec F27):
 - `text = nothing`: matrix of per-cell labels, same size and `[ix, iy]`
@@ -23453,6 +23545,10 @@ function _stats_histogram2d!(
 	push!(_plot_data(fig), only(_stats_bind_y!(GenericTrace[trace], yref)))
 	_stats_apply_style!(fig, 1)
 	isempty(layout_fields) || relayout!(fig; layout_fields...)
+	# The automatic decade ticks of a log norm on a shared colour axis span
+	# the whole axis, as for the 2-D fields.
+	(coloraxis !== nothing && norm === :log && o.levels === nothing && o.colorbar_ticks === nothing) &&
+		_field2d_coloraxis_log_ticks!(fig, coloraxis)
 	_stats_apply_options!(fig, who, options; mutator = mutator, ykey = ykey)
 	# X1: a math colorbar title (on the trace's bar or on its colour axis) is
 	# drawn as an annotation next to the bar, as for the 2-D fields: plotly.js
