@@ -540,6 +540,40 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [2.0, 31.875, 1.0625] ./ 31.875
 	end
 
+	@testset "view! pins the box plotly.js draws" begin
+		# plotly.js sizes an "auto"/"data" box by the unpadded data extents (1
+		# for an axis with one value) over their geometric mean per axis type,
+		# "auto" a cube beyond 4:1; pinning it for the camera keeps that box.
+		for (n, box) in ((4, [1.0, 1.0, 1 / 3]), (7, ones(3)))   # flat: extents (n - 1, n - 1, 1)
+			after = plot_surface(0:(n - 1), 0:(n - 1), zeros(n, n))
+			view!(after; elev = 30, azim = -60)
+			@test _t3sc(after)[:aspectmode] == "manual" && _t3xyz(_t3sc(after)[:aspectratio]) ≈ box
+			zoomed = plot_surface(0:(n - 1), 0:(n - 1), zeros(n, n))
+			view!(zoomed; projection = "orthographic", zoom = 2)
+			@test _t3xyz(_t3sc(zoomed)[:aspectratio]) ≈ 2 .* box
+		end
+		d = plot_scatter3d([0.0, 3.0], [0.0, 3.0], [0.0, 0.0]; aspectmode = "data")
+		view!(d)
+		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [1.0, 1.0, 1 / 3]
+		# A log x axis (2 decades) beside linear y, z (extents 49, 19).
+		l = plot_scatter3d([1.0, 100.0], [1.0, 50.0], [1.0, 20.0])
+		relayout!(l; scene_xaxis_type = "log")
+		view!(l)
+		@test _t3xyz(_t3sc(l)[:aspectratio]) ≈ [sqrt(49 * 19) / 49, 1.0, 19 / 49]
+		# Later data re-derive that pin by the same rule, as when all data are
+		# there before view!.
+		v = plot_surface(0:3, 0:3, zeros(4, 4); view = (30, -60))
+		plot_scatter3d!(v, [0.0], [0.0], [1.5])
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ [1.0, 1.0, 0.5]
+		w = plot_surface(0:3, 0:3, zeros(4, 4))
+		plot_scatter3d!(w, [0.0], [0.0], [1.5])
+		view!(w)
+		@test _t3xyz(_t3sc(w)[:aspectratio]) ≈ [1.0, 1.0, 0.5]
+		# With an explicit range the drawn spans are pinned as before.
+		r = plot_surface(0:3, 0:3, zeros(4, 4); zrange = (-1, 1))
+		@test _t3xyz(_t3sc(r)[:aspectratio]) ≈ [3.1875, 3.1875, 2.0] ./ 3.1875
+	end
+
 	@testset "hidden traces take no part in the scene extent" begin
 		# plotly.js gl3d sizes the box and autoranges the axes by the traces
 		# with `visible = true` only (a pinhole camera, fovy = π/4, shows the

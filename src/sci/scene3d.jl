@@ -1606,31 +1606,54 @@ function _s3_derived_aspect(p::Plot, scenekey::Symbol, mode::AbstractString)
 	return spans ./ largest
 end
 
+# The aspect ratios (largest 1) PlotlySupply pins on scene `scenekey` for the
+# automatic aspect mode `mode` ("auto" or "data"): with an explicit axis
+# range, the proportions `mode` gives the drawn spans (`_s3_derived_aspect`;
+# plotly.js would size the box by the data extents and distort the range);
+# without one, the box plotly.js draws for `mode` (`_s3_data_box`), so pinning
+# it for a camera leaves the box as it is. `nothing` when the data cannot
+# tell.
+function _s3_pin_aspect(p::Plot, scenekey::Symbol, mode::AbstractString)
+	_s3_has_explicit_range(get(p.layout.fields, scenekey, nothing)) &&
+		return _s3_derived_aspect(p, scenekey, mode)
+	box = _s3_data_box(p, scenekey, mode)
+	box === nothing && return nothing
+	return box ./ maximum(box)
+end
+
 # The scene's aspect ratios `a` (largest 1 for automatic modes) and whether
-# they were derived from the data (`aspectmode` "auto"/"data"), in which case
-# a camera that depends on them pins them with `aspectmode = "manual"`.
+# they were derived from the data (`aspectmode` "auto"/"data",
+# `_s3_pin_aspect`), in which case a camera that depends on them pins them
+# with `aspectmode = "manual"`.
 function _s3_effective_aspect(p::Plot, scenekey::Symbol)
 	scene = get(p.layout.fields, scenekey, nothing)
 	mode = _s3_scene_aspectmode(scene)
 	mode == "manual" && return (_s3_manual_ratio(scene), false)
 	mode == "cube" && return (ones(3), false)
-	derived = _s3_derived_aspect(p, scenekey, mode)
+	derived = _s3_pin_aspect(p, scenekey, mode)
 	derived === nothing && return (ones(3), false)
 	return (derived, true)
 end
 
 # The box plotly.js draws for the scene, in the units of the camera: the
-# manual ratios, a unit cube for "cube", and for "auto"/"data" the data
-# extents (1 for a single value) divided by their geometric mean over the axes
-# of the same type, with "auto" falling back to the cube when one exceeds four
-# times another (gl3d scene layout, plotly.js 2.35.2). Unlike
-# `_s3_effective_aspect` it predicts an unpinned "auto"/"data" scene exactly.
-# `nothing` when the data cannot tell.
+# manual ratios, a unit cube for "cube", and for "auto"/"data" the data box
+# `_s3_data_box`. Unlike `_s3_derived_aspect` it predicts an unpinned
+# "auto"/"data" scene exactly. `nothing` when the data cannot tell.
 function _s3_drawn_box(p::Plot, scenekey::Symbol)
 	scene = get(p.layout.fields, scenekey, nothing)
 	mode = _s3_scene_aspectmode(scene)
 	mode == "manual" && return _s3_manual_ratio(scene)
 	mode == "cube" && return ones(3)
+	return _s3_data_box(p, scenekey, mode)
+end
+
+# The box plotly.js draws for a scene in aspect mode `mode` ("auto" or
+# "data"): the data extents (1 for a single value) divided by their geometric
+# mean over the axes of the same type, with "auto" falling back to the cube
+# when one exceeds four times another (gl3d scene layout, plotly.js 2.35.2).
+# `nothing` when the data cannot tell.
+function _s3_data_box(p::Plot, scenekey::Symbol, mode::AbstractString)
+	scene = get(p.layout.fields, scenekey, nothing)
 	extents = zeros(3)
 	types = String[]
 	for (d, axis) in enumerate((:xaxis, :yaxis, :zaxis))
@@ -3029,7 +3052,7 @@ end
 # pinned on scene `key` (`scene` its layout entry, `mark` its framing mark),
 # or `nothing` when the scene's aspect is not such a pin: a manual aspect
 # equal to the pin the mark records and to what the recorded mode's rule
-# gives the current data (`_s3_derived_aspect`). A mark without a pin record
+# gives the current data (`_s3_pin_aspect`). A mark without a pin record
 # (a scene pinned before the record existed) leaves the equal-unit ("data")
 # ratios of the current spans as the only pin it can recognise; a cube-shaped
 # manual aspect is then never taken as pinned (a user's (1, 1, 1) cannot be
@@ -3039,7 +3062,7 @@ function _s3_scene_pin(p::Plot, key::Symbol, scene, mark)
 	ratio = _s3_manual_ratio(scene)
 	if mark !== nothing && mark.pin_mode !== nothing
 		(mark.pin_ratio !== nothing && isapprox(ratio, collect(mark.pin_ratio); rtol = 1e-9)) || return nothing
-		derived = _s3_derived_aspect(p, key, mark.pin_mode)
+		derived = _s3_pin_aspect(p, key, mark.pin_mode)
 		(derived !== nothing && isapprox(ratio, derived; rtol = 1e-9)) || return nothing
 		return mark.pin_mode
 	end
@@ -3245,9 +3268,11 @@ const _S3_DEFAULT_EYE_DIRECTION = (1.0, 1.0, 1.0) ./ sqrt(3.0)
 #    ignores explicit axis ranges, which distorts a scene with a range. Such a
 #    scene is written as `aspectmode = "manual"` with the ratios of the drawn
 #    spans (equal units for "data"); a scene pinned before is re-derived by
-#    the rule of the mode that pinned it (`state.pin`: "auto" keeps plotly's
-#    cube for spans more than 4:1 apart). The pin is recorded in the scene's
-#    mark (`_s3_record_pin!`); a scene left unpinned loses its record.
+#    the rule of the mode that pinned it (`state.pin`, `_s3_pin_aspect`:
+#    "auto" keeps plotly's cube for spans more than 4:1 apart, and a scene
+#    without an explicit range keeps the box plotly.js draws). The pin is
+#    recorded in the scene's mark (`_s3_record_pin!`); a scene left unpinned
+#    loses its record.
 # 2. camera (`frame`): a perspective camera without an eye, or at the
 #    automatic distance, is moved to the automatic distance for the new box
 #    and the scene's viewport, keeping its direction (plotly's default
@@ -3264,7 +3289,7 @@ function _s3_finish_scene!(fig, target::_CellTarget, state::_S3SceneState; frame
 	if pin_mode === nothing
 		_s3_record_pin!(p.layout, key, nothing, nothing)
 	else
-		derived = _s3_derived_aspect(p, key, pin_mode)
+		derived = _s3_pin_aspect(p, key, pin_mode)
 		if derived !== nothing
 			_merge_scene_layout_attr!(p.layout, key, attr(
 				aspectmode = "manual",
@@ -4590,8 +4615,10 @@ along (1, 1, 1)) at the automatic distance described under `distance`.
   tick labels), times the cell domain. The camera centre then moves across
   the view so that this drawing is centred (labels often hang off one side
   of the box), unless you set a centre of your own. For the "auto" and
-  "data" aspect modes the data proportions are pinned with
-  `aspectmode = "manual"` so the framing stays right. The framing is kept up
+  "data" aspect modes the box plotly.js draws (the data extents, one unit
+  for an axis with a single value) is pinned with `aspectmode = "manual"`,
+  so the framing stays right and the box keeps its shape; later data
+  re-derive it by the same mode. The framing is kept up
   to date: every later PlotlySupply call on the figure (3-D or not: new
   data, titles, fonts, `figsize!`, colorbars, ...) frames the scene again for
   its current viewport (with this call's `zoom`), and `savefig` frames it for
