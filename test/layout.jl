@@ -1151,6 +1151,24 @@ end
     @test est([0.15, 0.25]) == 4 && est([0.2, 0.4]) == 3 && est([1, 2]) == 1
 end
 
+@testset "a short colorbar shows two tick labels" begin
+    # plotly.js rounds the rough tick step up to the next of 2, 5, 10 x 10^k
+    # strictly above it (Lib.roundUp): nticks = 2 over [0.25, 1.25] gives a
+    # step of 1 and one label, so the bar gets two values instead.
+    @test _LY._fin_auto_tick_step(0.25, 1.25, 2) == 1.0
+    @test _LY._fin_auto_tick_count(0.25, 1.25, 2) == 1
+    # Render probes: a y axis over [0, 2.5] at 100 px is labelled 0/1/2, an x
+    # axis over [0, 10] at 300 px 0/5/10.
+    @test _LY._fin_nice_step(2.5, 100.0, true) == 1.0
+    @test _LY._fin_nice_step(10.0, 300.0, false) == 5.0
+    fig = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], [0.25 1.25; 0.75 0.25; 1.25 0.25]; colorbar_title = "c")
+    figsize!(fig, 300, 140)
+    @test _settled(fig)
+    svg = String(savefig(fig; format = "svg"))
+    labels = [m.captures[1] for m in eachmatch(r"<g class=\"[xy]cb[^\"]*tick\"><text[^>]*>([^<]*)</text>", svg)]
+    @test length(labels) >= 2
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with

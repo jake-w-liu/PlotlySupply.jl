@@ -1049,17 +1049,26 @@ function _fin_power_chars(v::Float64, top::Float64, minexponent::Float64)
 		ceil(Int, 0.7 * (ndigits(abs(e)) + (e < 0)))
 end
 
-# Rough plotly tick step: about one tick per 40 px on a vertical axis and per
-# 80 px on a horizontal one (4 to 10 ticks), rounded up to 1, 2 or 5 x 10^k.
+# plotly's automatic tick step: about one tick per 40 px on a vertical axis
+# and per 80 px on a horizontal one (4 to 10 ticks, axes.js prepTicks), the
+# rough step rounded up as plotly rounds it (`_fin_plotly_step`).
 function _fin_nice_step(span::Float64, len_px::Float64, vertical::Bool)
 	count = clamp(len_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	rough = span / count
-	rough > 0 || return 1.0
-	base = exp10(floor(log10(rough)))
-	for mult in (1.0, 2.0, 5.0, 10.0)
-		mult * base >= rough * (1 - 1e-9) && return mult * base
-	end
-	return 10.0 * base
+	(rough > 0 && isfinite(rough)) || return 1.0
+	return _fin_plotly_step(rough)
+end
+
+# plotly.js 2.35.2 (axes.js autoTicks with Lib.roundUp) rounds a rough tick
+# step to the first of 2, 5 and 10 times the power of ten at or below it
+# that is STRICTLY greater, so a rough step of exactly 0.5 becomes 1 (render
+# probes: a y axis over [0, 2.5] at 100 px, five ticks asked, is labelled
+# 0/1/2; a colour bar over [0.25, 1.25] asked for two ticks showed "1"
+# alone). The power of ten is computed as plotly computes it (log / LN10).
+function _fin_plotly_step(rough::Float64)
+	base = 10.0^floor(log(rough) / log(10.0))
+	ratio = rough / base
+	return (ratio < 2 ? 2.0 : ratio < 5 ? 5.0 : 10.0) * base
 end
 
 # Characters (at the tick font size) of plotly's label of the decade 10^p on
@@ -3508,17 +3517,13 @@ end
 
 # The tick step plotly.js 2.35.2 (axes.js autoTicks, linear axis) takes for
 # a range [lo, hi] (finite, lo < hi) asked for `n` ticks: the rough step
-# (hi - lo) / n rounded UP to 2, 5 or 10 x 10^k.
-function _fin_auto_tick_step(lo::Float64, hi::Float64, n::Int)
-	rough = (hi - lo) / n
-	base = exp10(floor(log10(rough)))
-	x = rough / base
-	return (x <= 2 + 1e-9 ? 2.0 : x <= 5 + 1e-9 ? 5.0 : 10.0) * base
-end
+# (hi - lo) / n rounded up to the next of 2, 5 or 10 x 10^k
+# (`_fin_plotly_step`).
+_fin_auto_tick_step(lo::Float64, hi::Float64, n::Int) = _fin_plotly_step((hi - lo) / n)
 
 # How many labels plotly.js 2.35.2 (axes.js autoTicks, linear axis) draws on
 # a colour range [lo, hi] with `nticks = n`: the step is the rough step
-# (hi - lo) / n rounded UP to 2, 5 or 10 x 10^k, and only its multiples
+# (hi - lo) / n rounded up (`_fin_auto_tick_step`), and only its multiples
 # inside the range are labelled, so a short bar can show one (range 0.1-0.9,
 # n = 2: only 0.5) or none.
 function _fin_auto_tick_count(lo::Float64, hi::Float64, n::Int)
