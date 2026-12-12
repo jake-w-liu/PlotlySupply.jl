@@ -246,8 +246,9 @@ function _style_font_size(value, who::AbstractString, name::AbstractString)
 	return v
 end
 
-# Parse a CSS/plotly colour string. Returns `nothing` when Colors cannot parse
-# it; only Colors' own ArgumentError is treated as "not a colour".
+# Parse a template's CSS/plotly colour string. Returns `nothing` when Colors
+# cannot parse it; only Colors' own ArgumentError is treated as "not a
+# colour". User colours go through `_style_color` instead.
 function _style_try_parse_color(value::AbstractString)
 	try
 		return PlotlyBase.Colors.parse(PlotlyBase.Colors.Colorant, String(value))
@@ -266,9 +267,12 @@ function _style_colorant_string(c::PlotlyBase.Colors.Colorant)
 	return "rgba($(r),$(g),$(b),$(round(rgba.alpha; digits = 4)))"
 end
 
-# Validate a user colour. `""` means unset. Strings and Symbols are passed
-# through unchanged (after checking they parse), except matplotlib grey levels
-# ("0.35"), which become "#RRGGBB"; Colorants become hex/rgba.
+# Validate a user colour. `""` means unset. Strings and Symbols are parsed as
+# every colour keyword parses them (`_parse_color`, so "rgba(1,2,3)" is an
+# error) and kept as written when plotly.js reads them so ("red"); any other
+# colour (a matplotlib grey level "0.35", a Colors.jl-only name "navyblue",
+# which plotly.js would replace by its default) becomes "#RRGGBB"/"rgba(...)"
+# (`_color_option_scalar`). Colorants become hex/rgba.
 function _style_color(value, who::AbstractString, name::AbstractString; allow_empty::Bool = true)
 	if value isa PlotlyBase.Colors.Colorant
 		return _style_colorant_string(value)
@@ -282,22 +286,7 @@ function _style_color(value, who::AbstractString, name::AbstractString; allow_em
 		allow_empty && return ""
 		throw(ArgumentError("$(who): `$(name)` must not be empty."))
 	end
-	# A number is a matplotlib grey level ("0.35" == "#595959", A1/G16). CSS
-	# and plotly.js know no numeric colours, so it is converted to hex here
-	# rather than passed through (plotly.js would silently use its default).
-	level = tryparse(Float64, strip(s))
-	if level !== nothing
-		(isfinite(level) && 0 <= level <= 1) ||
-			throw(ArgumentError(
-				"$(who): `$(name)` = $(repr(s)) is a matplotlib grey level and must lie in [0, 1].",
-			))
-		return _color_hex(s; who = who)
-	end
-	_style_try_parse_color(s) === nothing &&
-		throw(ArgumentError(
-			"$(who): `$(name)` is not a recognised colour: $(repr(s)).",
-		))
-	return s
+	return String(_color_option_scalar(s, who, name))
 end
 
 # Relative luminance (WCAG 2.x) of a colour composited over white, so a

@@ -20227,21 +20227,23 @@ end
 
 _extended_is_colour(value) = value isa AbstractString || value isa Symbol
 
-# One colour keyword: a String or Symbol (`""` = unset), passed through to
-# plotly as a String.
+# One colour keyword: a String or Symbol (`""` = unset), written to plotly as
+# a String plotly.js reads (`_color_option_scalar`: "red" stays "red", a grey
+# level "0.35" or a Colors.jl-only name "navyblue" becomes hex).
 function _extended_colour(who::AbstractString, name::AbstractString, value)
 	_extended_is_colour(value) || throw(ArgumentError(
 		"$(who): `$(name)` must be a colour string or Symbol; got $(repr(value)).",
 	))
 	# A string that is no colour ("nocolor") is an error, not a figure
 	# plotly draws in its default colour (apia-07).
-	isempty(String(value)) || _color_option_scalar(value, who, name)
-	return String(value)
+	isempty(String(value)) && return ""
+	return String(_color_option_scalar(value, who, name))
 end
 
 # A per-element colour array of length `n`: colour strings/Symbols, and real
 # numbers when `numbers = true` (plotly maps those through a colorscale).
-# Returned unchanged unless Symbols have to become Strings.
+# Colours are written as `_extended_colour` writes them; the vector is
+# returned unchanged when every entry already is (no Symbol, no conversion).
 function _extended_colour_vector(
 	who::AbstractString,
 	name::AbstractString,
@@ -20251,6 +20253,8 @@ function _extended_colour_vector(
 	numbers::Bool = false,
 )
 	_extended_check_length(who, name, colors, reference_name, n)
+	written = Vector{Any}(undef, length(colors))
+	unchanged = true
 	for (position, value) in enumerate(colors)
 		(_extended_is_colour(value) ||
 		 (numbers && _extended_is_real(value) && isfinite(value))) ||
@@ -20258,11 +20262,11 @@ function _extended_colour_vector(
 				"$(who): `$(name)[$(position)]` must be a colour string or Symbol" *
 				(numbers ? " or a finite number" : "") * "; got $(repr(value)).",
 			))
-		_extended_is_colour(value) && !isempty(String(value)) &&
-			_color_option_scalar(value, who, "$(name)[$(position)]")
+		entry = _extended_is_colour(value) ? _extended_colour(who, "$(name)[$(position)]", value) : value
+		unchanged &= entry === value || (value isa AbstractString && entry == value)
+		written[position] = entry
 	end
-	any(value -> value isa Symbol, colors) || return colors
-	return Any[value isa Symbol ? String(value) : value for value in colors]
+	return unchanged ? colors : written
 end
 
 # `width`, `height` and `fontsize` of the charts without Cartesian axes.

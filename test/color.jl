@@ -159,6 +159,55 @@ end
 	@test subplots(1, 1; sync = false, legend_bgcolor = "0.9").legend_bgcolor == "#E6E6E6"
 end
 
+@testset "colours reach plotly.js as it reads them" begin
+	# plotly.js draws its default colour for a colour it cannot read (a
+	# "navyblue" line came out rgb(99, 110, 250)) and drops a whole colorway
+	# with one such entry. The names it reads are the table of the tinycolor
+	# copy in the bundled plotly.min.js: the 148 CSS names and "burntsienna".
+	bundle = read(_C._plotlyjs_asset_path(), String)
+	start = findfirst("aliceblue:\"f0f8ff\"", bundle)
+	table = bundle[first(start):last(findnext("yellowgreen:\"9acd32\"", bundle, last(start)))]
+	entries = [(String(m[1]), String(m[2])) for m in eachmatch(r"([a-z]+):\"([0-9a-f]+)\"", table)]
+	@test length(entries) == 149 && _C._PLOTLYJS_COLOR_NAMES == Set(first.(entries))
+	# Each CSS name is the same colour to the package and to plotly.js
+	# (Colors.jl does not know tinycolor's own "burntsienna").
+	full(h) = "#" * uppercase(length(h) == 3 ? join(string(c, c) for c in h) : h)
+	@test all(lighten(name, 0) == full(hex) for (name, hex) in entries if name != "burntsienna")
+	line_color(f) = _c_sd(f.data[1].fields[:line])[:color]
+	# Colors.jl-only (X11) names are written as hex (values of X11 rgb.txt).
+	for (name, hex) in ("navyblue" => "#000080", "NavyBlue" => "#000080", :navyblue => "#000080",
+			"gray80" => "#CCCCCC", "red3" => "#CD0000", "steelblue4" => "#36648B")
+		@test line_color(plot_scatter(1:3, 1:3; color = name)) == hex
+	end
+	# Text plotly.js reads as written is kept byte for byte.
+	for text in ("red", "RED", " red ", "transparent", "#1f77b4", "#ff000080", "rgb(31, 119, 180)", "rgba(31,119,180,0.2)")
+		@test line_color(plot_scatter(1:3, 1:3; color = text)) == text
+	end
+	@test line_color(plot_scatter(1:3, 1:3; color = :red)) == "red"
+	# Text plotly.js reads otherwise than CSS is written as the colour it
+	# means: tinycolor takes a channel "1.0" as 100 %, an alpha in percent or
+	# below 0 as 1, and clamps the hue to 360 instead of wrapping it.
+	for (text, hex) in ("rgb(1.0, 0, 0)" => "#010000", "rgba(255,0,0,50%)" => "rgba(255,0,0,0.5)",
+			"rgba(255,0,0,-0.5)" => "rgba(255,0,0,0)", "hsl(480, 100%, 50%)" => "#00FF00",
+			"rgb(100%, 0%, 50%)" => "#FF0080")
+		@test line_color(plot_scatter(1:3, 1:3; color = text)) == hex
+	end
+	# The same for styles, fonts, markers, legends and the extended charts.
+	@test PlotStyle(; colorway = ["navyblue", "#d62728"]).colorway == ["#000080", "#d62728"]
+	@test PlotStyle(; font_color = "gray80").font_color == "#CCCCCC" && PlotStyle(; font_color = "red").font_color == "red"
+	@test occursin("`colorway[1]`: invalid colour \"rgba(1,2,3)\"", _c_msg(() -> PlotStyle(; colorway = ["rgba(1,2,3)"])))
+	fig = plot_scatter(1:3, 1:3; legend = "a")
+	set_fonts!(fig; color = "navyblue")
+	set_legend!(fig; bgcolor = "navyblue", bordercolor = "red")
+	legend = _c_sd(_c_layout(fig)[:legend])
+	@test (_c_sd(_c_layout(fig)[:font])[:color], legend[:bgcolor], legend[:bordercolor]) == ("#000080", "#000080", "red")
+	marker = _c_sd(plot_scatter(1:3, 1:3; mode = "markers", marker_color = "navyblue", marker_line_color = "gray50").data[1].fields[:marker])
+	@test (marker[:color], _c_sd(marker[:line])[:color]) == ("#000080", "#7F7F7F")
+	funnel(c) = _c_sd(plot_funnel([3, 2], ["a", "b"]; color = c).data[1].fields[:marker])[:color]
+	@test (funnel("navyblue"), funnel("0.35"), funnel("red"), funnel(["navyblue", "red"])) ==
+		("#000080", "#595959", "red", ["#000080", "red"])
+end
+
 @testset "COLOR_CYCLES and the COLORMAPS registry" begin
 	@test Set(keys(_C.COLOR_CYCLES)) == Set([:okabe_ito, :tol_bright, :tol_vibrant, :tol_muted, :tol_high_contrast])
 	# The published palettes (ColorSchemes.jl copies) in a line-safe order:

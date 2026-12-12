@@ -97,6 +97,20 @@ end
 	@test isapprox(lx + lw - x, scatter.layout.fields[:legend][:x] * wid; atol = 0.5)
 end
 
+@testset "SVG: colours and arrows are drawn as requested" begin
+	svg(fig) = String(savefig(fig; format = "svg", width = 300, height = 200))
+	strokes(text) = [m[1] for m in eachmatch(r"class=\"js-line\"[^>]*?stroke: ?(rgb\([^)]*\))", text)]
+	# A Colors.jl-only name is drawn as the colour it names, and a colorway
+	# holding one is kept (plotly.js drew rgb(99, 110, 250) and dropped the
+	# whole colorway for the template's).
+	way = with_style(PlotStyle(; colorway = ["navyblue", "#d62728"])) do
+		plot_scatter([1:3, 1:3], [[1.0, 3.0, 2.0], [2.0, 1.0, 3.0]])
+	end
+	@test strokes(svg(way)) == ["rgb(0, 0, 128)", "rgb(214, 39, 40)"]
+	@test strokes(svg(plot_scatter(1:3, [1.0, 3.0, 2.0]; color = "gray80"))) == ["rgb(204, 204, 204)"]
+	@test strokes(svg(plot_scatter(1:3, [1.0, 3.0, 2.0]; color = "red"))) == ["rgb(255, 0, 0)"]
+end
+
 @testset "savefig: Plotly.js readiness uses the export timeout" begin
 	PS = PlotlySupply
 	p = plot_scatter(1:2, 1:2)

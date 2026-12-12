@@ -1794,9 +1794,11 @@ function _cmn_check_color(value, name::AbstractString, who::AbstractString)
 	))
 	text = _cmn_color_string(value)
 	# "" (unset) and "none" (no fill) are sentinels; anything else must be a
-	# colour (apia-07: "nocolor" was written into the figure).
-	(isempty(text) || lowercase(text) == "none") || _color_option_scalar(text, who, name)
-	return text
+	# colour (apia-07: "nocolor" was written into the figure) and is returned
+	# as plotly.js reads it (`_color_option_scalar`: "red" stays "red", a
+	# Colors.jl-only name such as "navyblue" becomes "#000080").
+	(isempty(text) || lowercase(text) == "none") && return text
+	return String(_color_option_scalar(text, who, name))
 end
 
 """
