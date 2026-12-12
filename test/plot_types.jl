@@ -989,10 +989,11 @@ end
     Um = map(v -> isnan(v) ? missing : v, Un)
     @test _pt_polylines(plot_streamlines(sx, sy, Um, Vu)) == paths
     @test all(==(1.0), @view(Un[1:20, :])) && all(isnan, @view(Un[21:41, :]))
-    # Colour by speed: binned traces and a colour bar over the speeds.
+    # Colour by speed: binned traces and a colour bar over the field's speeds
+    # (hypot(U, V) at the grid nodes, 0 at the origin up to hypot(2, 1)).
     sp = plot_streamlines(sx, sy, Uv, Vv; colorby = :speed, colorscale = "Viridis", colorbar_title = "|v|")
     cm = _pt_wire(sp.data[end])["marker"]
-    @test cm["colorbar"]["title"]["text"] == "|v|" && 0 < cm["cmin"] < cm["cmax"] <= hypot(2, 1) + 1e-9
+    @test cm["colorbar"]["title"]["text"] == "|v|" && cm["cmin"] == 0 && cm["cmax"] ≈ hypot(2, 1)
     @test length(unique(_pt_line_color(t) for t in sp.data[1:(end - 1)])) > 1 && !any(t -> t[:showlegend], sp.data)
     zero_field = @test_logs (:warn, r"no streamline") plot_streamlines(sx, sy, Vu, Vu)
     @test isempty(zero_field.data[1][:x])
@@ -1014,6 +1015,24 @@ end
     end
     @test _pt_err(() -> plot_streamlines(reverse(sx), sy, Uu, Vu)) isa ArgumentError
     @test _pt_err(() -> plot_streamlines(sx, sy, Uu, zeros(41, 20))) isa ArgumentError
+end
+
+@testset "plot_streamlines: speed colours span the speeds of the field" begin
+    # The automatic colour limits of colorby = :speed are the range of
+    # hypot(U, V) over the grid nodes (matplotlib's norm over its colour grid),
+    # so a streamline of a rigid rotation, which keeps one speed, takes one
+    # colour.
+    g = collect(range(-1, 1; length = 41))
+    U, V = [-b for a in g, b in g], [a for a in g, b in g]
+    bar(fig, key) = _lookup(fig.data[end], :marker, key)
+    colours(fig) = unique(_pt_line_color(t) for t in fig.data[1:(end - 1)] if !isempty(t[:x]))
+    one = plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0)], colorby = :speed)
+    @test bar(one, :cmin) == 0 && bar(one, :cmax) ≈ sqrt(2)
+    @test length(colours(one)) == 1
+    @test length(colours(plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0), (0.9, 0.0)], colorby = :speed))) == 2
+    # Under a log norm: the decades of the positive node speeds (0.05 to √2).
+    lg = plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0)], colorby = :speed, colornorm = :log)
+    @test bar(lg, :cmin) ≈ log10(0.05) && bar(lg, :cmax) ≈ log10(sqrt(2)) && length(colours(lg)) == 1
 end
 
 @testset "plot_streamlines: the occupancy grid sets the spacing on any field grid" begin

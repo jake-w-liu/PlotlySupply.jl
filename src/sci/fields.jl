@@ -873,6 +873,19 @@ function _stream_coloraxis_values(fig, id::String, colornorm)
 	return values
 end
 
+# The finite speeds hypot(U, V) at the grid nodes.
+_stream_node_speeds(U::AbstractMatrix{Float64}, V::AbstractMatrix{Float64}) =
+	Float64[s for s in (hypot(U[k], V[k]) for k in eachindex(U, V)) if isfinite(s)]
+
+# The colour map `cm` (its limits from the grid nodes) holding the colour
+# values of the segment `speeds` in its units: log10 under a log norm, and NaN
+# (drawn in the lowest bin) for a speed the norm cannot show.
+function _stream_segment_colours(cm::_Mesh2dColourMap, speeds::Vector{Float64})
+	values = Float64[(isfinite(s) && (!cm.log || s > 0)) ? (cm.log ? log10(s) : s) : NaN for s in speeds]
+	return _Mesh2dColourMap(values, cm.cmin, cm.cmax, cm.stops, cm.band_edges, cm.log, cm.coloraxis,
+		cm.showscale, cm.colorbar, cm.constant_tick)
+end
+
 # The traces of one streamlines call and the colour map of `colorby =
 # :speed` (`nothing` without it): `(traces, cm)`.
 function _streamlines_traces(
@@ -1059,6 +1072,12 @@ function _streamlines_traces(
 		return isfinite(s) ? s / 2 : a / 2 + b / 2
 	end
 	segment_speeds = Float64[segment_speed(ls, k) for ls in speeds for k in 1:(length(ls) - 1)]
+	# The automatic colour limits are the range of the speed hypot(U, V) over
+	# the grid nodes, as matplotlib's norm takes the range of its colour grid,
+	# not the range of the segments drawn: the segments of one streamline of a
+	# rigid rotation have one speed up to rounding, which those limits spread
+	# over every colour. Without a segment nothing is coloured (no colour bar).
+	node_speeds = isempty(segment_speeds) ? Float64[] : _stream_node_speeds(Ugrid, Vgrid)
 	# The segment colours are fixed here: joining a colour axis without limits
 	# (a heatmap of the speed with plotly's automatic range), the limits must
 	# also cover the values the axis already shows, or the bar would take the
@@ -1068,7 +1087,7 @@ function _streamlines_traces(
 	cm = _mesh2d_colour(
 		fig,
 		_Mesh2dTarget(),
-		isempty(shared) ? segment_speeds : vcat(segment_speeds, shared);
+		isempty(shared) ? node_speeds : vcat(node_speeds, shared);
 		colorscale = colorscale,
 		crange = crange,
 		cmid = cmid,
@@ -1082,7 +1101,9 @@ function _streamlines_traces(
 		coloraxis = coloraxis,
 		who = who,
 	)
-	segment_bin, colours = _mesh2d_bins(cm, _STREAMLINE_COLOR_BINS)
+	# The segments are binned by their own speeds under that norm and limits.
+	drawn = _stream_segment_colours(cm, segment_speeds)
+	segment_bin, colours = _mesh2d_bins(drawn, _STREAMLINE_COLOR_BINS)
 	if isempty(colours)
 		# No finite speed to colour by: one empty trace, no colorbar.
 		return _field2d_mark_anchors!(
@@ -1138,7 +1159,7 @@ function _streamlines_traces(
 	carrier === nothing || push!(traces, carrier)
 	# O3: the bins are recorded so a shared colour axis can recolour them.
 	cm.band_edges === nothing && !isempty(group_bins) &&
-		_colour_mark_bins!(traces, 1, group_bins, cm.tvals, cm.cmin, cm.cmax,
+		_colour_mark_bins!(traces, 1, group_bins, drawn.tvals, cm.cmin, cm.cmax,
 			length(colours), colours, carrier)
 	return traces, cm
 end
@@ -1341,8 +1362,9 @@ arrowheads whole. Each line trace stores the grid extent in
 - Colour by speed (`colorby = :speed`; passing one of these without it throws
   an `ArgumentError`), as for [`plot_quiver`](@ref)'s `colorby` and the mesh
   family: `colorscale = ""` (template default when unset), `crange = [0, 0]`
-  (colour limits; automatic: the speed range, or the limits of an existing
-  `coloraxis`), `cmid = nothing`, `colornorm = :linear` (`:log`: LogNorm),
+  (colour limits; automatic: the range of `hypot(U, V)` over the grid nodes,
+  or the limits of an existing `coloraxis`), `cmid = nothing`,
+  `colornorm = :linear` (`:log`: LogNorm),
   `levels = nothing` (discrete bands), `showscale = nothing`,
   `colorbar_ticks`/`colorbar_ticklabels` (data values), `coloraxis = nothing`
   (a shared colour axis id such as `:shared`, which [`shared_colorbar!`](@ref)
