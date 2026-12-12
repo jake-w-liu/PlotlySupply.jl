@@ -1057,6 +1057,35 @@ end
 	@test _a_rejects(() -> plot_ecdf!(sf, [1.0, 2.0]; row = 1, col = 2, show = true), sf, "show")
 end
 
+@testset "decade labels follow the range a log axis shows" begin
+	# plotly.js autoranges a shared axis over the data of every member
+	# (concatExtremes): a row on 1..10 under a row on 1e-6..1e6 shows those
+	# 13 decades too, so its axes get the step of two full rows.
+	shared(rows) = with_style(:ieee) do
+		s = subplots(2, 2; sync = false, shared_xaxes = true)
+		for c in 1:2, (r, (lo, hi)) in enumerate(rows)
+			plot_scatter!(s, [lo, hi], [1.0, 2.0]; row = r, col = c, xscale = "log")
+		end
+		s
+	end
+	keys4 = (:xaxis, :xaxis2, :xaxis3, :xaxis4)
+	full = shared([(1e-6, 1e6), (1e-6, 1e6)])
+	narrow = shared([(1e-6, 1e6), (1.0, 10.0)])
+	steps = [_a_ax(full, k, :dtick) for k in keys4]
+	@test all(s -> s isa Integer && s >= 2, steps)
+	@test [_a_ax(narrow, k, :dtick) for k in keys4] == steps
+	@test _A._finalize_figure!(narrow) === false
+	# A one-sided limit (`minallowed`) is where plotly starts the axis: the
+	# step is ceil(decades / 8) as on the two-sided range showing the same
+	# decades (1e-12 to the padded end of the data, 10^(1 + 0.05 / 0.9)).
+	one = with_style(() -> plot_scatter([1.0, 10.0], [1.0, 2.0]; xscale = "log"), :ieee)
+	xrange!(one, (1e-12, nothing))
+	two = with_style(() -> plot_scatter([1.0, 10.0], [1.0, 2.0]; xscale = "log"), :ieee)
+	xrange!(two, (1e-12, exp10(1 + 0.05 / 0.9)))
+	@test _a_ax(one, :xaxis, :dtick) == _a_ax(two, :xaxis, :dtick) == 2
+	@test _A._finalize_figure!(one) === false
+end
+
 @testset "equal-aspect fields on shared y axes, log axes after vector fields" begin
 	# The constraint of an equal-aspect field moves to the cell's x axis
 	# (plotly.js ignores scaleanchor on a matched axis), also from a relayout!.

@@ -1189,13 +1189,22 @@ _fin_automargin(axis) = (v = _cmn_mapping_get(axis, :automargin);
 	v === true || (v isa AbstractString && !isempty(v) && v != "false"))
 
 # [lo, hi] in l-units shown by an axis: its fixed range, the sticky clip, or
-# the data extent collected for it with plotly's autorange padding; `nothing`
-# when unknown.
-function _fin_shown_range(layout::Layout, key::Symbol, accs)
+# the data extent of its `matches` group padded by `pad` of the extent on
+# each side (plotly's autorange padding), with the group's one-sided limits;
+# `nothing` when unknown. plotly.js 2.35.2 autoranges a group over the data
+# of all its members (axes.js `concatExtremes`), so a row of shared log axes
+# on 1..10 under a row on 1e-6..1e6 is drawn over those 13 decades too, and
+# puts the `autorangeoptions.minallowed`/`maxallowed` of a one-sided limit
+# (D11) in place of the padded end (`applyAutorangeOptions`):
+# `xrange!(fig, (1e-12, nothing))` starts the axis at 1e-12.
+function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN_AUTORANGE_PAD)
 	fields = layout.fields
-	root = something(_fin_match_root(fields, key), key)
-	axis = get(fields, root, nothing)
 	islog = _fin_axis_type(layout, key) == "log"
+	root = something(_fin_match_root(fields, key), key)
+	# plotly.js drops `matches` from an axis whose type differs from the
+	# root's: that axis ranges alone.
+	(_fin_axis_type(layout, root) == "log") == islog || (root = key)
+	axis = get(fields, root, nothing)
 	auto = _fin_field(axis, :autorange)
 	pair = _fin_range_pair(_fin_field(axis, :range))
 	if pair !== nothing && (auto === false || auto === nothing)
@@ -1207,18 +1216,73 @@ function _fin_shown_range(layout::Layout, key::Symbol, accs)
 	if clip !== nothing && !(islog && clip[1] <= 0)
 		return islog ? (log10(clip[1]), log10(clip[2])) : clip
 	end
-	acc = get(accs, key, nothing)
-	(acc === nothing || !(acc.lo < acc.hi)) && return nothing
-	islog && acc.lo <= 0 && return nothing
-	lo, hi = islog ? (log10(acc.lo), log10(acc.hi)) : (acc.lo, acc.hi)
+	members = _fin_match_members(layout, root, islog)
+	lo, hi = Inf, -Inf
+	for m in members
+		acc = get(accs, m, nothing)
+		acc === nothing && continue
+		lo = min(lo, acc.lo)
+		hi = max(hi, acc.hi)
+	end
+	lo < hi || return nothing
+	islog && lo <= 0 && return nothing
+	lo, hi = islog ? (log10(lo), log10(hi)) : (lo, hi)
 	# plotly.js pads the autorange of padded traces (scatter, bars) by 5 % of
 	# the axis length on each side, which can add a longer tick label (data
 	# up to 975 shows a "1000" tick).
-	pad = _FIN_AUTORANGE_PAD * (hi - lo)
-	return (lo - pad, hi + pad)
+	margin = pad * (hi - lo)
+	lo, hi = lo - margin, hi + margin
+	lower, upper = _fin_group_limits(fields, root, members)
+	lower === nothing || (lo = lower)
+	upper === nothing || (hi = upper)
+	return minmax(lo, hi)
 end
 
 const _FIN_AUTORANGE_PAD = 0.05
+
+# The axes plotly.js autoranges together with `root`, the root of a `matches`
+# group: the root and every axis whose chain of `matches` ends there and
+# that is (`islog`) or is not logarithmic as the root. Only axes that state a
+# `matches` are followed, so a figure without shared axes costs one lookup
+# per layout entry.
+function _fin_match_members(layout::Layout, root::Symbol, islog::Bool)
+	fields = layout.fields
+	members = Symbol[root]
+	for (k, axis) in fields
+		k === root && continue
+		_fin_field(axis, :matches) === nothing && continue
+		(k isa Symbol && _fin_is_axis_key(k)) || continue
+		(_fin_axis_type(layout, k) == "log") == islog || continue
+		_fin_match_root(fields, k) === root && push!(members, k)
+	end
+	return members
+end
+
+# The one-sided limits (D11, range units) plotly.js applies to the group of
+# `root` with `members`: `autorangeoptions.minallowed`/`maxallowed` of its
+# first axis in axis order, the one `doAutoRangeAndConstraints` autoranges
+# before it gives the range to the others (the limits of the other members
+# are not read: render probe of the axes owner, wave 4 p04). `nothing` for
+# an open end; both `nothing` when the group's range is fixed (`autorange =
+# false`, which plotly.js copies from the root to the group) or the two
+# limits contradict each other, where plotly.js ignores them.
+function _fin_group_limits(fields::AbstractDict, root::Symbol, members)
+	_fin_field(get(fields, root, nothing), :autorange) === false && return (nothing, nothing)
+	first = members[1]
+	for m in members
+		_fin_axis_number(m) < _fin_axis_number(first) && (first = m)
+	end
+	options = _fin_field(get(fields, first, nothing), :autorangeoptions)
+	lower = _cmn_mapping_get(options, :minallowed)
+	upper = _cmn_mapping_get(options, :maxallowed)
+	lower = _fin_isfinite_real(lower) ? Float64(lower) : nothing
+	upper = _fin_isfinite_real(upper) ? Float64(upper) : nothing
+	(lower === nothing || upper === nothing || lower < upper) || return (nothing, nothing)
+	return (lower, upper)
+end
+
+# The index of an axis key (1 for `xaxis`, 3 for `yaxis3`).
+_fin_axis_number(key::Symbol) = (digits = String(key)[6:end]; isempty(digits) ? 1 : parse(Int, digits))
 
 _fin_domain(layout::Layout, key::Symbol) =
 	something(_layout_axis_domain(layout, key), (0.0, 1.0))

@@ -1115,6 +1115,19 @@ end
 # What the finalizer settles: field ranges, equal aspect, room, margins
 # ---------------------------------------------------------------------------
 
+@testset "the range estimate of a shared axis is the group's" begin
+    # The first cell's own y data stay in 0..1; the group shows up to 2×10⁴.
+    sy = subplots(1, 2; sync = false, shared_yaxes = true)
+    plot_scatter!(sy, [0.0, 1.0], [0.0, 1.0]; row = 1, col = 1)
+    plot_scatter!(sy, [0.0, 1.0], [0.0, 2e4]; row = 1, col = 2)
+    p = _lplot(sy)
+    accs = _LY._fin_collect_axes(p)
+    for key in (:yaxis, :yaxis2)
+        lo, hi = _LY._fin_shown_range(p.layout, key, accs)
+        @test lo ≈ -1000 && hi ≈ 21000
+    end
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with

@@ -2203,32 +2203,21 @@ function _axes_is_decades_signature(axis)
 end
 
 # Visible range (log10) of the log axis group `root` with `members`: the
-# group's fixed range or clip, else the data extent of its members widened by
-# the padding plotly gives an autorange (5 % of the axis length on each side,
-# so the data fills 90 %); `nothing` without data.
+# group's fixed range or clip, else the data extent of all its members
+# widened by the padding plotly gives an autorange (5 % of the axis length on
+# each side, so the data fills 90 %), with the group's one-sided limits
+# (`_fin_shown_range`); `nothing` without data. Every log member reads the
+# same range (the group's), so the first one answers.
 function _axes_log_view(layout::Layout, root::Symbol, members, accs)
-	shown = nothing
 	for m in (root, members...)
-		shown = _fin_shown_range(layout, m, accs)
-		shown === nothing || break
+		_fin_axis_type(layout, m) == "log" || continue
+		shown = _fin_shown_range(layout, m, accs; pad = _AXES_AUTORANGE_PAD)
+		shown === nothing && return nothing
+		a, b = shown
+		(isfinite(a) && isfinite(b) && b - a > 1e-9) || return nothing
+		return (a, b)
 	end
-	shown === nothing && return nothing
-	a, b = shown
-	(isfinite(a) && isfinite(b) && b - a > 1e-9) || return nothing
-	axis = get(layout.fields, root, nothing)
-	auto = _fin_field(axis, :autorange)
-	fixed = _fin_range_pair(_fin_field(axis, :range)) !== nothing && (auto === false || auto === nothing)
-	if !fixed && _fin_sticky_clip(axis) === nothing
-		# `_fin_shown_range` already widened the data extent by its own pad
-		# (`_FIN_AUTORANGE_PAD` of the extent on each side): take that back
-		# and apply plotly's exact one.
-		extent = (b - a) / (1 + 2 * _FIN_AUTORANGE_PAD)
-		a += _FIN_AUTORANGE_PAD * extent
-		b -= _FIN_AUTORANGE_PAD * extent
-		pad = _AXES_AUTORANGE_PAD * extent
-		a, b = a - pad, b + pad
-	end
-	return (a, b)
+	return nothing
 end
 
 # Add to `updates` what axis `key` (state `:auto` or `:fitted`) needs to show
