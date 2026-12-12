@@ -540,6 +540,54 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [2.0, 31.875, 1.0625] ./ 31.875
 	end
 
+	@testset "hidden traces take no part in the scene extent" begin
+		# plotly.js gl3d sizes the box and autoranges the axes by the traces
+		# with `visible = true` only (a pinhole camera, fovy = π/4, shows the
+		# box corners inside the viewport at |x|, |y| <= 1).
+		function corner_ndc(fig, box)
+			p, cam = fig isa SubplotFigure ? fig.plot : fig, _t3cam(fig)
+			eye, up = _t3xyz(cam[:eye]), haskey(cam, :up) ? _t3xyz(cam[:up]) : [0.0, 0.0, 1.0]
+			w, h = PlotlySupply._s3_viewport(p, PlotlySupply._s3_layout_target(p, :scene))
+			cross(a, b) = [a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]]
+			unit(a) = a ./ sqrt(sum(abs2, a))
+			f = unit(_t3center(fig) .- eye)
+			r = unit(cross(f, up))
+			u = cross(r, f)
+			worst = 0.0
+			for sx in (-0.5, 0.5), sy in (-0.5, 0.5), sz in (-0.5, 0.5)
+				q = [sx * box[1], sy * box[2], sz * box[3]] .- eye
+				depth = sum(q .* f)
+				worst = max(worst, abs(sum(q .* r)) / (depth * tan(pi / 8) * w / h), abs(sum(q .* u)) / (depth * tan(pi / 8)))
+			end
+			return worst
+		end
+		for hidden in ("legendonly", false)
+			p = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(p, [0.0, 3.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			restyle!(p, 2; visible = hidden)
+			title!(p, "T")   # a later call frames the scene again
+			@test PlotlySupply._s3_drawn_box(p, :scene) ≈ ones(3)
+			@test corner_ndc(p, ones(3)) < 1
+			view!(p)
+			@test _t3xyz(_t3sc(p)[:aspectratio]) ≈ ones(3)
+			# The open end of a one-sided range is the visible data's end.
+			o = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(o, [0.0, 1.0], [0.0, 1.0], [0.0, 2.0]; mode = "markers")
+			restyle!(o, 2; visible = hidden)
+			zrange!(o, (0, nothing))
+			@test _t3ax(o, :zaxis)[:range] ≈ [0, 1 + 1 / 32]
+			# Shown again, the trace counts.
+			q = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(q, [0.0, 3.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			restyle!(q, 2; visible = hidden)
+			title!(q, "T")
+			restyle!(q, 2; visible = true)
+			title!(q, "T2")
+			box = PlotlySupply._s3_drawn_box(q, :scene)
+			@test box ≈ [3.0, 1.0, 1.0] ./ cbrt(3.0) && corner_ndc(q, box) < 1
+		end
+	end
+
 	@testset "scene keywords on the 3-D mutators" begin
 		adds = (f -> plot_surface!(f, [1.0 2; 3 4]), f -> plot_scatter3d!(f, 1:3, 1:3, 1:3),
 			f -> plot_quiver3d!(f, 1:3, 1:3, 1:3, ones(3), ones(3), ones(3)))

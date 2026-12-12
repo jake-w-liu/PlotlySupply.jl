@@ -1540,9 +1540,11 @@ _s3_has_explicit_range(scene) =
 	any(axis -> _s3_explicit_range(_cmn_mapping_get(scene, axis)) !== nothing, (:xaxis, :yaxis, :zaxis))
 
 # Data extent (lo, hi) of scene axis `d` (1 = x, 2 = y, 3 = z) in axis units:
-# the finite values of the scene's 3-D traces (log10 of the positive ones on a
-# log axis) and the positions of its visible annotations (already in axis
-# units), which plotly.js gl3d both counts. `nothing` without a finite value.
+# the finite values of the scene's visible 3-D traces (log10 of the positive
+# ones on a log axis) and the positions of its visible annotations (already in
+# axis units), which plotly.js gl3d both counts (its scene box and autorange
+# skip traces whose `visible` is false or "legendonly", `_fin_visible`).
+# `nothing` without a finite value.
 # Inside `_s3_finalize_scenes!` each extent is scanned once (`_S3_BOUNDS_CACHE`).
 function _s3_data_bounds(p::Plot, scenekey::Symbol, d::Int)
 	cache = _S3_BOUNDS_CACHE[]
@@ -1558,7 +1560,7 @@ function _s3_scan_bounds(p::Plot, scenekey::Symbol, d::Int)
 	bounds = [Inf, -Inf]
 	id = String(scenekey)
 	for trace in p.data
-		_s3_trace_in_scene(trace, id) || continue
+		(_s3_trace_in_scene(trace, id) && _fin_visible(trace)) || continue
 		_s3_extend_bounds!(bounds, get(trace.fields, coordinate, nothing), log_axis)
 	end
 	annotations = _cmn_mapping_get(scene, :annotations)
