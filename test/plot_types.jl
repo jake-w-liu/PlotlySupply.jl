@@ -1451,9 +1451,23 @@ end
     pie = plot_pie([1.0, 2, 3])
     for (call, fig) in ((() -> plot_scatter!(s, x, y), s), (() -> plot_scatter!(pol, x, y), pol),
             (() -> plot_heatmap!(pie, x, x, Z), pie), (() -> plot_scatterpolar!(cart, [0.0, 90], [1.0, 2]), cart),
-            (() -> plot_pie!(cart, [1.0, 2]), cart), (() -> plot_sunburst!(cart, ["a", "b"], ["", "a"]), cart))
+            (() -> plot_pie!(cart, [1.0, 2]), cart), (() -> plot_sunburst!(cart, ["a", "b"], ["", "a"]), cart),
+            (() -> plot_sankey!(cart, [0], [1], [1.0]), cart), (() -> plot_sankey!(pol, [0], [1], [1.0]), pol),
+            (() -> plot_parcoords!(cart, ["a" => [1, 2], "b" => [2, 1]]), cart), (() -> plot_indicator!(cart, 42), cart))
         @test _pt_rejects(call, fig)
     end
+    for (who, call) in (("plot_sankey!", () -> plot_sankey!(cart, [0], [1], [1.0])),
+            ("plot_parcoords!", () -> plot_parcoords!(cart, ["a" => [1, 2], "b" => [2, 1]])),
+            ("plot_indicator!", () -> plot_indicator!(cart, 42)))
+        @test startswith(_pt_msg(call), "$(who): this figure is a Cartesian (x/y) plot; a pie/domain trace cannot be added")
+    end
+    # The domain traces join a domain figure (or an empty one).
+    dom = plot_pie([1.0, 2])
+    plot_sankey!(dom, [0], [1], [1.0]); plot_parcoords!(dom, ["a" => [1, 2], "b" => [2, 1]]); plot_indicator!(dom, 42)
+    @test [t[:type] for t in dom.data] == ["pie", "sankey", "parcoords", "indicator"]
+    empty_fig = Plot()
+    plot_indicator!(empty_fig, 42)
+    @test only(empty_fig.data)[:type] == "indicator"
     sun = plot_sunburst(["a", "b"], ["", "a"])
     plot_treemap!(sun, ["c", "d"], ["", "c"])
     @test length(sun.data) == 2

@@ -8896,6 +8896,9 @@ function plot_indicator!(
 	who = "plot_indicator!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# An indicator is drawn on a domain, not over the axes of a Cartesian,
+	# polar or 3-D plot (errors-inputs-r2-08), as for `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _indicator_trace(
 		who,
 		value;
@@ -25229,6 +25232,9 @@ function plot_sankey!(
 	who = "plot_sankey!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# A Sankey diagram is drawn on a domain (errors-inputs-r2-08), as for
+	# `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _sankey_trace(who, source, target, value; label = label, node_color = node_color, link_color = link_color)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
@@ -25456,6 +25462,9 @@ function plot_parcoords!(
 	who = "plot_parcoords!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# Parallel coordinates are drawn on a domain (errors-inputs-r2-08), as for
+	# `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _parcoords_trace(who, dimensions; line_color = line_color, colorscale = colorscale)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
