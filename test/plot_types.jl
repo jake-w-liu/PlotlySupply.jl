@@ -1016,6 +1016,20 @@ end
     @test _pt_err(() -> plot_streamlines(sx, sy, Uu, zeros(41, 20))) isa ArgumentError
 end
 
+@testset "plot_streamlines: the occupancy grid sets the spacing on any field grid" begin
+    # A uniform flow is represented exactly on every grid, so its streamlines
+    # and the occupancy cells they cross do not depend on the grid: a 2 x 2
+    # grid draws the lines a fine one draws. At density 1 horizontal lines
+    # fill the 30 occupancy rows.
+    lines(n, u, v; kw...) = (g = range(0, 1; length = n); _pt_polylines(plot_streamlines(g, g, fill(u, n, n), fill(v, n, n); kw...)))
+    grids = (2, 3, 5, 11, 16, 21, 31, 61, 121)
+    @test [length(lines(n, 1.0, 0.0)) for n in grids] == fill(30, length(grids))
+    for (u, v) in ((1.0, 0.5), (0.3, 1.0), (-1.0, 0.2), (1.0, 1.0)), density in (1, 2)
+        counts = [length(lines(n, u, v; density = density)) for n in grids]
+        @test allequal(counts)
+    end
+end
+
 @testset "fields: mutators, SubplotFigure cells and insets" begin
     U, G = _PT_U, _PT_G
     sf = subplots(2, 2; sync = false)

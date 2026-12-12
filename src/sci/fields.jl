@@ -393,7 +393,8 @@ end
 #region plot_streamlines (spec F29)
 
 # Integration and seeding constants (matplotlib's streamplot defaults):
-# - RK4 step of half a grid cell (spec F29);
+# - RK4 step of half a grid cell (spec F29), at most 1/30 of the domain per
+#   unit of density on a coarse grid (`_stream_step`);
 # - an occupancy mask of 30 x 30 cells at density 1;
 # - streamlines shorter than 0.1 domain widths are dropped (minlength);
 # - integration stops where the speed falls below 1e-12 of the field's
@@ -559,6 +560,58 @@ function _stream_mask_enter!(mask, cell::Tuple{Int, Int})
 	return true
 end
 
+# RK4 step in index units: half a grid cell, and with an occupancy mask of n
+# cells per side at most nx1 / n and ny1 / n, 1/n of the domain along each
+# axis (matplotlib's `maxds`). That is less than one mask cell (the mask
+# centres are 1/(n - 1) of the domain apart), so on any grid a step ends in
+# its own mask cell or in a neighbour of it (`_stream_mask_step!`); a step of
+# half a cell spanned many mask cells on a grid coarser than the mask and
+# skipped the cells in between.
+function _stream_step(mask, nx1::Int, ny1::Int)
+	mask === nothing && return _STREAMLINE_STEP
+	return min(_STREAMLINE_STEP, nx1 / mask.n, ny1 / mask.n)
+end
+
+# Move the trajectory along the step from index point (gi, gj) to (ni, nj)
+# (at most one mask cell per axis, `_stream_step`): every mask cell the step
+# crosses is entered in turn, so a cell holds at most one streamline whatever
+# the step length. A diagonal move also crosses the neighbour beside it whose
+# edge it meets first (none when it passes through the shared corner).
+# Returns `nothing` when the whole step is taken, else the fraction of the
+# step (in [0, 1]) at which it meets the first occupied cell (the cells
+# before it entered): the streamline ends there, on that cell's edge,
+# wherever its steps fall.
+function _stream_mask_step!(mask, gi::Float64, gj::Float64, ni::Float64, nj::Float64, nx1::Int, ny1::Int)
+	mask === nothing && return nothing
+	from = mask.current
+	to = _stream_mask_cell(mask, ni, nj, nx1, ny1)
+	to == from && return nothing
+	# Mask coordinates (cell c is centred on c - 1) and the fractions of the
+	# step at which it meets the edge between the columns, and between the
+	# rows, of `from` and `to`.
+	sx, sy = (mask.n - 1) / nx1, (mask.n - 1) / ny1
+	tx = to[1] == from[1] ? Inf : ((from[1] + to[1]) / 2 - 1 - gi * sx) / ((ni - gi) * sx)
+	ty = to[2] == from[2] ? Inf : ((from[2] + to[2]) / 2 - 1 - gj * sy) / ((nj - gj) * sy)
+	crossings = if !isfinite(tx) || !isfinite(ty)
+		((to, min(tx, ty)),)
+	elseif tx < ty - _STREAMLINE_CORNER_TOL
+		(((to[1], from[2]), tx), (to, ty))
+	elseif ty < tx - _STREAMLINE_CORNER_TOL
+		(((from[1], to[2]), ty), (to, tx))
+	else
+		((to, (tx + ty) / 2),)
+	end
+	for (cell, t) in crossings
+		mask.occupied[cell...] && return clamp(t, 0.0, 1.0)
+		_stream_mask_enter!(mask, cell)
+	end
+	return nothing
+end
+# A diagonal step that meets the two edges within this fraction of its
+# length passes through their common corner (a flow at 45 degrees from a
+# seed at a mask centre does so exactly, up to rounding).
+const _STREAMLINE_CORNER_TOL = 1e-9
+
 # Integrate one direction (`sign` = +1 forward, -1 backward) from (gi, gj),
 # appending the new index-space points. Returns the arc length in domain
 # units (the grid scaled to the unit square).
@@ -573,7 +626,7 @@ function _stream_integrate!(
 )
 	nx1 = length(g.x) - 1
 	ny1 = length(g.y) - 1
-	h = _STREAMLINE_STEP
+	h = _stream_step(mask, nx1, ny1)
 	total = 0.0
 	# Each accepted step advances at least `min_step` domain units, so the
 	# loop ends after maxlength / min_step steps at the latest.
@@ -615,9 +668,16 @@ function _stream_integrate!(
 		step = hypot((ni - gi) / nx1, (nj - gj) / ny1)
 		(final || step >= min_step) || break
 		total + step > maxlength && break
-		mask === nothing ||
-			_stream_mask_enter!(mask, _stream_mask_cell(mask, ni, nj, nx1, ny1)) ||
+		blocked = _stream_mask_step!(mask, gi, gj, ni, nj, nx1, ny1)
+		if blocked !== nothing
+			# The step meets a cell another streamline (or this one) holds:
+			# the line ends on that cell's edge.
+			if blocked > 0
+				push!(points, (gi + blocked * (ni - gi), gj + blocked * (nj - gj)))
+				total += blocked * step
+			end
 			break
+		end
 		push!(points, (ni, nj))
 		total += step
 		gi, gj = ni, nj
@@ -1246,7 +1306,9 @@ runs into another streamline, or after `maxlength`. Without `seeds`, start
 points are spread matplotlib-style: an occupancy grid of
 `round(30 * density)` cells per side is visited in a spiral from the boundary
 inwards and every free cell starts a streamline; streamlines shorter than 0.1
-domain widths are dropped.
+domain widths are dropped. A cell of that grid takes at most one streamline
+(on a field grid coarser than it, the steps are shortened to less than one
+of its cells), so the spacing does not depend on the field grid.
 
 Axis limits (lead decision D16): on their own (no field on their axes) the
 axes span what the streamlines draw plus a 2.5 % pad on each side, so the
