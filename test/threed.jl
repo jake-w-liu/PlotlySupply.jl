@@ -540,6 +540,22 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [2.0, 31.875, 1.0625] ./ 31.875
 	end
 
+	@testset "view! at any elevation" begin
+		# matplotlib's view_init(elev, azim) reduces elev to (-180, 180] and
+		# turns the up axis to -z beyond ±90 (_calc_view_axes), which gives the
+		# screen right (-sin a, cos a, 0) and screen up (-sin e cos a,
+		# -sin e sin a, cos e) for every elevation e and azimuth a.
+		f = plot_surface(0:4, 0:5, [a + b for a in 0:4, b in 0:5])
+		for elev in (-270, -200, -180, -135, -90.05, -90, -89.95, -45, 0, 45, 89.95, 90, 90.05, 120, 179.9, 180, 200, 270, 360, 450),
+				azim in (-60, 30)
+			view!(f; elev = elev, azim = azim, distance = 2)
+			@test _t3dir(f) ≈ _t3sph(elev, azim) atol = 1e-9
+			frame = PlotlySupply._s3_camera_frame(Tuple(_t3offset(f)), Tuple(_t3xyz(_t3cam(f)[:up])))
+			@test frame !== nothing && all(isapprox.(frame[2], (-sind(azim), cosd(azim), 0.0); atol = 1e-9)) &&
+				all(isapprox.(frame[3], (-sind(elev) * cosd(azim), -sind(elev) * sind(azim), cosd(elev)); atol = 1e-9))
+		end
+	end
+
 	@testset "view! pins the box plotly.js draws" begin
 		# plotly.js sizes an "auto"/"data" box by the unpadded data extents (1
 		# for an axis with one value) over their geometric mean per axis type,

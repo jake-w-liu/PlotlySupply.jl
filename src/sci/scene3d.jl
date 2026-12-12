@@ -1133,8 +1133,9 @@ const _S3_DEFAULT_FONT_SIZE = 12.0
 # (plotly.js projects with ortho(-w/h, w/h, -1, 1)); 2 keeps the eye outside
 # any scene box whose largest aspect ratio is 1.
 const _S3_ORTHO_DISTANCE = 2.0
-# Elevations at or beyond this magnitude look straight down/up the vertical
-# axis, where (0, 0, 1) cannot be the camera's up vector.
+# Elevations (in (-180, 180]) from this magnitude to 180 minus it look
+# straight down/up the vertical axis, where (0, 0, ±1) cannot be the camera's
+# up vector.
 const _S3_VERTICAL_ELEVATION = 89.9
 const _S3_TRACE_TYPES = ("scatter3d", "surface", "mesh3d", "cone", "streamtube", "isosurface", "volume")
 
@@ -4419,15 +4420,22 @@ end
 
 # matplotlib `view_init(elev, azim, vertical_axis=up)`: the direction from the
 # scene centre to the eye, and the camera's up vector, rolled so `up` is the
-# vertical axis (matplotlib `_roll_to_vertical`).
+# vertical axis (matplotlib `_roll_to_vertical`). As in matplotlib's
+# `_calc_view_axes`, the elevation is reduced to (-180, 180] and the up vector
+# is (0, 0, -1) beyond ±90 (the scene upside down), else (0, 0, 1). Within
+# 90 - `_S3_VERTICAL_ELEVATION` degrees of ±90 the eye looks (nearly) along
+# the vertical axis, which then cannot be the up vector; the horizontal vector
+# away from the eye's azimuth, the limit of both, gives that view's roll.
 function _s3_camera_vectors(params::_S3ViewParams)
-	ce, se = cosd(params.elev), sind(params.elev)
+	elev = params.elev
+	(-180 < elev <= 180) || (elev = 180 - mod(180 - elev, 360))
+	ce, se = cosd(elev), sind(elev)
 	ca, sa = cosd(params.azim), sind(params.azim)
 	direction = (ce * ca, ce * sa, se)
-	up = if abs(params.elev) >= _S3_VERTICAL_ELEVATION
-		params.elev > 0 ? (-ca, -sa, 0.0) : (ca, sa, 0.0)
+	up = if _S3_VERTICAL_ELEVATION <= abs(elev) <= 180 - _S3_VERTICAL_ELEVATION
+		elev > 0 ? (-ca, -sa, 0.0) : (ca, sa, 0.0)
 	else
-		(0.0, 0.0, 1.0)
+		abs(elev) > 90 ? (0.0, 0.0, -1.0) : (0.0, 0.0, 1.0)
 	end
 	roll(v) = params.up === :z ? v : params.up === :y ? (v[2], v[3], v[1]) : (v[3], v[1], v[2])
 	return roll(direction), roll(up)
@@ -4593,9 +4601,11 @@ the components are rolled so that axis is vertical, like matplotlib's
 `vertical_axis`). matplotlib's default
 view `elev = 30, azim = -60` puts the camera on the +x, -y, +z side. At
 `(90, -90)` you look straight down with +x to the right and +y up; at `(0, 0)`
-you look along -x with +y to the right and +z up. Near-vertical views
-(`|elev| ≥ 89.9`) use the horizontal up vector `∓(cosd(azim), sind(azim), 0)`,
-which gives exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels are hidden (`showticklabels = false`, unless you set that attribute) and shown again by a later view that is not end-on along it. `fig` is a `Plot` or `SyncPlot` with a 3-D
+you look along -x with +y to the right and +z up. As in matplotlib, `elev` is
+taken modulo 360 (in (-180, 180]) and beyond ±90 the scene is seen upside
+down (up vector `(0, 0, -1)`); near-vertical views (`elev` within 0.1 of ±90)
+use the horizontal up vector `∓(cosd(azim), sind(azim), 0)`, which gives
+exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels are hidden (`showticklabels = false`, unless you set that attribute) and shown again by a later view that is not end-on along it. `fig` is a `Plot` or `SyncPlot` with a 3-D
 scene, or a `SubplotFigure`. Every 3-D constructor and mutator also accepts
 `view = (elev, azim)`.
 
