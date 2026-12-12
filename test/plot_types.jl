@@ -592,6 +592,19 @@ end
     @test lin[:colorscale] isa AbstractVector
     shared = plot_histogram2d(x, y; coloraxis = :shared, crange = (1, 9))
     @test shared.data[1][:coloraxis] == "coloraxis" && _lookup(shared.layout, :coloraxis, :cmax) == 9
+    # A math colour-bar title is drawn as an annotation, as for plot_heatmap
+    # (plotly.js typesets it rotated over the bar): on the trace's bar, after
+    # binning in Julia, on a shared colour axis and when appended.
+    appended = plot_scatter(1:3, 1:3)
+    plot_histogram2d!(appended, x, y; colorbar_title = L"\rho")
+    for (fig, keys) in ((plot_histogram2d(x, y; colorbar_title = L"\rho"), (:data, :colorbar)),
+            (plot_histogram2d(x, y; colorbar_title = L"\rho", colornorm = :log), (:data, :colorbar)),
+            (plot_histogram2d(x, y; colorbar_title = L"\rho", coloraxis = :shared), (:coloraxis, :colorbar)),
+            (appended, (:data, :colorbar)))
+        bar_owner = keys[1] === :data ? fig.data[end] : _lookup(fig.layout, keys[1])
+        @test any(a -> _lookup(a, :text) == "\$\\rho\$", _lookup(fig.layout, :annotations))
+        @test !_pt_has(bar_owner, keys[2], :title)
+    end
 
     # On a log axis the counts are binned in Julia, in decades.
     lg = plot_histogram2d(x, y; xscale = "log", xrange = (1, 100))

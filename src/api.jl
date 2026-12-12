@@ -23443,6 +23443,12 @@ function _stats_histogram2d!(
 	_stats_apply_style!(fig, 1)
 	isempty(layout_fields) || relayout!(fig; layout_fields...)
 	_stats_apply_options!(fig, who, options; mutator = mutator, ykey = ykey)
+	# X1: a math colorbar title (on the trace's bar or on its colour axis) is
+	# drawn as an annotation next to the bar, as for the 2-D fields: plotly.js
+	# typesets it rotated over the bar. Inside a SubplotFigure call the
+	# delegate converts it once the bar is placed in the cell.
+	added = length(_plot_data(fig))
+	_colorbar_math_titles!(fig, added:added; coloraxes = coloraxis === nothing ? () : (coloraxis,))
 	return nothing
 end
 
