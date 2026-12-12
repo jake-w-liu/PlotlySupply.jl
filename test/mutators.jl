@@ -640,6 +640,20 @@ end
     @test json(sf.plot) == before
     @test relayout!(sf; title_text = "t") === sf && sf.plot.layout.fields[:title][:text] == "t"
     @test update_xaxes!(sf; showgrid = false) === sf
+    # A cell update rejects `show` as the whole-figure call does; the vector
+    # updaters also reject the cell selectors they would write into entries.
+    add_hline!(sf, 1.5; row = 1, col = 1)
+    relayout!(sf; annotations = [attr(text = "a", x = 1, y = 1, xref = "x", yref = "y")])
+    before = json(sf.plot)
+    for (f, kw) in ((update_xaxes!, (show = true,)), (update_yaxes!, (show = true,)),
+            (update_shapes!, (show = true,)), (update_shapes!, (inset = 1,)), (update_shapes!, (secondary_y = true,)),
+            (update_annotations!, (show = true, font_color = "red")), (update_images!, (show = true,)))
+        err = _mu_error(() -> f(sf; row = 1, col = 1, kw...))
+        @test err isa ArgumentError && startswith(err.msg, "$(nameof(f)):") && occursin("`$(first(keys(kw)))`", err.msg)
+    end
+    @test json(sf.plot) == before
+    @test update_shapes!(sf; row = 1, col = 1, line_width = 3) === sf
+    @test _mu_fields(_mu_fields(only(sf.plot.layout.fields[:shapes]))[:line])[:width] == 3
 end
 
 @testset "shape and image verbs" begin

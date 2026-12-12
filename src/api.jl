@@ -4533,6 +4533,9 @@ function _subplot_layout_object_update!(
 	(row === nothing) == (col === nothing) || throw(ArgumentError(
 		"$(who): `row` and `col` must be provided together.",
 	))
+	# PlotlyBase's updater would write `show` into the cell's object; the
+	# whole-figure call rejects it too.
+	_verb_reject_show(who, kwargs)
 	_warn_ignored_subplot_domain(who, with, kwargs)
 	return _transactional_subplot_mutation!(
 		_subplot_layout_object_update_impl!,
@@ -4733,6 +4736,22 @@ function _subplot_layout_vector_update_impl!(
 	return sf
 end
 
+# Keywords a cell update of `layout.annotations`/`shapes`/`images` rejects
+# instead of writing them into the entries (PlotlyBase writes every keyword as
+# an attribute, G26): `show`, as the whole-figure call does, and the cell
+# selectors other than `row` and `col`, which already select the entries on
+# every axis of the cell.
+function _subplot_layout_vector_check(who::AbstractString, kwargs)
+	_verb_reject_show(who, kwargs)
+	for key in (:secondary_y, :inset)
+		haskey(kwargs, key) && throw(ArgumentError(
+			"$(who): `$(key)` does not select entries here; `row` and `col` select " *
+			"the entries on that cell's axes (its secondary y axis included).",
+		))
+	end
+	return nothing
+end
+
 for (updater, vector_key) in (
 	(:update_annotations!, :annotations),
 	(:update_shapes!, :shapes),
@@ -4770,6 +4789,7 @@ for (updater, vector_key) in (
 			(row === nothing || col === nothing) && throw(ArgumentError(
 				$(who * ": `row` and `col` must be provided together."),
 			))
+			_subplot_layout_vector_check($who, kwargs)
 			return _transactional_subplot_mutation!(
 				_subplot_layout_vector_update_impl!,
 				sf,
