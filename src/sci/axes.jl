@@ -2573,6 +2573,12 @@ function _axes_axis_side(entry, letter::Char)
 	return side == "right" ? "right" : "left"
 end
 
+# Layout keys of the x and y axes, compiled once: built per layout entry for
+# every axis with mirrored ticks, the pattern cost a style's 12 x 12 grid
+# 0.4 s.
+const _AXES_X_KEY = r"^xaxis\d*$"
+const _AXES_Y_KEY = r"^yaxis\d*$"
+
 # Whether axis `key` (an `xaxis*`/`yaxis*` key) shares the plot area with an
 # axis on its opposite side: one that overlays it, or that it overlays (a twin
 # or secondary axis: `plot_scatter!(...; secondary_y = true)`,
@@ -2592,9 +2598,10 @@ function _axes_has_opposite_twin(layout::Layout, key::Symbol)
 		host_key = _axis_layout_key(host, Symbol(letter))
 		_axes_axis_side(get(fields, host_key, nothing), letter) != own_side && return true
 	end
+	pattern = letter == 'x' ? _AXES_X_KEY : _AXES_Y_KEY
 	for (other, other_entry) in fields
 		other === key && continue
-		occursin(Regex("^$(letter)axis\\d*\$"), String(other)) || continue
+		occursin(pattern, String(other)) || continue
 		_cmn_mapping_get(other_entry, :overlaying) == ref || continue
 		_axes_axis_side(other_entry, letter) != own_side && return true
 	end

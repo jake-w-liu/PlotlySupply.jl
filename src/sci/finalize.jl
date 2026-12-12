@@ -3163,25 +3163,29 @@ end
 # within which the title of axis `key` stays clear of the titles of the
 # neighbouring cells: the middle of the gap to the nearest base axis of the
 # same letter on each side whose plot area overlaps this one across the axis
-# (the cells of its row for an x axis, of its column for a y axis).
-function _fin_wrap_cell_bounds(layout::Layout, key::Symbol, vertical::Bool)
+# (the cells of its row for an x axis, of its column for a y axis). `index`
+# is `_fin_wrap_bounds_index(layout)`, built once for all the titles of a
+# pass.
+const _FinWrapBounds = Vector{Tuple{Symbol, NTuple{2, Float64}, NTuple{2, Float64}}}
+
+function _fin_wrap_cell_bounds(layout::Layout, key::Symbol, vertical::Bool,
+		index = _fin_wrap_bounds_index(layout))
 	_fin_is_base_axis(layout, key) || return (nothing, nothing)
-	letter = String(key)[1]
-	across(k) = begin
-		anchor = _fin_axis_key(_cmn_mapping_get(get(layout.fields, k, nothing), :anchor, vertical ? "x" : "y"))
-		anchor === nothing ? nothing : vertical ? _fin_domain(layout, anchor) : _cmn_y_axis_domain(layout, anchor)
-	end
-	along(k) = vertical ? _cmn_y_axis_domain(layout, k) : _fin_domain(layout, k)
-	own, cross = along(key), across(key)
+	own, cross = _fin_wrap_along(layout, key, vertical), _fin_wrap_across(layout, key, vertical)
 	cross === nothing && return (nothing, nothing)
+	return _fin_wrap_bounds_scan(index[String(key)[1]], key, (Float64(own[1]), Float64(own[2])),
+		(Float64(cross[1]), Float64(cross[2])))
+end
+
+# The bounds of `_fin_wrap_cell_bounds` from the concretely typed `entries`
+# (a function barrier: the scan runs once per title over every axis of its
+# letter).
+function _fin_wrap_bounds_scan(entries::_FinWrapBounds, key::Symbol, own::NTuple{2, Float64},
+		cross::NTuple{2, Float64})
 	lo = hi = nothing
-	for (other, axis) in layout.fields
-		(other isa Symbol && other !== key && _fin_is_axis_key(other) && String(other)[1] == letter &&
-			_fin_is_base_axis(layout, other)) || continue
-		_cmn_mapping_get(axis, :visible) === false && continue
-		c = across(other)
-		(c === nothing || min(c[2], cross[2]) - max(c[1], cross[1]) <= 1e-9) && continue
-		d = along(other)
+	for (other, c, d) in entries
+		other === key && continue
+		min(c[2], cross[2]) - max(c[1], cross[1]) <= 1e-9 && continue
 		if d[2] <= own[1] + 1e-9
 			mid = (d[2] + own[1]) / 2
 			lo = lo === nothing ? mid : max(lo, mid)
@@ -3191,6 +3195,36 @@ function _fin_wrap_cell_bounds(layout::Layout, key::Symbol, vertical::Bool)
 		end
 	end
 	return (lo, hi)
+end
+
+# The domain of axis `k` along it, and that of its anchor across it
+# (`nothing` for an anchor that is no axis): `vertical` for a y axis.
+_fin_wrap_along(layout::Layout, k::Symbol, vertical::Bool) =
+	vertical ? _cmn_y_axis_domain(layout, k) : _fin_domain(layout, k)
+
+function _fin_wrap_across(layout::Layout, k::Symbol, vertical::Bool)
+	anchor = _fin_axis_key(_cmn_mapping_get(get(layout.fields, k, nothing), :anchor, vertical ? "x" : "y"))
+	return anchor === nothing ? nothing : vertical ? _fin_domain(layout, anchor) : _cmn_y_axis_domain(layout, anchor)
+end
+
+# Per axis letter, `(key, across, along)` domains of every visible base axis
+# with an axis anchor: what `_fin_wrap_cell_bounds` compares a title's cell
+# with. Read once per `_fin_wrap_axis_titles!` pass (nothing it reads changes
+# before the pass writes): scanned per title, the layout was read once per
+# axis for every title wider than its cell, which in a large grid is every
+# title (14 x 14 cells: 64 % of the fit's time).
+function _fin_wrap_bounds_index(layout::Layout)
+	index = Dict{Char, _FinWrapBounds}('x' => _FinWrapBounds(), 'y' => _FinWrapBounds())
+	for (other, axis) in layout.fields
+		(other isa Symbol && _fin_is_axis_key(other) && _fin_is_base_axis(layout, other)) || continue
+		_cmn_mapping_get(axis, :visible) === false && continue
+		letter = String(other)[1]
+		c = _fin_wrap_across(layout, other, letter == 'y')
+		c === nothing && continue
+		d = _fin_wrap_along(layout, other, letter == 'y')
+		push!(index[letter], (other, (Float64(c[1]), Float64(c[2])), (Float64(d[1]), Float64(d[2]))))
+	end
+	return index
 end
 
 # W5: a plain axis title longer than the figure can show along its axis
@@ -3226,6 +3260,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	holds = _fin_wrap_holds(layout)
 	new_holds = Dict{String, Tuple{String, Float64}}()
 	title_band = _text_title_band(ctx.p)
+	bounds_index = nothing
 	for (key, axis) in layout.fields
 		(key isa Symbol && _fin_is_axis_key(key)) || continue
 		rec = get(record, String(key), nothing)
@@ -3252,10 +3287,13 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		width = _text_extent(plain, size)[1] * _FIN_WRAP_WIDTH_SHARE
 		offset, span = vertical ? (m.b, Hp) : (m.l, Wp)
 		# The cell bounds lie beyond the axis' own span: a title within it
-		# (most are) fits them, and they are not scanned for (a scan per
-		# title is quadratic in the cells, Q27).
-		lo, hi = width <= (d[2] - d[1]) * span - 2 * _FIN_WRAP_PAD ? (nothing, nothing) :
-			_fin_wrap_cell_bounds(layout, key, vertical)
+		# (most are) fits them, and they are not looked up (Q27).
+		lo, hi = if width <= (d[2] - d[1]) * span - 2 * _FIN_WRAP_PAD
+			(nothing, nothing)
+		else
+			bounds_index === nothing && (bounds_index = _fin_wrap_bounds_index(layout))
+			_fin_wrap_cell_bounds(layout, key, vertical, bounds_index)
+		end
 		lo_px = lo === nothing ? 0.0 : offset + lo * span
 		hi_px = hi === nothing ? extent : offset + hi * span
 		# A y title stays below the figure title's band (layout-fuzz-r2-14:
