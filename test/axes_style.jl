@@ -260,6 +260,32 @@ end
 	@test _A._axes_decade_label(320, "none") == "100" * repeat(",000", 106)
 end
 
+@testset "subs ticks on a shared axis cover the range of the group" begin
+	# The rows share x; the axis shows 1e-3..1e3 from the second row's data.
+	sh = subplots(2, 1; sync = false, shared_xaxes = true)
+	plot_scatter!(sh, [1.0, 10.0], [1.0, 2.0]; row = 1, col = 1, xscale = "log")
+	plot_scatter!(sh, [1e-3, 1e3], [1.0, 2.0]; row = 2, col = 1)
+	xticks!(sh; subs = (1, 2, 5), row = 1, col = 1)
+	want = vcat([m * exp10(k) for k in -3:2 for m in (1, 2, 5)], 1e3)
+	for k in (:xaxis, :xaxis2)
+		ticks = _a_ax(sh, k, :tickvals)
+		@test length(ticks) == length(want) && all(isapprox.(ticks, want; rtol = 1e-12))
+	end
+	# A fixed range on the group's root bounds them.
+	xrange!(sh, (1e-2, 1e2); row = 2, col = 1)
+	xticks!(sh; subs = (1, 5), row = 1, col = 1)
+	ticks = _a_ax(sh, :xaxis, :tickvals)
+	want = [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0]
+	@test length(ticks) == length(want) && all(isapprox.(ticks, want; rtol = 1e-12))
+	# The minor tick values of explicit major ticks span the group's range too.
+	sm = subplots(2, 1; sync = false, shared_xaxes = true)
+	plot_scatter!(sm, [1.0, 10.0], [1.0, 2.0]; row = 1, col = 1, xscale = "log")
+	plot_scatter!(sm, [1e-3, 1e3], [1.0, 2.0]; row = 2, col = 1)
+	xticks!(sm, [1e-2, 1, 1e2]; minor = true, row = 1, col = 1)
+	minor = _a_ax(sm, :xaxis, :minor, :tickvals)
+	@test minor[1] ≈ 1e-3 && minor[end] ≈ 1e3
+end
+
 @testset "tick offset (×10^k)" begin
 	notes(p) = [_a_sd(a) for a in get(_a_layout(p), :annotations, Any[]) if startswith(string(_a_get(a, :name)), "plotlysupply:offset:")]
 	f = plot_scatter(collect(1.0:10.0), 1e-6 .* collect(1.0:10.0))

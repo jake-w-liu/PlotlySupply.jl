@@ -1045,8 +1045,8 @@ const _AXES_TICKS_DOC_KEYWORDS = """
 - `exponentformat::AbstractString = ""`: one of `"none"`, `"e"`, `"E"`,
   `"power"`, `"SI"`, `"B"`.
 - `subs = nothing`: log axes only; mantissas per decade (`(1, 2, 5)`, `1:9`);
-  ticks are `log_ticks` over the explicit range, else the data extent.
-  Mutually exclusive with `values`.
+  ticks are `log_ticks` over the explicit range, else the data extent (of
+  every cell sharing the axis). Mutually exclusive with `values`.
 - `minor::Union{Nothing,Bool} = nothing`: `true` draws minor ticks (0.6 of
   the major length, on the side of the major ticks; on a log axis with
   explicit major ticks at mantissas 1..9 of every decade); `false` removes
