@@ -757,6 +757,11 @@ end
 		end
 	end
 	@test journal_width(:ieee) == 3.5 && journal_width(:nature; units = :mm) ≈ 89 && journal_width(:aps; units = :cm) ≈ 8.6
+	# Every published width comes back exactly in its own unit (the round
+	# trip through px gave 83.99999999999999 mm for Springer, 3.3699999999999997 in for AIP).
+	for spec in _A._JOURNALS, (columns, value, unit) in spec.columns
+		@test journal_width(spec.name; columns, units = unit) === value
+	end
 	@test occursin("journal_width: unknown journal :optica", _a_msg(() -> journal_width(:optica)))
 	@test occursin(":ieee defines figure widths for 1, 2 column(s)", _a_msg(() -> journal_width(:ieee; columns = 1.5)))
 	@test occursin("journal_width: unsupported keyword argument(s) `column`", _a_msg(() -> journal_width(:ieee; column = 2)))

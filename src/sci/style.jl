@@ -1100,17 +1100,23 @@ function _journal_spec(name, who::AbstractString)
 	))
 end
 
-# Width in CSS px (unrounded) of `columns` columns of `spec`.
-function _journal_width_px(spec::_JournalSpec, columns, who::AbstractString)
+# Published width `(value, unit)` of `columns` columns of `spec`.
+function _journal_column_width(spec::_JournalSpec, columns, who::AbstractString)
 	(columns isa Real && !(columns isa Bool)) ||
 		throw(ArgumentError("$(who): `columns` must be a number; got $(repr(columns))."))
 	for (count, value, unit) in spec.columns
-		count == columns && return value * _STYLE_PX_PER_UNIT[unit]
+		count == columns && return (value, unit)
 	end
 	available = join((_style_number(count) for (count, _, _) in spec.columns), ", ")
 	throw(ArgumentError(
 		"$(who): $(repr(spec.name)) defines figure widths for $(available) column(s); got `columns` = $(repr(columns)).",
 	))
+end
+
+# Width in CSS px (unrounded) of `columns` columns of `spec`.
+function _journal_width_px(spec::_JournalSpec, columns, who::AbstractString)
+	value, unit = _journal_column_width(spec, columns, who)
+	return value * _STYLE_PX_PER_UNIT[unit]
 end
 
 const _PT_PX = 96.0 / 72.0
@@ -3855,5 +3861,9 @@ function journal_width(journal::Union{Symbol, AbstractString}; columns = 1, unit
 	_figsize_reject_keywords(who, kwargs)
 	spec = _journal_spec(journal, who)
 	scale = _figsize_scale(units, who)
-	return _journal_width_px(spec, columns, who) / scale
+	value, unit = _journal_column_width(spec, columns, who)
+	# In its own unit the published value itself (84 mm, not the
+	# 83.99999999999999 of a round trip through px).
+	units === unit && return value
+	return value * _STYLE_PX_PER_UNIT[unit] / scale
 end
