@@ -1907,13 +1907,18 @@ function _apply_style_trace_defaults!(
 	# All updates are computed first, then committed.
 	pending = Tuple{Int, Dict{Symbol, Any}}[]
 	offset = _STYLE_TRACE_OFFSET[]
-	for index in unique(indices)
+	targets = unique(indices)
+	# Rank of each trace among the line-style traces up to it, from one
+	# running count (counting the traces before every trace again made
+	# styling n traces quadratic in n).
+	line_ranks = _style_line_ranks(data, maximum(targets; init = 0))
+	for index in targets
 		trace = data[index]
 		trace isa GenericTrace || continue
 		where = "$(who): data[$(index)]"
 		updates = Dict{Symbol, Any}()
 		if _style_is_line_trace(trace)
-			position = offset + count(_style_is_line_trace, view(data, 1:index))
+			position = offset + line_ranks[index]
 			merge!(updates, _style_trace_default_updates(
 				trace,
 				_style_trace_defaults(style, position),
@@ -1938,6 +1943,18 @@ function _apply_style_trace_defaults!(
 		end
 	end
 	return nothing
+end
+
+# `ranks[i]`: the number of line-style traces among `data[1:i]`, for `i` in
+# `1:n`, in one pass.
+function _style_line_ranks(data, n::Integer)
+	ranks = Vector{Int}(undef, n)
+	running = 0
+	for i in 1:n
+		_style_is_line_trace(data[i]) && (running += 1)
+		ranks[i] = running
+	end
+	return ranks
 end
 
 # Colorbar defaults of `style` for a trace: the tick-label and title sizes

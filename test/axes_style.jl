@@ -37,6 +37,19 @@ function _a_rejects(f, fig, needle)
 end
 _a_line(t) = _a_sd(get(t.fields, :line, Dict{Symbol, Any}()))
 
+# Trace attributes that count how often the trace type is read.
+struct _ACountingFields <: AbstractDict{Symbol, Any}
+	fields::Dict{Symbol, Any}
+	type_reads::Base.RefValue{Int}
+end
+Base.get(f::_ACountingFields, key, default) = (key === :type && (f.type_reads[] += 1); get(f.fields, key, default))
+Base.getindex(f::_ACountingFields, key) = f.fields[key]
+Base.setindex!(f::_ACountingFields, value, key) = (f.fields[key] = value; f)
+Base.haskey(f::_ACountingFields, key) = haskey(f.fields, key)
+Base.delete!(f::_ACountingFields, key) = (delete!(f.fields, key); f)
+Base.length(f::_ACountingFields) = length(f.fields)
+Base.iterate(f::_ACountingFields, state...) = iterate(f.fields, state...)
+
 function _a_grid(rows, cols)
 	sf = subplots(rows, cols; sync = false)
 	for r in 1:rows, c in 1:cols
@@ -868,6 +881,29 @@ end
 	k = with_style(() -> plot_kde([1.0, 2.0, 4.0]); cycle = :dash_marker, linewidth = 3)
 	@test (_a_line(k.data[1])[:width], _a_line(k.data[1])[:dash], k.data[1][:mode]) == (3, "solid", "lines")
 	@test !haskey(_a_line(with_style(() -> plot_band(1:3, 0, [1, 2, 3]); cycle = :dash_marker).data[1]), :dash)
+end
+
+@testset "style trace defaults take one pass over the figure" begin
+	# The cycle position of each trace was found by counting the line traces
+	# before it again, so styling n traces read about n^2/2 trace types
+	# (4000 traces took 1.3 s). The traces here count those reads.
+	ieee = with_style(_A._active_style, :ieee)
+	function styled(types; indices = eachindex(types))
+		reads = Ref(0)
+		traces = [_A_PB.GenericTrace(_ACountingFields(Dict{Symbol, Any}(:type => type, :mode => "lines",
+			:x => [1.0, 2.0], :y => [1.0, 2.0]), reads)) for type in types]
+		plot = _A_PB.Plot(traces, _A_PB.Layout())
+		_A._apply_style_trace_defaults!(plot, indices; style = ieee)
+		return reads[], [get(_a_line(t), :dash, nothing) for t in plot.data]
+	end
+	@test first(styled(fill("scatter", 400))) <= 2.1 * first(styled(fill("scatter", 200)))
+	# A trace's position is its rank among the line traces, for any order or
+	# repetition of the indices; other trace types take no position.
+	@test last(styled(fill("scatter", 6))) == ["solid", "dash", "dot", "dashdot", "solid", "dash"]
+	@test last(styled(fill("scatter", 9); indices = [9, 3, 5, 1, 3])) ==
+		["solid", nothing, "dot", nothing, "solid", nothing, nothing, nothing, "solid"]
+	@test last(styled(["scatter", "bar", "scatter", "pie", "scatter"])) == ["solid", nothing, "dash", nothing, "dot"]
+	@test last(styled(["bar", "scatter", "scatter"]; indices = 3)) == [nothing, nothing, "dash"]
 end
 
 @testset "a figure carries its style" begin
