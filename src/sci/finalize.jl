@@ -1628,15 +1628,16 @@ end
 # inset still at those domains moves with the box; one seen for the first
 # time, or moved since by the user, takes its fractions from where it is now,
 # of the host's domain (the rectangle `inset!` measured it against). An inset
-# fitted for its own equal aspect is left to its fit. Queues the domain
-# writes in `updates`; returns whether the record changed.
+# fitted for its own equal aspect is fitted inside the rectangle its
+# fractions give in the host's box (`_fin_inset_reference`), and keeps them
+# in the record with the domains of its fit (it was fitted to the paper
+# rectangle it was made in, which a host fitted at another figure size
+# leaves). Queues the domain writes in `updates`; returns whether the record
+# changed.
 const _FIN_INSET_KEY = Symbol("plotlysupply:inset")
 
-function _fin_place_insets!(ctx::_FinContext, plan, fits, updates::Dict{Symbol, Any})
-	layout = ctx.p.layout
-	if isempty(ctx.insets)
-		return ctx.sf !== nothing && _fin_meta_set!(layout, _FIN_INSET_KEY, nothing)
-	end
+# The inset record of `layout` (see above): x axis key => the 8 numbers.
+function _fin_inset_record(layout::Layout)
 	raw = _fin_meta_get(layout, _FIN_INSET_KEY)
 	record = Dict{String, Vector{Float64}}()
 	if raw isa AbstractDict
@@ -1645,32 +1646,84 @@ function _fin_place_insets!(ctx::_FinContext, plan, fits, updates::Dict{Symbol, 
 			record[String(k)] = Float64.(v)
 		end
 	end
-	fitted = Set{Symbol}(xkey for (xkey, _) in keys(fits))
+	return record
+end
+
+# The fractions `[fx0, fx1, fy0, fy1]` of its host's plot box that `inset`
+# keeps: the recorded ones while it is at the domains recorded with them
+# (`now`, x0 x1 y0 y1), else those of the paper rectangle `rect` (where it is
+# now, or for an inset fitted for its own aspect the rectangle it was made
+# in) in the host's domains `hx`, `hy`; `nothing` for an empty host domain.
+function _fin_inset_fractions(record, inset, now, rect, hx, hy)
+	rec = get(record, String(inset.xkey), nothing)
+	rec !== nothing && all(isapprox.(rec[5:8], now; atol = 1e-9)) && return rec[1:4]
+	(hx[2] > hx[1] && hy[2] > hy[1]) || return nothing
+	return Float64[(rect[1] - hx[1]) / (hx[2] - hx[1]), (rect[2] - hx[1]) / (hx[2] - hx[1]),
+		(rect[3] - hy[1]) / (hy[2] - hy[1]), (rect[4] - hy[1]) / (hy[2] - hy[1])]
+end
+
+# The paper rectangle `[x0, x1, y0, y1]` the fractions `frac` give in the
+# box `((x0, x1), (y0, y1))`, within the paper.
+_fin_inset_rect(frac, box) = Float64[clamp(box[1][1] + frac[1] * (box[1][2] - box[1][1]), 0.0, 1.0),
+	clamp(box[1][1] + frac[2] * (box[1][2] - box[1][1]), 0.0, 1.0),
+	clamp(box[2][1] + frac[3] * (box[2][2] - box[2][1]), 0.0, 1.0),
+	clamp(box[2][1] + frac[4] * (box[2][2] - box[2][1]), 0.0, 1.0)]
+
+# The reference rectangle `((x0, x1), (y0, y1))` (paper) an inset fitted for
+# its own equal aspect is fitted into (`_fin_fit_cells`): its fractions of its
+# host's plot box (`_fin_inset_fractions`, of the rectangle it was made in
+# when none are recorded) in the box the host is drawn in: the box an
+# equal-aspect host is fitted to in this pass (`placed`, which the fit fills
+# with the hosts before their insets), else the host's domains.
+function _fin_inset_reference(ctx::_FinContext, layout::Layout, inset, record, placed)
+	made = (inset.xdomain, inset.ydomain)
+	host = _fin_inset_host_region(ctx.p, inset)
+	host === nothing && return made
+	xd = _layout_axis_domain(layout, inset.xkey)
+	yd = _layout_axis_domain(layout, inset.ykey)
+	(xd === nothing || yd === nothing) && return made
+	now = Float64[xd[1], xd[2], yd[1], yd[2]]
+	rect = Float64[made[1][1], made[1][2], made[2][1], made[2][2]]
+	frac = _fin_inset_fractions(record, inset, now, rect, host.xdomain, host.ydomain)
+	frac === nothing && return made
+	hkey = _fin_axis_key(host.key)
+	box = (host.xdomain, host.ydomain)
+	for ((xkey, _), fit) in placed
+		xkey === hkey && (box = (fit.box, fit.ydomain); break)
+	end
+	r = _fin_inset_rect(frac, box)
+	(r[1] < r[2] && r[3] < r[4]) || return made
+	return ((r[1], r[2]), (r[3], r[4]))
+end
+
+function _fin_place_insets!(ctx::_FinContext, plan, fits, updates::Dict{Symbol, Any})
+	layout = ctx.p.layout
+	if isempty(ctx.insets)
+		return ctx.sf !== nothing && _fin_meta_set!(layout, _FIN_INSET_KEY, nothing)
+	end
+	record = _fin_inset_record(layout)
 	new = Dict{String, Vector{Float64}}()
 	for inset in ctx.insets
-		inset.xkey in fitted && continue
 		host = _fin_inset_host_region(ctx.p, inset)
 		host === nothing && continue
-		a = get(plan.areas, _fin_axis_key(host.key), nothing)
-		a === nothing && continue
 		xd = _layout_axis_domain(layout, inset.xkey)
 		yd = _layout_axis_domain(layout, inset.ykey)
 		(xd === nothing || yd === nothing) && continue
 		now = Float64[xd[1], xd[2], yd[1], yd[2]]
-		rec = get(record, String(inset.xkey), nothing)
-		frac = if rec !== nothing && all(isapprox.(rec[5:8], now; atol = 1e-9))
-			rec[1:4]
-		else
-			(hx, hy) = a.current
-			(hx[2] > hx[1] && hy[2] > hy[1]) || continue
-			Float64[(now[1] - hx[1]) / (hx[2] - hx[1]), (now[2] - hx[1]) / (hx[2] - hx[1]),
-				(now[3] - hy[1]) / (hy[2] - hy[1]), (now[4] - hy[1]) / (hy[2] - hy[1])]
+		fit = get(fits, (inset.xkey, inset.ykey), nothing)
+		if fit !== nothing
+			made = Float64[inset.xdomain[1], inset.xdomain[2], inset.ydomain[1], inset.ydomain[2]]
+			frac = _fin_inset_fractions(record, inset, now, made, host.xdomain, host.ydomain)
+			frac === nothing && continue
+			new[String(inset.xkey)] = vcat(frac, Float64[fit.xdomain[1], fit.xdomain[2], fit.ydomain[1], fit.ydomain[2]])
+			continue
 		end
-		(bx, by) = a.final
-		target = Float64[clamp(bx[1] + frac[1] * (bx[2] - bx[1]), 0.0, 1.0),
-			clamp(bx[1] + frac[2] * (bx[2] - bx[1]), 0.0, 1.0),
-			clamp(by[1] + frac[3] * (by[2] - by[1]), 0.0, 1.0),
-			clamp(by[1] + frac[4] * (by[2] - by[1]), 0.0, 1.0)]
+		a = get(plan.areas, _fin_axis_key(host.key), nothing)
+		a === nothing && continue
+		(hx, hy) = a.current
+		frac = _fin_inset_fractions(record, inset, now, now, hx, hy)
+		frac === nothing && continue
+		target = _fin_inset_rect(frac, a.final)
 		(target[1] < target[2] && target[3] < target[4]) || continue
 		for (key, dom) in ((inset.xkey, (target[1], target[2])), (inset.ykey, (target[3], target[4])))
 			_fin_layout_value_changed(_layout_axis_domain(layout, key), dom) &&
@@ -2221,6 +2274,11 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 	# The domains a former run fitted (`_fin_fit!`).
 	fit_record = _room_record(layout)
 	record_kept = _room_record_kept(layout)
+	# An inset fitted for its own aspect is fitted inside its host's box: the
+	# hosts are fitted first in every pass (the order is kept otherwise).
+	insets = Dict((i.xkey, i.ykey) => i for i in ctx.insets)
+	inset_record = isempty(insets) ? nothing : _fin_inset_record(layout)
+	isempty(insets) || sort!(cells; by = c -> haskey(insets, (c[1], c[2])), alg = MergeSort)
 	# Nothing is written during the fit, so the plot areas of a positions
 	# layout hold for all cells and both passes.
 	area_cache = IdDict{Any, Any}()
@@ -2300,7 +2358,9 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			rx === nothing && continue
 			ratio = w_per * (rx[2] - rx[1]) / (ry[2] - ry[1])
 			(isfinite(ratio) && ratio > 0) || continue
-			ref = _fin_reference(ctx, layout, xkey, ykey, grid_layout)
+			inset = get(insets, (xkey, ykey), nothing)
+			ref = inset === nothing ? _fin_reference(ctx, layout, xkey, ykey, grid_layout) :
+				_fin_inset_reference(ctx, layout, inset, inset_record, placed)
 			ref === nothing && continue
 			slot = get(slots, xkey, nothing)
 			# Ours to fit: the domain the fit recorded (`_fin_fit!` records

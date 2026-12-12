@@ -541,6 +541,31 @@ end
     @test only(PlotlySupply._fin_insets(sf.plot, nothing)).col == 2
 end
 
+@testset "An equal-aspect inset is fitted inside its host's fitted box" begin
+    # An inset that is itself fitted for equal aspect keeps the fractions of
+    # its host's plot box it was made with: it was fitted to the paper
+    # rectangle of its creation, which an equal-aspect host fitted at
+    # another size leaves (above the host's top edge at 700 x 500 px, about
+    # 100 px above it at 400 x 800).
+    sf = subplots(1, 1; sync = false)
+    plot_heatmap!(sf, collect(1.0:40), collect(1.0:20), [sin(a / 7) * cos(b / 5) for a in 1:40, b in 1:20];
+        equalar = true)
+    k = inset!(sf, (0.6, 0.6, 0.35, 0.35))
+    plot_heatmap!(sf, collect(1.0:10), collect(1.0:10), [a * b for a in 1:10, b in 1:10];
+        inset = k, equalar = true, showscale = false)
+    ix, iy = sf.insets[k].xkey, sf.insets[k].ykey
+    inside(lo, hi, f) = (lo + f[1] * (hi - lo), lo + f[2] * (hi - lo))
+    for size in (nothing, (400, 800), (700, 500))
+        size === nothing || figsize!(sf, size...)
+        hy = _dom(sf, :yaxis)
+        # The square inset fills the height of its rectangle (0.35 of a box
+        # twice as wide as tall) at the host's fractions 0.6 .. 0.95.
+        @test _dom(sf, iy) ≈ collect(inside(hy..., (0.6, 0.95))) atol = 1e-6
+        @test _dom(sf, ix)[1] > _dom(sf, :xaxis)[1] && _dom(sf, ix)[2] < _dom(sf, :xaxis)[2]
+        @test _settled(sf)
+    end
+end
+
 @testset "Resizing keeps room for axes after decorations raise both margins" begin
     x = range(0, 1; length = 12)
     ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:3]
