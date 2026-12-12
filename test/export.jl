@@ -320,6 +320,58 @@ end
 	end
 end
 
+# A PDF draws colorbars as flat bands that overlap by 0.3 px. A translucent
+# band drawn over that overlap composites twice there: Ghostscript's raster of
+# such a bar stepped by up to 96 (one opacity) and 130 (varying opacity)
+# levels at the band edges, where the smooth bar steps by at most 4.
+@testset "savefig: translucent colorbars print without band-edge lines" begin
+	if _ex_has_gs()
+		# The pixels (3 x width x height) of a binary PPM written by Ghostscript.
+		function ppm_pixels(bytes)
+			fields, i = String[], 1
+			while length(fields) < 4
+				while isspace(Char(bytes[i])); i += 1; end
+				if bytes[i] == UInt8('#')                   # a comment line
+					while bytes[i] != 0x0a; i += 1; end
+					continue
+				end
+				j = i
+				while !isspace(Char(bytes[j])); j += 1; end
+				push!(fields, String(bytes[i:(j - 1)]))
+				i = j
+			end
+			w, h = parse(Int, fields[2]), parse(Int, fields[3])
+			return Int.(reshape(bytes[(i + 1):(i + 3w * h)], 3, w, h))
+		end
+		gs = PlotlySupply._ghostscript_command()
+		z = [Float64(i + j) for i in 1:20, j in 1:20]
+		layout = Layout(width = 500, height = 500, plot_bgcolor = "white", paper_bgcolor = "white")
+		for colorscale in ([[0, "rgba(0,0,255,0.25)"], [1, "rgba(255,0,0,0.25)"]],
+				[[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]])
+			fig = plot(heatmap(z = z, colorscale = colorscale, colorbar = attr(thickness = 60, len = 1)), layout)
+			mktempdir() do dir
+				pdf, ppm = joinpath(dir, "bar.pdf"), joinpath(dir, "bar.ppm")
+				write(pdf, savefig(fig; format = "pdf"))
+				run(`$gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=ppmraw -r192 -sOutputFile=$ppm $pdf`)
+				px = ppm_pixels(read(ppm))
+				_, W, H = size(px)
+				tinted(x, y) = maximum(px[:, x, y]) - minimum(px[:, x, y]) > 20
+				# The colorbar is the rightmost tinted run of the middle row.
+				x = W
+				while !tinted(x, H ÷ 2); x -= 1; end
+				right = x
+				while tinted(x - 1, H ÷ 2); x -= 1; end
+				@test right - x >= 100                     # 60 CSS px at 2 px per CSS px
+				col = (x + right) ÷ 2
+				rows = [y for y in 1:H if tinted(col, y)]
+				shades = [sum(px[:, col, y]) for y in (first(rows) + 2):(last(rows) - 2)]
+				@test length(shades) > 600
+				@test maximum(abs.(diff(shades))) <= 16
+			end
+		end
+	end
+end
+
 @testset "savefig: the MathJax font reaches exports" begin
 	previous = get_default_mathtext()
 	try
