@@ -610,3 +610,14 @@ end
 	_ex_err(() -> wait(task))
 	@test savefig(fig; format = "png") == reference
 end
+
+@testset "savefig: literal dollars in colorbar tick labels are drawn as text" begin
+	# Two literal dollars in a colorbar tick label made plotly.js hand the label
+	# to MathJax, which never finishes a colorbar tick label: the export waited
+	# for its timeout and failed. They are written as `&#36;` and drawn as text.
+	fig = plot_heatmap(1:3, 1:3, [1.0 2 3; 2 3 4; 3 4 5]; colorbar_ticks = [2.0, 4.0],
+		colorbar_ticklabels = ["\\\$1k to \\\$2k", "\\\$2k+"])
+	svg = String(savefig(fig; format = "svg", timeout = 60))
+	@test occursin(">\$1k to \$2k</text>", svg) && occursin(">\$2k+</text>", svg)
+	@test !occursin("MathJax_SVG_glyphs", svg)
+end

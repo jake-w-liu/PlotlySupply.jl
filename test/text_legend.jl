@@ -158,6 +158,25 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		s = plot_surface([1.0, 2.0], [1.0, 2.0], U; xlabel = "\$\\Delta T\$ (K)", ylabel = "\$k_0 a\$")
 		@test _lookup(s.layout, :scene, :xaxis, :title, :text) == "\u0394T (K)"
 		@test _lookup(s.layout, :scene, :yaxis, :title, :text) == "k<sub>0</sub>a"
+		# A literal dollar is written as the entity plotly decodes, never as `$`:
+		# plotly hands any SVG text with two `$` to MathJax, and colorbar tick
+		# labels "\$1k to \$2k" were typeset (the export waited for its timeout).
+		escaped = "\\\$1k to \\\$2k"
+		@test PS._label_plain(escaped) == "&#36;1k to &#36;2k"
+		@test PS._label_plain(PS._label_plain(escaped)) == PS._label_plain(escaped)
+		# a dollar sign the math converts to (`\unicode{36}`, `\text{\$}`) as well
+		@test PS._label_plain("\$\\unicode{36}5\$ or \$\\text{\\\$}x\$") == "&#36;5 or &#36;x"
+		dollars = ["&#36;1k to &#36;2k", "&#36;2k+"]
+		@test ticktext(plot_heatmap(U; colorbar_ticks = [1, 4], colorbar_ticklabels = [escaped, "\\\$2k+"]).data[1]) == dollars
+		fig = plot_contour(U)
+		colorbar!(fig; ticks = [1, 4], ticklabels = [escaped, "\\\$2k+"])
+		@test ticktext(fig.data[1]) == dollars
+		@test ticktext(plot_surface([1.0, 2.0], [1.0, 2.0], U; colorbar_ticks = [1, 4],
+			colorbar_ticklabels = [escaped, "\\\$2k+"]).data[1]) == dollars
+		@test pl(plot_bar(["a", "b"], [1, 2]; text = [escaped, "b"])).data[1][:text] == [dollars[1], "b"]
+		# WebGL scene text does not decode entities: a raw dollar there
+		s = plot_surface([1.0, 2.0], [1.0, 2.0], U; xlabel = escaped)
+		@test _lookup(s.layout, :scene, :xaxis, :title, :text) == "\$1k to \$2k"
 	end
 
 	@testset "title!: figure title" begin

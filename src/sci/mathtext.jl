@@ -322,8 +322,9 @@ end
 # enabled (`set_default_mathtext!`); otherwise only converts newlines to `<br>`.
 # Idempotent: `_label(_label(s)) == _label(s)`, so a label that passes through
 # two writers is not mangled. Throws `ArgumentError` for labels that cannot be
-# rendered (see `mathtext`). Text plotly draws WITHOUT MathJax (3-D scene axis
-# titles and tick labels, hover/shape labels) must use `_label_plain` instead.
+# rendered (see `mathtext`). Text plotly draws WITHOUT MathJax must use
+# `_label_plain` instead (SVG text: shape and bar labels, colorbar tick labels,
+# …), or `_label3d` (3-D scene axis titles and tick labels, drawn by WebGL).
 function _label(s::AbstractString; align::Symbol = :c)::String
 	settings = _MATHTEXT_SETTINGS[]
 	column = _mathtext_align_column(align, "mathtext")
@@ -504,9 +505,9 @@ function _mathtext_segments(chars::Vector{Char}, label::String)
 end
 
 # Plain label (or a text segment): only escaped dollars and newlines change.
-# `\$` becomes `dollar`: the entity `&#36;` for MathJax-capable text (a raw `$`
-# pair would be taken for math by plotly), a raw `$` where plotly never
-# typesets math (`_label_plain`).
+# `\$` becomes `dollar`: the entity `&#36;` for text plotly draws as SVG (a
+# raw `$` pair would be taken for math by plotly), a raw `$` for the WebGL
+# text of 3-D scenes, which decodes no entities (`_label3d`).
 function _mathtext_plain(chars::AbstractVector{Char}; dollar::AbstractString = "&#36;")
 	out = IOBuffer()
 	n = length(chars)
@@ -961,15 +962,20 @@ end
 #
 # 3-D scene axis titles and tick labels are drawn by WebGL: `$…$` is printed raw
 # there and HTML entities are not decoded, while `<br>` and `<b>` work
-# (verified in an export). plotly also never typesets math in SVG text it marks
-# `data-notex` (hover labels, shape labels, pie titles, slider/updatemenu
-# labels). `_label_plain` is the label hook for those places: text segments are
-# kept (with `\$` -> `$`), and math segments are approximated with Unicode
-# symbols and `<sup>`/`<sub>`.
+# (verified in an export); `_label3d` (scene3d.jl) writes them. plotly also
+# never typesets math in SVG text it marks `data-notex` (hover labels, shape
+# labels, pie titles, slider/updatemenu labels), and colorbar tick labels are
+# kept free of math because plotly.js 2.35.2 never finishes typesetting them.
+# `_label_plain` is the label hook for that SVG text: text segments are kept,
+# and math segments are approximated with Unicode symbols and `<sup>`/`<sub>`.
+# Every dollar sign it writes is the entity `&#36;`, which plotly decodes in
+# all SVG text: two raw `$` make plotly typeset text that is not `data-notex`
+# (colorbar tick labels "\$1k to \$2k" were sent to MathJax, and every export
+# of the figure waited for its timeout and failed).
 
-# Internal label hook for text plotly draws without MathJax (see above). The `$`
-# rules and errors match `mathtext`; when mathtext is disabled only newlines
-# change, as in `_label`.
+# Internal label hook for SVG text plotly draws without MathJax (see above).
+# The `$` rules and errors match `mathtext`; when mathtext is disabled only
+# newlines change, as in `_label`.
 function _label_plain(s::AbstractString)::String
 	# Typed: compiled for `::AbstractString` (colorbar and cell labels),
 	# `String(s)` infers as Any and `isvalid(str)` became a dynamic
@@ -982,9 +988,10 @@ function _label_plain(s::AbstractString)::String
 	out = IOBuffer()
 	for (kind, content) in segments
 		if kind === :text
-			print(out, _mathtext_plain(collect(content); dollar = "\$"))
+			print(out, _mathtext_plain(collect(content)))
 		else
-			print(out, _tex_to_plain(content))
+			# The math may give a dollar sign too (`\unicode{36}`, `\text{\$}`).
+			print(out, replace(_tex_to_plain(content), '$' => "&#36;"))
 		end
 	end
 	return _mathtext_newlines_to_br(String(take!(out)))
