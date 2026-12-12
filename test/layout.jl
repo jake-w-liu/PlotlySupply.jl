@@ -119,6 +119,31 @@ const _HZ = [sin(a) * cos(b) for a in _HX, b in _HY]
     @test (dark.legend_bgcolor, dark.legend_bordercolor) == ("rgba(17,17,17,0.72)", "rgba(255,255,255,0.25)")
 end
 
+@testset "per-cell mutators leave the figure's font, title and size alone" begin
+    font(fig) = deepcopy(_lf(get(_lay(fig), :font, Dict{Symbol, Any}())))
+    axis_fonts(fig) = [repr(get(_ax(fig, key), name, nothing)) for key in (:xaxis, :xaxis2, :yaxis, :yaxis2) for name in (:tickfont, :title)]
+    for style in (:default, :ieee)
+        sf = with_style(style) do
+            s = subplots(1, 2; sync = false, title = "Fig")
+            plot_scatter!(s, 1:3, [1.0, 2, 3]; row = 1, col = 1, xlabel = "x", legend = "a")
+            s
+        end
+        before = (font(sf), axis_fonts(sf), _lf(_lay(sf)[:title])[:text])
+        @test_logs (:warn, r"ignores figure-level keyword\(s\) \[:fontsize\]") with_style(style) do
+            plot_scatter!(sf, 1:3, [1.0, 2, 3]; row = 1, col = 2, xlabel = "x", fontsize = 22, legend = "b")
+        end
+        @test (font(sf), axis_fonts(sf)[1:2], _lf(_lay(sf)[:title])[:text]) == (before[1], before[2][1:2], before[3])
+        @test get(_lf(get(_ax(sf, :xaxis2), :title, Dict{Symbol, Any}())), :font, nothing) ==
+            get(_lf(get(_ax(sf, :xaxis), :title, Dict{Symbol, Any}())), :font, nothing)
+        # `fontsize = 0` leaves it unchanged without a warning; an invalid one
+        # is an ArgumentError before any change.
+        @test_logs plot_scatter!(sf, 1:3, [2.0, 3, 4]; row = 1, col = 2, fontsize = 0)
+        snapshot = _json(sf)
+        e = _err(() -> plot_scatter!(sf, 1:3, [1.0, 2, 3]; row = 1, col = 2, fontsize = -1))
+        @test e isa ArgumentError && startswith(e.msg, "plot_scatter!: `fontsize`") && _json(sf) == snapshot
+    end
+end
+
 @testset "grid titles: mathtext, names, fonts, title! and validation" begin
     sf = subplots(2, 2; sync = false, subplot_titles = ["Panel \$a\$" "b"; "c\nd" missing],
         column_titles = ["col \$x\$", "c2"], row_titles = ["r1", "row \$\\alpha\$"],
@@ -1577,13 +1602,15 @@ end
         @test angular[:rotation] == 25 && _lf(angular[:tickfont])[:color] == "blue" && polar[:sector] == [10, 200]
     end
 
-    # Scene: an axis title keeps its font; fontsize and perspective apply.
+    # Scene: an axis title keeps its font; perspective applies. A per-cell
+    # `fontsize` is figure-level: ignored with a warning (`subplots`).
     s3 = subplots(1, 1; sync = false, per_subplot_legends = false, specs = fill(Spec(kind = "scene"), 1, 1))
     _lf(_lay(s3)[:scene])[:xaxis] = attr(title = attr(text = "old-x", font = attr(color = "red")), showgrid = true)
-    plot_surface!(s3, [1.0 2.0; 3.0 4.0]; xlabel = "surface-x", fontsize = 21)
+    font_before = deepcopy(_lf(get(_lay(s3), :font, Dict{Symbol, Any}())))
+    @test_logs (:warn, r"ignores figure-level keyword\(s\) \[:fontsize\]") plot_surface!(s3, [1.0 2.0; 3.0 4.0]; xlabel = "surface-x", fontsize = 21)
     sx = _lf(_lf(_ax(s3, :scene)[:xaxis]))
     @test _title_text(sx) == "surface-x" && _lf(_lf(sx[:title])[:font])[:color] == "red" && sx[:showgrid] == true
-    @test _ax(s3, :font)[:size] == 21
+    @test _lf(get(_lay(s3), :font, Dict{Symbol, Any}())) == font_before
     plot_scatter3d!(s3, [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; perspective = false)
     @test _lf(_lf(_ax(s3, :scene)[:camera])[:projection])[:type] == "orthographic"
     # Ternary axis titles keep their font.

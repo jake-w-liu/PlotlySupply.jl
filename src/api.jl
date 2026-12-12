@@ -4104,7 +4104,8 @@ with `plot_*!` get a colorbar next to their own cell (see
 
 Every option except `app` is validated before the figure (or window) is
 created; invalid values throw an `ArgumentError`. Figure-level settings are not changed by the
-per-cell `plot_*!` mutators: set them here or with `relayout!(sf; ...)`.
+per-cell `plot_*!` mutators (their `title`, `width`, `height` and `fontsize` keywords are ignored
+with a warning): set them here or with `relayout!(sf; ...)`.
 
 # Example
 ```julia
@@ -6792,8 +6793,10 @@ function _subplot_remap_axis_refs(
 end
 
 # Root layout keys of a scratch figure that `_apply_source_layout_to_added_traces!`
-# merges into the target figure: `font`, `coloraxis` and the numbered colour
-# axes (`coloraxis2`, ...) in index order.
+# merges into the target figure: `coloraxis` and the numbered colour axes
+# (`coloraxis2`, ...) in index order. The root `font` is figure-level and is
+# not merged: a per-cell mutator does not change it (`subplots`; its
+# `fontsize` is ignored with a warning, `_subplot_delegate_mutator_impl!`).
 const _SUBPLOT_NUMBERED_COLORAXIS_KEY = r"^coloraxis([2-9]|[1-9][0-9]+)$"
 
 function _subplot_transplanted_root_keys(source::Plot)
@@ -6804,7 +6807,7 @@ function _subplot_transplanted_root_keys(source::Plot)
 		push!(numbered, (parse(Int, m.captures[1]), Symbol(key)))
 	end
 	sort!(numbered)
-	return (:font, :coloraxis, (key for (_, key) in numbered)...)
+	return (:coloraxis, (key for (_, key) in numbered)...)
 end
 
 function _apply_source_layout_to_added_traces!(
@@ -7007,8 +7010,8 @@ function _apply_source_layout_to_added_traces!(
 		end
 	end
 
-	# The root font and every colour axis the mutator wrote ("coloraxis",
-	# "coloraxis2", ...): traces keep the colour-axis id the mutator gave them.
+	# Every colour axis the mutator wrote ("coloraxis", "coloraxis2", ...):
+	# traces keep the colour-axis id the mutator gave them.
 	for key in _subplot_transplanted_root_keys(source)
 		record_change!(
 			key,
@@ -7359,14 +7362,26 @@ function _subplot_delegate_mutator_impl!(
 	# Resolve the target axes first: an empty cell or a missing secondary axis
 	# fails before any trace is built.
 	axis_keys = _subplot_delegate_axis_keys(p, r, c, inset_target, secondary_y, who)
-	# `title`/`width`/`height` are figure-level, not per-cell: the delegate only
-	# transplants traces + per-axis layout, so these would be silently dropped.
-	# Warn instead of leaving the caller wondering why nothing changed.
+	# `title`/`width`/`height`/`fontsize` are figure-level, not per-cell
+	# (`subplots`: per-cell mutators do not change figure-level settings): the
+	# delegate only transplants traces + per-axis layout, so these would be
+	# silently dropped. Warn instead of leaving the caller wondering why
+	# nothing changed. A `fontsize` is checked here and the mutator gets 0:
+	# applied to the scratch figure, it was merged into the figure's root
+	# font and changed the text of every cell.
+	call_kwargs = values(kwargs)
 	let kw = values(kwargs)
 		dropped = Symbol[]
 		get(kw, :title, "") != "" && push!(dropped, :title)
 		get(kw, :width, 0) != 0 && push!(dropped, :width)
 		get(kw, :height, 0) != 0 && push!(dropped, :height)
+		if haskey(kw, :fontsize)
+			_require_size_option(kw[:fontsize], who, "fontsize")
+			if kw[:fontsize] != 0
+				push!(dropped, :fontsize)
+				call_kwargs = merge(kw, (fontsize = 0,))
+			end
+		end
 		isempty(dropped) || @warn "$(who): per-subplot plot_*! ignores figure-level keyword(s) $(dropped); set them on the `subplots(...)` call or via `relayout!(sf; ...)`."
 	end
 	tmp = Plot(Vector{GenericTrace}(undef, 0), Layout())
@@ -7383,7 +7398,7 @@ function _subplot_delegate_mutator_impl!(
 	# dash/marker cycle continues from the traces already in the cell.
 	Base.ScopedValues.with(_CBAR_DEFER_MATH_TITLES => true, _STYLE_CELL => cell_scope) do
 		_with_style_trace_offset(p) do
-			mutator(_StagedPlotMutation(tmp), args...; kwargs...)
+			mutator(_StagedPlotMutation(tmp), args...; call_kwargs...)
 		end
 	end
 	removed = _subplot_unseed_scratch_axes!(tmp, seeded)
@@ -7486,8 +7501,10 @@ figure. Changes to a shared axis act on its group (`_subplot_match_sync!`). The 
 (`row`/`col`, default the active cell; `secondary_y`; or inset `inset` of
 `sf.insets`), the scratch axes' changes are merged into the cell's axes
 (axis references such as `scaleanchor` retargeted to the cell), every
-`coloraxis*` layout object and `font` are merged into the figure, colorbars
-are placed next to the cell and the legends refreshed. Figure-wide
+`coloraxis*` layout object is merged into the figure, colorbars are placed
+next to the cell and the legends refreshed. Figure-level settings are not
+changed (`subplots`): a `title`, `width`, `height` or `fontsize` keyword is
+ignored with a warning. Figure-wide
 `barmode`/`boxmode`/`violinmode` and the bar/box/violin gaps (`bargap`, ...)
 reach the root only when passed explicitly (an automatic box/violin mode
 fills an unset root). `delegate_who` names the public function in the
