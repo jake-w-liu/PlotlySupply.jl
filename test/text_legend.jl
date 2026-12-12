@@ -816,6 +816,22 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test corner(ref) == ("right", "top")
 		vline!(ref, 185; dash = "dot", legend = "event")
 		@test corner(ref) != ("right", "top")
+		# an explicit range on a date axis is the window scored, as a numeric
+		# one is: a curve that rises, then stays at its top, leaves only the
+		# bottom of its second half free
+		year = collect(Dates.Date(2020, 1, 1):Dates.Day(1):Dates.Date(2020, 12, 31))
+		plateau = min.(1.0, range(0.0, 2.0; length = length(year)))
+		@test corner(plot_scatter(collect(1.0:366.0), plateau; legend = "plateau", xrange = (183, 366))) == ("left", "bottom")
+		for half in ((Dates.Date(2020, 7, 1), Dates.Date(2020, 12, 31)), (Dates.DateTime(2020, 7, 1), Dates.DateTime(2020, 12, 31)),
+				("2020-07-01", "2020-12-31"), (Dates.Date(2020, 7, 1), nothing))
+			@test corner(plot_scatter(year, plateau; legend = "plateau", xrange = half)) == ("left", "bottom")
+			cell = subplots(1, 1; sync = false)
+			plot_scatter!(cell, year, plateau; legend = "plateau", xrange = half)
+			@test corner(cell) == ("left", "bottom")
+		end
+		partial = plot_scatter(year, plateau; legend = "plateau")
+		relayout!(partial; xaxis_range = ["2020-07-01", nothing], xaxis_autorange = "max")
+		@test PS._scat_best_legend_position(pl(partial)) === :bottomleft
 		# numeric strings are placed as the numbers plotly.js draws
 		years = ["2019", "2020", "2021", "2022", "2023"]
 		stacks = [[12.0, 15, 18, 22, 25], [5.0, 6, 8, 9, 12]]

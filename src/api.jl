@@ -11396,21 +11396,31 @@ end
 # range, else the extent of `values` (the coordinates drawn on it) widened as
 # plotly's autorange does when `padded` (plotly pads every scatter y axis, and
 # the x axis of traces with markers, text or y error bars). With `tight_zero`,
-# an extreme at exactly 0 is not padded.
+# an extreme at exactly 0 is not padded. On a date axis (`date`) the
+# coordinates are milliseconds since 1970 (`_scat_legend_axis_coords`), so a
+# bound given as a date (`xrange` stores `Date`/`DateTime` bounds; a date
+# string) is read in milliseconds too; scored against the whole data extent
+# instead, the legend went to a corner that was free only outside the range.
 function _scat_legend_window(
 	layout,
 	key::Symbol,
 	values;
 	padded::Bool,
 	tight_zero::Bool = false,
+	date::Bool = false,
 )::Union{Nothing, Tuple{Float64, Float64}}
 	axis = get(layout.fields, key, nothing)
 	range = _cmn_mapping_get(axis, :range)
 	autorange = _cmn_mapping_get(axis, :autorange)
-	is_bound(bound) = bound isa Real && !(bound isa Bool) && isfinite(bound)
+	# A bound in axis units: a finite number, or a date on a date axis;
+	# `nothing` for anything else (an open end, a value plotly cannot read).
+	bound_value(bound)::Union{Nothing, Float64} =
+		bound isa Real && !(bound isa Bool) ? (isfinite(bound) ? Float64(bound) : nothing) :
+		date ? _scat_legend_date_ms(bound) : nothing
 	explicit = autorange !== true && range isa AbstractVector && length(range) == 2
-	if explicit && all(is_bound, range) && range[1] != range[2]
-		return Float64(range[1]), Float64(range[2])
+	bounds = explicit ? (bound_value(range[1]), bound_value(range[2])) : (nothing, nothing)
+	if bounds[1] !== nothing && bounds[2] !== nothing && bounds[1] != bounds[2]
+		return bounds[1], bounds[2]
 	end
 	# One typed pass over the finite values. `values` is one coordinate vector
 	# or a collection of them (a million points each: nothing is chained or
@@ -11434,9 +11444,9 @@ function _scat_legend_window(
 	# read too. A data extent that does not reach past the fixed bound leaves
 	# the data-only window.
 	fixed_min, fixed_max = layout isa Layout ? _stored_axis_limits(layout, key) : (nothing, nothing)
-	if explicit && count(is_bound, range) == 1 && any(isnothing, range)
-		is_bound(range[1]) && (fixed_min = range[1])
-		is_bound(range[2]) && (fixed_max = range[2])
+	if explicit && count(!isnothing, bounds) == 1 && any(isnothing, range)
+		bounds[1] === nothing || (fixed_min = bounds[1])
+		bounds[2] === nothing || (fixed_max = bounds[2])
 	end
 	(fixed_min !== nothing && hi > fixed_min) && (lo = Float64(fixed_min)::Float64)
 	(fixed_max !== nothing && lo < fixed_max) && (hi = Float64(fixed_max)::Float64)
@@ -12186,8 +12196,12 @@ function _scat_legend_scores(
 	# Shapes drawn on these axes widen the autorange like data (plotly.js
 	# `shapes/calc_autorange`): their extents join the windows.
 	shape_x, shape_y = _scat_legend_shape_extents(layout, xref, xlog)
+	is_date(key::Symbol, letter::Symbol) = let axis = axis_of(key, letter)
+		axis !== nothing && axis.kind === :date
+	end
 	xwindow = isempty(series) ? (0.0, 1.0) : _scat_legend_window(
 		layout, xkey, push!(Vector{Float64}[s[2] for s in series], shape_x); padded = xpadded, tight_zero = xzero,
+		date = is_date(xkey, :x),
 	)
 	xwindow === nothing && return nothing
 	# Concretely typed, so the scoring loop below is type-stable (with `Any`
@@ -12206,6 +12220,7 @@ function _scat_legend_scores(
 			);
 			padded = get(ypads, key, true),
 			tight_zero = filled || key in yzeros,
+			date = is_date(key, :y),
 		)
 		ywindows[key] = window === nothing ? nothing : (Float64(window[1]), Float64(window[2]))
 	end
