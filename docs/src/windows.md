@@ -103,7 +103,12 @@ Pkg.Artifacts.ensure_artifact_installed("plotlyjs",
 
 Offline, windows and PDF, SVG, PNG, JPEG, TIFF and EPS exports work once the
 artifact is present; math labels and geo maps still need their CDNs (MathJax,
-`cdn.plot.ly`).
+`cdn.plot.ly`). A window loads MathJax only to draw math (a `$...$` pair in
+some text), so a figure without math opens without the CDN. A window that
+opens with math waits for MathJax within its `timeout_s` (past it,
+`to_syncplot` fails with a timeout that names MathJax); a change that adds
+math to an open window waits at most as long, then draws the math as its TeX
+source.
 
 ## The Electron sandbox
 

@@ -677,6 +677,49 @@ end
 	end
 end
 
+# A live page loads MathJax from its CDN only to draw math, and its render
+# (bounded by `timeout_s`) waits for it: a window without math opens without
+# the CDN, and exports meanwhile do not wait either (opening a window holds
+# the Electron connection the export window shares).
+@testset "a live window waits for MathJax only to draw math" begin
+	PS = PlotlySupply
+	page = PS._syncplot_html("lazy-mathjax"; autoplay = false, timeout_s = 1.0)
+	@test !occursin("<script src=\"$(PS._MATHJAX_CDN_URL)\"", page)    # no parser-blocking load
+	@test occursin("window.__plotlysupplyLoadMathJax", page)
+	savefig(plot_scatter(1:3, 1:3); format = "svg")                  # the shared application
+	ec, app = PS._electroncall(), PS._EXPORT_STATE.app
+	cdn(js) = PS._ec_run(ec, app, "(function () { const r = require('electron').session.defaultSession.webRequest; $js return 'ok'; })()")
+	plain = nothing
+	try
+		# The CDN answers nothing for 20 s.
+		cdn("r.onBeforeRequest({urls: ['*://cdnjs.cloudflare.com/*']}, function (d, cb) { setTimeout(function () { cb({cancel: true}); }, 20000); });")
+		started = time()
+		plain = to_syncplot(plot_scatter(1:3, [1.0, 2.0, 3.0]; title = "PLAIN"); show = false)
+		@test time() - started < 10
+		started = time()
+		@test occursin("<svg", String(savefig(plot_scatter(1:3, 1:3); format = "svg")))
+		@test time() - started < 10
+		# A figure with math waits for MathJax within its render bound.
+		started = time()
+		err = _lc_err(() -> to_syncplot(plot_scatter(1:3, 1:3; title = raw"$\alpha$"); show = false, timeout_s = 2))
+		message = err === nothing ? "" : sprint(showerror, err)
+		@test occursin("initial render timed out after 2.0 seconds while loading MathJax", message)
+		@test time() - started < 10
+	finally
+		cdn("r.onBeforeRequest(null);")
+	end
+	try
+		# Math added to a page drawn without it is typeset once MathJax loads.
+		js(code) = PS._ec_run(ec, plain.window, code)
+		groups() = String.(js("Array.from(document.querySelectorAll('g[class\$=\"-math-group\"]')).map(g => g.getAttribute('class'))"))
+		@test isempty(groups())
+		@test xlabel!(plain, raw"$x_1$ [m]") === nothing
+		@test _wait_for_lifecycle(() -> groups() == ["xtitle-math-group"]; timeout = 30.0)
+	finally
+		plain === nothing || close(plain)
+	end
+end
+
 @testset "an interrupted application start settles its launch task" begin
 	launch = Channel{Task}(1)
 	starting = @async PlotlySupply._bounded_electron_start(60, "test";

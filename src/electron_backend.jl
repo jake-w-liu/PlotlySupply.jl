@@ -387,12 +387,17 @@ function _syncplot_html(
 	# page carries the requested window title.
 	title_html = _html_escape(title)
 	# MathJax typesets "$...$" labels exactly as in the export window
-	# (`_export_window_html`). It must be defined before Plotly draws, so it is
-	# loaded parser-blocking in <head>, ahead of the render script below.
-	mathjax_head = _mathjax_head_html(
+	# (`_export_window_html`), and as there it is loaded only to draw math:
+	# the render below waits for it when the model has math
+	# (`_write_syncplot_model`), within its deadline, and so does an update
+	# that draws math (`_with_live_mathjax`). A parser-blocking load made
+	# every window, with math or not, wait for the CDN, and opening a window
+	# holds the Electron connection that exports share.
+	mathjax_head = _mathjax_config_script(
 		mathjax.font;
 		inherit_text_font = mathjax.inherit_text_font,
-	)
+	) * "\n" * _mathjax_lazy_loader_script()
+	mathjax_wait_js = _json_js(" while loading MathJax from $(_MATHJAX_CDN_URL)")
 
 	return """
 <!doctype html>
@@ -456,14 +461,16 @@ $mathjax_head
 
       let timeoutId = null;
       const timeoutMessage = $timeout_message_js;
+      // What the render waits for, named by a timeout.
+      let waiting = "";
       const requireTimeRemaining = function() {
         if (performance.now() >= deadline) {
-          throw new Error(timeoutMessage);
+          throw new Error(timeoutMessage + waiting);
         }
       };
       const timeout = new Promise(function(_, reject) {
         timeoutId = setTimeout(
-          function() { reject(new Error(timeoutMessage)); },
+          function() { reject(new Error(timeoutMessage + waiting)); },
           Math.max(0, deadline - performance.now())
         );
       });
@@ -482,9 +489,25 @@ $mathjax_head
         const div = document.getElementById($divid_js);
         if (!div) throw new Error("SyncPlot plot div was not found");
         const model = window.__plotlysupply_model;
+        const math = window.__plotlysupply_model_math === true;
         window.__plotlysupply_model = null;
+        window.__plotlysupply_model_math = null;
         if (!model || typeof model !== "object") {
           throw new Error("SyncPlot model was not loaded");
+        }
+        if (math) {
+          waiting = $mathjax_wait_js;
+          // Fetched once the page has loaded: a script still loading delays
+          // the page's load event, which opening the window waits for while
+          // it holds the Electron connection that exports share.
+          if (document.readyState !== "complete") {
+            await new Promise(function(resolve) {
+              window.addEventListener("load", resolve, {once: true});
+            });
+          }
+          await window.__plotlysupplyLoadMathJax();
+          waiting = "";
+          requireTimeRemaining();
         }
         await Plotly.newPlot(div, model.data, model.layout, model.config);
         requireTimeRemaining();
@@ -503,6 +526,7 @@ $mathjax_head
           window.__plotlysupply_render_deadline = null;
           window.__plotlysupply_plotly_loader = null;
           window.__plotlysupply_model = null;
+          window.__plotlysupply_model_math = null;
         }
       );
       // A reload has no Julia waiter. Attach a rejection observer immediately
@@ -516,6 +540,10 @@ $mathjax_head
 """
 end
 
+# The model script of a live page: the figure, and whether some text of it
+# may hold math (`window.__plotlysupply_model_math`, the test the exports
+# make, `_HTML_MATH_PATTERN`: two `$` in the JSON), so the page loads MathJax
+# before it draws.
 function _write_syncplot_model(path::AbstractString, p::Plot)
 	open(path, "w") do io
 		write(io, "window.__plotlysupply_model = ")
@@ -527,7 +555,25 @@ function _write_syncplot_model(path::AbstractString, p::Plot)
 		)
 		write(io, ";\n")
 	end
+	math = _file_has_math(path)
+	open(path, "a") do io
+		write(io, "window.__plotlysupply_model_math = ", math ? "true" : "false", ";\n")
+	end
 	return nothing
+end
+
+# Whether the file at `path` holds two `$` (a `$...$` pair, `_HTML_MATH_PATTERN`),
+# read in blocks: a model file can be hundreds of megabytes.
+function _file_has_math(path::AbstractString)
+	dollars = 0
+	open(path) do io
+		block = Vector{UInt8}(undef, 1 << 16)
+		while dollars < 2 && !eof(io)
+			n = readbytes!(io, block)
+			dollars += count(==(UInt8('$')), view(block, 1:n))
+		end
+	end
+	return dollars >= 2
 end
 
 function _syncplot_readiness_script()
@@ -1438,9 +1484,23 @@ function _run_plotlyjs_script!(
 	operation::AbstractString,
 )
 	ec = _syncplot_backend(sp)
-	result = _ec_run(ec, sp.window, js)
+	result = _ec_run(ec, sp.window, _with_live_mathjax(sp, js))
 	_require_plotlyjs_success(result, operation)
 	return nothing
+end
+
+# A renderer script that may draw math (a `$...$` pair, `_HTML_MATH_PATTERN`)
+# first waits for the page's MathJax (`_mathjax_lazy_loader_script`), at most
+# the window's `timeout_s` after the load began; past that it draws the math
+# as TeX source. A page PlotlySupply did not build has no loader and draws at
+# once.
+function _with_live_mathjax(sp::SyncPlot, js::AbstractString)
+	occursin(_HTML_MATH_PATTERN, js) || return js
+	spec = getfield(sp, :_resources).creation_spec
+	budget_ms = round(Int, 1000 * (spec === nothing ? _SYNCPLOT_STARTUP_TIMEOUT_SECONDS : spec.timeout_s))
+	expression = rstrip(c -> isspace(c) || c == ';', js)
+	return "(async function () { const load = window.__plotlysupplyLoadMathJax; " *
+		"if (typeof load === \"function\") await load($budget_ms); return await (\n$expression\n); })()"
 end
 
 # ── Auto-refresh infrastructure ─────────────────────────────────────
@@ -11410,8 +11470,9 @@ end
 
 # MathJax configuration plus the pinned MathJax 2.7.9 loader, as synchronous
 # tags: plotly.js checks `window.MathJax` when it draws text, so MathJax must
-# be parsed before the first render. Shared by the hidden export window, the
-# live SyncPlot page and the standalone HTML export.
+# be parsed before the first render. Used by the standalone HTML export; the
+# export window and live pages load MathJax on demand
+# (`_mathjax_lazy_loader_script`).
 function _mathjax_head_html(
 	font::AbstractString = _mathjax_svg_font();
 	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
@@ -11430,34 +11491,44 @@ end
 # typeset math, as with the synchronous loader offline. A failed load is
 # forgotten (its <script> removed), so the next figure with math loads
 # MathJax again: one failed load used to leave every later export of the
-# window without math.
+# window without math. Live pages load MathJax the same way
+# (`_syncplot_html`); their updates pass a budget (ms): the promise then
+# settles with `false` once the load has run that long, without stopping it,
+# so updates while the CDN hangs do not each wait the whole budget.
 function _mathjax_lazy_loader_script()
 	return """
   <script>
     window.__plotlysupplyLoadMathJax = (function () {
-      var pending = null;
-      return function () {
-        if (pending) return pending;
-        pending = new Promise(function (resolve) {
-          var script = document.createElement('script');
-          var failed = function () {
-            if (script.parentNode) script.parentNode.removeChild(script);
-            pending = null;
-            resolve(false);
-          };
-          script.src = $(_json_js(_MATHJAX_CDN_URL));
-          script.onload = function () {
-            var hub = window.MathJax && window.MathJax.Hub;
-            if (hub && hub.Register) {
-              hub.Register.StartupHook('End', function () { resolve(true); });
-            } else {
-              failed();
-            }
-          };
-          script.onerror = failed;
-          document.head.appendChild(script);
-        });
-        return pending;
+      var pending = null, loaded = false, started = 0;
+      return function (budget) {
+        if (!pending) {
+          started = Date.now();
+          pending = new Promise(function (resolve) {
+            var script = document.createElement('script');
+            var failed = function () {
+              if (script.parentNode) script.parentNode.removeChild(script);
+              pending = null;
+              resolve(false);
+            };
+            script.src = $(_json_js(_MATHJAX_CDN_URL));
+            script.onload = function () {
+              var hub = window.MathJax && window.MathJax.Hub;
+              if (hub && hub.Register) {
+                hub.Register.StartupHook('End', function () { loaded = true; resolve(true); });
+              } else {
+                failed();
+              }
+            };
+            script.onerror = failed;
+            document.head.appendChild(script);
+          });
+        }
+        if (budget === undefined || loaded) return pending;
+        var left = started + budget - Date.now();
+        if (left <= 0) return Promise.resolve(false);
+        return Promise.race([pending, new Promise(function (resolve) {
+          setTimeout(function () { resolve(false); }, left);
+        })]);
       };
     })();
   </script>"""
