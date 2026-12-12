@@ -250,6 +250,16 @@ end
 		_a_msg(() -> xticks!(plot_scatter3d([1.0, 2.0], [1.0, 2.0], [1.0, 2.0]), [1, 2])))
 end
 
+@testset "decade label text as plotly.js writes it" begin
+	# formatLog/numFormat: B and SI prefixes from |n| > minexponent (3) only,
+	# "none" writes every digit with thousands separators.
+	@test [_A._axes_decade_label(n, "SI") for n in (-4, -3, 3, 4)] == ["100μ", "0.001", "1000", "10k"]
+	@test [_A._axes_decade_label(n, "B") for n in (-3, 3, 9)] == ["0.001", "1000", "1B"]
+	@test [_A._axes_decade_label(n, "none") for n in (-2, 3, 4, 6)] == ["0.01", "1000", "10,000", "1,000,000"]
+	# Decades past 1e308 are written from n (10^n overflows Float64).
+	@test _A._axes_decade_label(320, "none") == "100" * repeat(",000", 106)
+end
+
 @testset "tick offset (×10^k)" begin
 	notes(p) = [_a_sd(a) for a in get(_a_layout(p), :annotations, Any[]) if startswith(string(_a_get(a, :name)), "plotlysupply:offset:")]
 	f = plot_scatter(collect(1.0:10.0), 1e-6 .* collect(1.0:10.0))

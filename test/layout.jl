@@ -1169,6 +1169,19 @@ end
     @test length(labels) >= 2
 end
 
+@testset "tick label estimates: huge decades and unabbreviated numbers" begin
+    # Decades past 1e308 (10^p overflows Float64) are counted from p.
+    big = plot_scatter([1.0, 2.0], [1.0, 1e300]; yscale = "log")
+    @test yticks!(big; format = ".1e") === nothing
+    @test _settled(big)
+    @test _LY._fin_log_label_chars(309, "none", 3.0) > 300
+    # exponentformat "none" writes every digit with thousands separators
+    # (numSeparate): "50,000" and "100,000" where B writes "50k".
+    est(format, lo, hi) = _LY._fin_tick_chars(Dict{Symbol, Any}(:exponentformat => format), lo, hi, 300.0, false, true)
+    @test est("none", 0.0, 50000.0) == 6 && est("B", 0.0, 50000.0) == 3
+    @test _LY._fin_log_label_chars(5, "none", 3.0) == 7 && _LY._fin_log_label_chars(5, "B", 3.0) == 4
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with

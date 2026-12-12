@@ -1378,8 +1378,9 @@ _axes_power_decade(n::Int, exponentformat) =
 
 # Text of the label of decade `n` (plotly formatLog / numFormat): "10ⁿ" in
 # the power format (1 and 10 written out); "1e+n" in the "e"/"E" formats past
-# two digits; an SI prefix ("1k", "100μ") in "B"/"SI" from the thousands on;
-# else the number.
+# two digits; an SI prefix ("10k", "100μ") in "B"/"SI" past 10^±3 (plotly's
+# default `minexponent`: 10³ is drawn "1000", 10⁻³ "0.001"); else the number
+# written out (`_axes_decade_number`).
 function _axes_decade_label(n::Int, exponentformat)
 	if _axes_power_decade(n, exponentformat)
 		n == 0 && return "1"
@@ -1389,14 +1390,25 @@ function _axes_decade_label(n::Int, exponentformat)
 	if exponentformat in ("e", "E") && abs(n) > 2
 		return "1" * exponentformat * (n > 0 ? "+" : "−") * string(abs(n))
 	end
-	if (exponentformat === nothing || exponentformat in ("B", "SI")) && abs(n) >= 3
+	if (exponentformat === nothing || exponentformat in ("B", "SI")) && abs(n) > 3
 		group = fld(n, 3)
 		prefixes = Dict(-5 => "f", -4 => "p", -3 => "n", -2 => "μ", -1 => "m", 1 => "k", 2 => "M",
 			3 => exponentformat == "SI" ? "G" : "B", 4 => "T")
 		prefix = get(prefixes, group, nothing)
 		prefix === nothing || return "1" * "0"^(n - 3 * group) * prefix
 	end
-	return _axes_format_number(exp10(Float64(n)))
+	return _axes_decade_number(n)
+end
+
+# 10ⁿ written out as plotly.js writes it (numFormat, numSeparate): every
+# digit, "0.00001" below 1, thousands separators past four digits
+# ("10,000"); built from `n`, as 10ⁿ overflows Float64 past n = 308.
+function _axes_decade_number(n::Int)
+	n < 0 && return "0." * "0"^(-n - 1) * "1"
+	digits = "1" * "0"^n
+	n < 4 && return digits
+	head = mod1(n + 1, 3)
+	return join(vcat(digits[1:head], [digits[i:(i + 2)] for i in (head + 1):3:(n + 1)]), ",")
 end
 
 # Font size (px) plotly draws the label of decade `n` at: 1.25 x the tick

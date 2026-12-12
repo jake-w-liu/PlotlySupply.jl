@@ -1012,18 +1012,32 @@ function _fin_text_chars(text)
 	return length(s)
 end
 
-# Characters of a tick label of value `v` printed with `decimals` decimals
-# (plotly's default exponent format abbreviates 10^4 and up as k, M, G).
-function _fin_number_chars(v::Float64, decimals::Int)
+# Characters of a tick label of value `v` printed with `decimals` decimals:
+# plotly's default exponent format abbreviates 10^4 and up as k, M, G;
+# `abbreviate = false` (exponentformat "none") writes every digit. A number
+# written out gets the thousands separators of plotly.js numSeparate when it
+# has more than four digits, or four and decimals ("50,000", "1,234.5").
+function _fin_number_chars(v::Float64, decimals::Int; abbreviate::Bool = true)
 	a = abs(v)
 	sign = v < 0 ? 1 : 0
-	if a >= 1e4
+	# plotly writes "Infinity".
+	isfinite(a) || return sign + 8
+	if a >= 1e4 && abbreviate
 		digits = floor(Int, log10(a)) + 1
 		return sign + (digits - 1) % 3 + 2
 	end
 	whole = a < 1 ? 1 : floor(Int, log10(a)) + 1
-	return sign + whole + (decimals > 0 ? decimals + 1 : 0)
+	separators = whole > 4 || decimals > 0 ? div(whole - 1, 3) : 0
+	return sign + whole + separators + (decimals > 0 ? decimals + 1 : 0)
 end
+
+# Characters of the decade 10^p written out ("0.001", "1000", "10,000",
+# separators as `_fin_number_chars`), or, with `abbreviate`, abbreviated from
+# 10^4 on as `_fin_number_chars` counts it ("10k"). Counted from p: 10^p
+# overflows Float64 past p = 308 (a log axis over data up to 1e300 is padded
+# to 10^317).
+_fin_decade_chars(p::Int; abbreviate::Bool = false) =
+	abbreviate && p >= 4 ? p % 3 + 2 : p < 0 ? 2 - p : p + 1 + (p > 3 ? div(p, 3) : 0)
 
 # Decimals of plotly's label of an explicit tick value `v`: plotly.js 2.35.2
 # formats array ticks on a step a hundred times finer than the automatic one
@@ -1076,8 +1090,8 @@ end
 # "10<sup>−p</sup>" drawn at 1.25 font sizes, the exponent at 70 %, for
 # exponentformat "power" (and "SI"/"B" past 10^14 / 10^-15); "1e−p" for
 # "e"/"E" past 10^±2; a number of at most three digits with an SI suffix
-# ("100µ", "10k") for "SI"/"B" past 10^±minexponent; else the plain number
-# ("none": 10^-15 is "0.000000000000001").
+# ("100µ", "10k") for "SI"/"B" past 10^±minexponent; else the number written
+# out ("none": 10^-15 is "0.000000000000001", 10^5 is "100,000").
 function _fin_log_label_chars(p::Int, format::AbstractString, minexponent::Float64)
 	si = format == "SI" || format == "B"
 	if format == "power" || (si && (p > 14 || p < -15))
@@ -1089,7 +1103,7 @@ function _fin_log_label_chars(p::Int, format::AbstractString, minexponent::Float
 	elseif si && abs(p) > minexponent
 		return 4
 	end
-	return _fin_number_chars(exp10(p), max(0, -p))
+	return _fin_decade_chars(p)
 end
 
 # Widest tick label (characters) of an axis or colorbar mapping showing
@@ -1111,7 +1125,7 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	minexponent = _cmn_mapping_get(mapping, :minexponent)
 	minexponent = _fin_isfinite_real(minexponent) ? Float64(minexponent) : 3.0
 	label_chars(v, decimals, top) = begin
-		plain = _fin_number_chars(v, decimals)
+		plain = _fin_number_chars(v, decimals; abbreviate = format != "none")
 		power = format in (nothing, "power") ? _fin_power_chars(v, top, minexponent) : nothing
 		power === nothing ? plain : format === nothing ? max(power, plain) : power
 	end
@@ -1132,7 +1146,7 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 		dtick = _cmn_mapping_get(mapping, :dtick)
 		plain = (tickformat isa AbstractString && !isempty(tickformat)) ||
 			(dtick isa AbstractString && startswith(dtick, "L"))
-		plain && return maximum(e -> _fin_number_chars(exp10(e), max(0, -e)), decades) + extra
+		plain && return maximum(e -> _fin_decade_chars(e; abbreviate = format != "none"), decades) + extra
 		return maximum(e -> _fin_log_label_chars(e, something(format, "B"), minexponent), decades) + extra
 	end
 	dtick = _cmn_mapping_get(mapping, :dtick)
