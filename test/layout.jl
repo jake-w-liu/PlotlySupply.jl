@@ -747,6 +747,26 @@ end
     end
 end
 
+@testset "A hairline equal-aspect field over a bottom colorbar settles" begin
+    # A field 15000 times as wide as tall (its box under a px) with a long
+    # bar title below it: the free height was searched with the bottom margin
+    # the engine had raised for the height before (136 -> 128 -> 136 px on
+    # successive finalizes), and at a fixed height the field was fitted at one
+    # margin and not at the margin that fit wrote, which then gave it back
+    # (two states within every finalize).
+    z = [sin(i / 2) + cos(j / 3) for i in 1:5, j in 1:30]
+    f = with_style(:nature) do
+        h = plot_heatmap(collect(1.0:5.0) .* 1e5, collect(1.0:30.0), z; equalar = true,
+            xlabel = "\$x\$ (mm)", ylabel = "amplitude (V)")
+        colorbar!(h; side = :bottom, title = "normalised transmitted power through the device (a.u.)")
+        h
+    end
+    before = _json(f)
+    @test _settled(f)
+    @test _settled(f)
+    @test _json(f) == before
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)

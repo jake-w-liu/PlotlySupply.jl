@@ -2343,7 +2343,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 					(pass == 1 && item.index in hugged)) && continue
 				if unplaced_Hp === nothing
 					m0 = _fin_margins(layout, accs, W, H, domains, Any[]; reserve = _fin_reserve_of(ctx, W, H))
-					push === nothing || (m0 = _room_grow_margins(m0, push))
+					push === nothing || (m0 = _room_grow_margins(m0, push, layout, W, H; capped = !_fin_sizing(ctx)))
 					unplaced_Hp = max(H - m0.t - m0.b, 1.0)
 				end
 				x = _cbar_real(item.bar, :x, 1.02)
@@ -2357,7 +2357,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 			end
 		end
 		margins = _fin_margins(layout, accs, W, H, domains, bar_boxes; reserve = _fin_reserve_of(ctx, W, H))
-		push === nothing || (margins = _room_grow_margins(margins, push))
+		push === nothing || (margins = _room_grow_margins(margins, push, layout, W, H; capped = !_fin_sizing(ctx)))
 		Wp = W - margins.l - margins.r
 		Hp = H - margins.t - margins.b
 		(Wp > 20 && Hp > 20) || return results
@@ -2641,10 +2641,30 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	if choice !== nothing
 		W0, H0, wfree, hfree = choice
 		at_base = W0 == W && H0 == H
-		now = (W, H, fits)
-		at_base || ((plan, fits) = _fin_plan_and_fit(ctx, accs, bars, W0, H0))
-		newW, newH, flag = _fin_free_size(ctx, plan, fits, W0, H0, wfree, hfree, accs, bars;
-			now = now, flag = _fin_size_flag(layout))
+		# The size is searched with the margins the room engine raised for the
+		# size the figure has given back (`_fin_unraised_margins`): read as
+		# they are, the search carried the needs of the last size into every
+		# size it tried, and a hairline field with a bottom colorbar went 179 ->
+		# 188 -> 188 -> 179 px on successive finalizes (its raise of the bottom
+		# margin decided where the plot region ran out). The plans it tries
+		# raise the margins for their own size, uncapped (`_fin_sizing`).
+		unraised = _fin_unraised_margins(layout)
+		if unraised === nothing
+			now = (W, H, fits)
+			at_base || ((plan, fits) = _fin_plan_and_fit(ctx, accs, bars, W0, H0))
+			newW, newH, flag = _fin_sizing!(() -> _fin_free_size(ctx, plan, fits, W0, H0, wfree, hfree, accs, bars;
+				now = now, flag = _fin_size_flag(layout)), ctx)
+		else
+			newW, newH, flag = _fin_with_margin(layout, unraised) do
+				_fin_sizing!(ctx) do
+					now = (W, H, _fin_plan_and_fit(ctx, accs, bars, W, H)[2])
+					base_plan, base_fits = _fin_plan_and_fit(ctx, accs, bars, W0, H0)
+					_fin_free_size(ctx, base_plan, base_fits, W0, H0, wfree, hfree, accs, bars;
+						now = now, flag = _fin_size_flag(layout))
+				end
+			end
+			at_base || ((plan, fits) = _fin_plan_and_fit(ctx, accs, bars, W0, H0))
+		end
 		recorded = _fin_meta_get(layout, _FIN_SIZE_KEY) isa AbstractVector
 		# A chosen size within 1 px of the one the figure has is kept: the fit
 		# at the base size reads the current domains, so a size that rounds
@@ -5444,11 +5464,37 @@ function _room_edge_needs(plan::_RoomPlan)
 	return out
 end
 
-# Margins grown by the px `push` the paper edges need (`_fin_margins` rule).
-function _room_grow_margins(margins, push)
+# Margins grown by the px `push` the paper edges need (`_fin_margins` rule),
+# as far as the plot of the `W` x `H` px figure keeps its least size beside
+# the margins of `layout`: the margins the room engine writes are capped so
+# (`_fin_cap_margin_sum!`), and a plan that counted more planned for a plot
+# shorter than the one drawn (a hairline equal-aspect field over a bottom
+# colorbar was fitted at one margin and not at the margin that fit wrote,
+# which then gave it back: the two states alternated within every finalize).
+# Not `capped` while the size of a figure is searched (`_fin_free_size`): a
+# size at which the decorations leave no plot does not hold.
+function _room_grow_margins(margins, push, layout::Layout, W::Float64, H::Float64; capped::Bool = true)
 	grow(m, p) = p <= 0 ? m : (m > 0 ? max(m, p + _FIN_AUTOMARGIN_EXTRA) : max(m, p))
-	return (l = grow(margins.l, get(push, :left, 0.0)), r = grow(margins.r, get(push, :right, 0.0)),
-		t = grow(margins.t, get(push, :top, 0.0)), b = grow(margins.b, get(push, :bottom, 0.0)))
+	grown = Dict{Symbol, Float64}(:l => grow(margins.l, get(push, :left, 0.0)), :r => grow(margins.r, get(push, :right, 0.0)),
+		:t => grow(margins.t, get(push, :top, 0.0)), :b => grow(margins.b, get(push, :bottom, 0.0)))
+	capped || return (l = grown[:l], r = grown[:r], t = grown[:t], b = grown[:b])
+	# `_fin_cap_margin_sum!`'s rule: what was grown past the margins of the
+	# layout gives way in proportion, the layout's margins stay.
+	base = _fin_margins_base(layout)
+	for (a, b, extent, floor_key) in ((:l, :r, W, :minreducedwidth), (:t, :b, H, :minreducedheight))
+		least = get(layout.fields, floor_key, nothing)
+		least = _fin_isfinite_real(least) && least > 0 ? Float64(least) : _FIN_MIN_PLOT_PX
+		limit = extent - min(least, extent / 2)
+		ba, bb = min(grown[a], getfield(base, a)), min(grown[b], getfield(base, b))
+		ba + bb <= extent - 2 && (limit = max(limit, ba + bb))
+		excess = grown[a] + grown[b] - limit
+		qa, qb = grown[a] - ba, grown[b] - bb
+		(excess > 0 && qa + qb > 0) || continue
+		share = min(excess / (qa + qb), 1.0)
+		grown[a] -= qa * share
+		grown[b] -= qb * share
+	end
+	return (l = grown[:l], r = grown[:r], t = grown[:t], b = grown[:b])
 end
 
 function _room_new_plan(ctx::_FinContext, accs, bars, W::Float64, H::Float64, margins, aspect, skip)
@@ -5496,7 +5542,7 @@ function _room_build(ctx::_FinContext, accs, bars, W::Float64, H::Float64, aspec
 		end
 		pass == 2 && break
 		fits === nothing || _fin_fits_to_areas!(plan, fits)
-		grown = _room_grow_margins(margins, _room_edge_needs(plan))
+		grown = _room_grow_margins(margins, _room_edge_needs(plan), layout, W, H; capped = !_fin_sizing(ctx))
 		grown == margins && break
 		margins = grown
 	end
@@ -5623,6 +5669,45 @@ function _room_note_margin!(plan, letter::Symbol, px::Real)
 	need = get!(() -> Dict{Symbol, Float64}(), plan.memo, :margin_need)
 	need[letter] = max(get(need, letter, 0.0), Float64(px))
 	return nothing
+end
+
+# `layout.margin` with every side the room engine raised that still holds
+# the raise (`_room_owned_margins`) back at the base it was raised from, or
+# `nothing` when no side holds a raise.
+function _fin_unraised_margins(layout::Layout)
+	owned = _room_owned_margins(layout)
+	isempty(owned) && return nothing
+	margin = _symbol_dict(get(layout.fields, :margin, nothing))
+	for (letter, base) in owned
+		margin[letter] = base
+	end
+	return margin
+end
+
+# Whether the size of `ctx`'s figure is being searched (`_fin_sizing!`).
+_fin_sizing(ctx::_FinContext) = get(ctx.memo, :sizing, false) === true
+
+# `f()` with the size search of `ctx`'s figure marked (`_fin_sizing`).
+function _fin_sizing!(f, ctx::_FinContext)
+	ctx.memo[:sizing] = true
+	try
+		return f()
+	finally
+		delete!(ctx.memo, :sizing)
+	end
+end
+
+# `f()` with `layout.margin` set to `margin` (read only; the margin is put
+# back after).
+function _fin_with_margin(f, layout::Layout, margin)
+	had = haskey(layout.fields, :margin)
+	saved = get(layout.fields, :margin, nothing)
+	layout.fields[:margin] = margin
+	try
+		return f()
+	finally
+		had ? (layout.fields[:margin] = saved) : delete!(layout.fields, :margin)
+	end
 end
 
 # The margins the room engine raised that still hold the raise (letter =>
