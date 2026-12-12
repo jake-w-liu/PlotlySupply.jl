@@ -15086,7 +15086,7 @@ function _scatterpolar_impl!(
 		))
 	_require_figure_size_option(width, who, "width")
 	_require_figure_size_option(height, who, "height")
-	_require_size_option(fontsize, who, "fontsize")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	(grid === nothing || grid isa Bool) || throw(ArgumentError(
 		"$(who): `grid` must be true, false or nothing (a polar plot has no x/y " *
 		"axes to select); got $(repr(grid)).",
@@ -20011,7 +20011,7 @@ function _apply_basic_plot_options!(
 )
 	_require_figure_size_option(width, who, "width")
 	_require_figure_size_option(height, who, "height")
-	_require_size_option(fontsize, who, "fontsize")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	# The title is the first write, so a label `_label` rejects throws before
 	# anything has changed.
 	_apply_figure_title!(fig, title)
@@ -20273,7 +20273,7 @@ end
 function _extended_validate_sizes(who::AbstractString; width, height, fontsize)
 	_require_figure_size_option(width, who, "width")
 	_require_figure_size_option(height, who, "height")
-	_require_size_option(fontsize, who, "fontsize")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	return nothing
 end
 

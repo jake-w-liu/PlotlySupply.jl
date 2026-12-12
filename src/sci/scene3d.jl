@@ -620,7 +620,7 @@ function _s3_options(
 	end
 	_require_figure_size_option(width, who, "width")
 	_require_figure_size_option(height, who, "height")
-	_require_size_option(fontsize, who, "fontsize")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	isempty(title) || _label(title)
 	return _S3Options(
 		ranges[1],

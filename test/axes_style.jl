@@ -809,6 +809,22 @@ end
 	end
 	fig = plot_scatter(1:3, 1:3)
 	@test _a_rejects(() -> plot_scatter!(fig, 1:3, 1:3; height = 5), fig, "plot_scatter!: `height` must be 0 (automatic) or at least 10 px")
+	# `fontsize` is 0 (the style's sizes) or at least plotly's 1 px under
+	# every style, and an error names it: under :publication fontsize = 1
+	# threw about `tick_fontsize`, under :default 0.5 was written.
+	for style in (:default, :publication, :ieee), (who, make) in constructors
+		who == "subplots" && continue
+		@test occursin("$(who): `fontsize` must be 0 (keep the style's size) or at least 1 px",
+			with_style(() -> _a_msg(() -> make((fontsize = 0.5,))), style))
+		@test with_style(() -> _a_err(() -> make((fontsize = 1,))), style) === nothing
+	end
+	# Role sizes scaled below 1 px stop at plotly's 1 px, also on a mutator.
+	tiny = with_style(() -> plot_scatter(1:3, 1:3; fontsize = 1, xlabel = "x", title = "t"), :publication)
+	sizes = (_a_ax(tiny, :xaxis, :tickfont, :size), _a_ax(tiny, :xaxis, :title, :font, :size), _a_ax(tiny, :title, :font, :size))
+	@test _a_ax(tiny, :font, :size) == 1 && sizes[1] == 1 && all(>=(1), sizes)
+	pub = with_style(() -> plot_scatter(1:3, 1:3; xlabel = "x"), :publication)
+	@test _a_err(() -> plot_scatter!(pub, 1:3, 3:-1:1; fontsize = 1)) === nothing && _a_ax(pub, :xaxis, :tickfont, :size) == 1
+	@test _a_rejects(() -> plot_scatter!(pub, 1:3, 1:3; fontsize = 0.5), pub, "plot_scatter!: `fontsize` must be 0")
 end
 
 @testset "the active style on new figures" begin
