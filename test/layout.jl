@@ -1157,6 +1157,29 @@ end
     end
 end
 
+@testset "a `matches` reference to a missing axis creates no axis" begin
+    # plotly.js drops a `matches` naming an axis that neither the layout nor a
+    # trace has: the axis stays its own group, keeps its tight field range,
+    # and no axis appears for the reference (the first finalize created
+    # `xaxis5`, the second one wrote its autorange).
+    fig = plot_heatmap(_HX, _HY, _HZ)
+    clip = _clip(fig, :xaxis)
+    relayout!(fig; xaxis_matches = "x5")
+    _LY._finalize_figure!(fig)
+    @test !haskey(_lay(fig), :xaxis5)
+    @test _clip(fig, :xaxis) == clip !== nothing
+    @test _settled(fig)
+    # Through a chain, the last axis that exists is the root.
+    sf = subplots(1, 2; sync = false)
+    plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 1)
+    plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 2)
+    relayout!(sf.plot; xaxis_matches = "x2", xaxis2_matches = "x7")
+    _LY._finalize_figure!(sf)
+    @test !haskey(_lay(sf), :xaxis7)
+    @test _clip(sf, :xaxis) == _clip(sf, :xaxis2) !== nothing
+    @test _settled(sf)
+end
+
 @testset "field axes are tight on the cell edges; overlays outside widen them" begin
     p = plot_heatmap(_HX, _HY, _HZ)
     @test _clip(p, :xaxis) == (-0.25, 4.25) && _clip(p, :yaxis) == (-0.25, 2.25)

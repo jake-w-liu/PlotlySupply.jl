@@ -76,22 +76,53 @@ end
 # Root axis keys of the `matches` groups of `layout`: the axes other axes are
 # matched to, directly or through a chain (x -> x3 -> x5 has root :xaxis5). A
 # reference to something that is not a Cartesian axis is ignored, as plotly.js
-# ignores it; a cyclic chain has no root and is skipped.
-function _fin_match_roots(layout::Layout)
+# ignores it; a cyclic chain has no root and is skipped. `exists` (see
+# `_fin_match_root`) ends a chain at the last axis the figure has.
+function _fin_match_roots(layout::Layout, exists = _ -> true)
 	fields = layout.fields
 	roots = Set{Symbol}()
 	for (key, axis) in fields
 		_fin_is_axis_key(key) || continue
 		target = _fin_axis_key(_fin_field(axis, :matches))
 		target === nothing && continue
-		root = _fin_match_root(fields, key)
+		root = _fin_match_root(fields, key, exists)
 		root === nothing || root === key || push!(roots, root)
 	end
 	return roots
 end
 
 # The root of the `matches` chain that starts at `key` (`key` itself when it
-# matches nothing); `nothing` for a cyclic chain.
+# matches nothing); `nothing` for a cyclic chain. With `exists` (axis key ->
+# whether the figure has that axis), the chain ends at the last axis that
+# exists: plotly.js drops a `matches` naming an axis that neither the layout
+# nor a trace has, so `key` matching only a missing axis is its own root.
+function _fin_match_root(fields::AbstractDict, key::Symbol, exists)
+	_fin_axis_key(_fin_field(get(fields, key, nothing), :matches)) === nothing && return key
+	root = key
+	seen = Set{Symbol}((key,))
+	while true
+		next = _fin_axis_key(_fin_field(get(fields, root, nothing), :matches))
+		(next === nothing || !exists(next)) && return root
+		next in seen && return nothing
+		push!(seen, next)
+		root = next
+	end
+end
+
+# The axis keys the traces of `data` name (`xaxis`/`yaxis`): with the layout's
+# axes, the axes plotly.js draws.
+function _fin_trace_axis_keys(data)
+	referenced = Set{Symbol}()
+	for trace in data
+		trace isa GenericTrace || continue
+		for key in (:xaxis, :yaxis)
+			axis = _fin_axis_key(_fin_string(get(trace.fields, key, nothing)))
+			axis === nothing || push!(referenced, axis)
+		end
+	end
+	return referenced
+end
+
 function _fin_match_root(fields::AbstractDict, key::Symbol)
 	# Most axes match nothing: no table for them.
 	_fin_axis_key(_fin_field(get(fields, key, nothing), :matches)) === nothing && return key
@@ -128,16 +159,9 @@ end
 function _fin_match_group_updates(layout::Layout, data = ())
 	updates = Dict{Symbol, Any}()
 	fields = layout.fields
-	referenced = Set{Symbol}()
-	for trace in data
-		trace isa GenericTrace || continue
-		for key in (:xaxis, :yaxis)
-			axis = _fin_axis_key(_fin_string(get(trace.fields, key, nothing)))
-			axis === nothing || push!(referenced, axis)
-		end
-	end
-	for root in _fin_match_roots(layout)
-		(haskey(fields, root) || root in referenced) || continue
+	referenced = _fin_trace_axis_keys(data)
+	exists(key) = haskey(fields, key) || key in referenced
+	for root in _fin_match_roots(layout, exists)
 		axis = get(fields, root, nothing)
 		_fin_field(axis, :autorange) === nothing || continue
 		updates[Symbol(root, :_autorange)] = !_fin_has_range(axis)
@@ -705,8 +729,14 @@ function _fin_sticky_updates!(updates::Dict{Symbol, Any}, p::Plot, accs = _fin_c
 	layout = p.layout
 	fields = layout.fields
 	groups = Dict{Symbol, Vector{Symbol}}()
+	# Groups of the axes the figure has: plotly.js drops a `matches` naming a
+	# missing axis, and writing the group's clip to that "root" created the
+	# axis (`xaxis_matches = "x5"` gave the layout an `xaxis5`, whose
+	# autorange the next finalize wrote).
+	referenced = _fin_trace_axis_keys(p.data)
+	exists(key) = haskey(fields, key) || key in referenced || haskey(accs, key)
 	for key in union(keys(accs), (k for k in keys(fields) if _fin_is_axis_key(k)))
-		root = _fin_match_root(fields, key)
+		root = _fin_match_root(fields, key, exists)
 		root === nothing && continue
 		members = get!(Vector{Symbol}, groups, root)
 		key in members || push!(members, key)
