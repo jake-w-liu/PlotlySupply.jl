@@ -1304,13 +1304,18 @@ const _AXES_AUTORANGE_PAD = 0.05 / 0.9
 _axes_real_value_or(value, default) =
 	(value isa Real && !(value isa Bool) && isfinite(value)) ? Float64(value) : default
 
-# Whether an axis's `minor` entry states anything (`relayout!` leaves removed
-# attributes behind as `nothing`).
+# Entries of an axis's `minor` mapping that style its grid lines
+# (`grid!(...; which = :minor)`): they place no tick and label nothing.
+const _AXES_MINOR_GRID_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash)
+
+# Whether an axis's `minor` entry states a tick setting (`relayout!` leaves
+# removed attributes behind as `nothing`; minor grid lines are none, so a
+# paper style still labels the decades of an axis whose minor grid is on).
 function _axes_minor_stated(minor)
 	minor === nothing && return false
 	minor isa PlotlyBase.PlotlyAttribute && (minor = minor.fields)
 	minor isa AbstractDict || return true
-	return any(v -> v !== nothing, values(minor))
+	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_GRID_KEYS), minor)
 end
 
 _axes_is_whole_number(value, low::Real) =

@@ -425,6 +425,23 @@ end
 	end
 end
 
+@testset "minor grid lines keep the decade labels of a paper style" begin
+	# Grid lines are no tick setting: data reaching two decade ticks after
+	# grid!(...; which = :minor) get the decade labels as without it.
+	for gridded in (false, true)
+		f = with_style(() -> plot_scatter([2.0, 9.0], [1.0, 2.0]; xscale = "log"), :publication)
+		gridded && grid!(f; axis = :x, which = :minor)
+		plot_scatter!(f, [1e3], [3.0])
+		@test _a_ax(f, :xaxis, :dtick) == 1 && _a_ax(f, :xaxis, :minor, :dtick) == "D1"
+		@test _a_ax(f, :xaxis, :minor, :showgrid) === (gridded ? true : nothing)
+		@test _A._finalize_figure!(f) === false
+		# Back under two decade ticks: plotly's labels, the grid lines stay.
+		xrange!(f, (2, 9))
+		@test _a_ax(f, :xaxis, :dtick) === nothing && _a_ax(f, :xaxis, :minor, :tickmode) === nothing
+		@test _a_ax(f, :xaxis, :minor, :showgrid) === (gridded ? true : nothing)
+	end
+end
+
 @testset "secondary_xaxis!" begin
 	fitted = plot_heatmap(1.0:5, 1.0:4, [x + y for x in 1.0:5, y in 1.0:4]; equalar = true)
 	secondary_xaxis!(fitted, x -> 2x, x -> x / 2)
