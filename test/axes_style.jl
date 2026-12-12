@@ -827,6 +827,33 @@ end
 	@test _a_rejects(() -> plot_scatter!(pub, 1:3, 1:3; fontsize = 0.5), pub, "plot_scatter!: `fontsize` must be 0")
 end
 
+@testset "figsize! with a journal sizes a grid like a plot" begin
+	# The default height is the aspect of the style the figure carries, for a
+	# SubplotFigure as for a Plot. The grid's check read the style active
+	# around the call instead: inside with_style(:nature; aspect = 2.5) an
+	# :ieee grid was refused as 222.5 mm high, though it is drawn 66.75 mm.
+	mm = 96 / 25.4
+	grid() = (sf = subplots(1, 2; sync = false); plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1); sf)
+	single() = plot_scatter(1:3, 1:3)
+	size_mm(f) = (_a_layout(f)[:width] / mm, _a_layout(f)[:height] / mm)
+	for (carried, height) in ((f -> with_style(f, :ieee), 66.75), (f -> with_style(f, :nature; aspect = 1.2), 106.8))
+		p, g = carried(single), carried(grid)
+		figsize!(p, 300, 200); figsize!(g, 300, 200)
+		@test _a_err(() -> with_style(() -> (figsize!(p, :nature); figsize!(g, :nature)), :nature; aspect = 2.5)) === nothing
+		@test all(isapprox.(size_mm(g), (89, height); atol = 1e-9)) && all(isapprox.(size_mm(p), (89, height); atol = 1e-9))
+	end
+	# A figure that carries a too tall aspect is refused either way, before
+	# anything changes.
+	tall_plot = with_style(single, :nature; aspect = 2.5)
+	tall_grid = with_style(grid, :nature; aspect = 2.5)
+	@test _a_rejects(() -> figsize!(tall_plot, :nature), tall_plot, "Nature figures may be at most 170 mm high; the height is 222.5 mm")
+	@test _a_rejects(() -> figsize!(tall_grid, :nature), tall_grid, "Nature figures may be at most 170 mm high; the height is 222.5 mm")
+	# Explicit heights and the other checks still come before the transaction.
+	@test _a_rejects(() -> figsize!(tall_grid, :nature; height = 171, units = :mm), tall_grid, "at most 170 mm high")
+	@test _a_rejects(() -> figsize!(tall_grid, :optica), tall_grid, "unknown journal :optica")
+	@test figsize!(tall_grid, :nature; aspect = 0.5) === tall_grid && all(isapprox.(size_mm(tall_grid), (89, 44.5); atol = 1e-9))
+end
+
 @testset "the active style on new figures" begin
 	# :default reproduces the 1.x look and writes no style keys.
 	d = plot_scatter(1:3, [[1, 2, 3], [3, 2, 1]]; legend = ["a", "b"])

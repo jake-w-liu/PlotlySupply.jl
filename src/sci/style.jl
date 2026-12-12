@@ -3741,8 +3741,9 @@ With a `journal` (`:ieee`, `:aps`, `:nature`, `:elsevier`, `:springer`,
 width is the journal's published width for `columns` columns (every journal
 defines 1 and 2; `:elsevier` and `:springer` also 1.5). The height is
 `height` (in `units`, default inches) or `aspect × width` (`aspect` is height
-/ width, 0.01 to 100; default: the active style's aspect, 0.75 when it sets
-none); pass one of `height` and `aspect`, not both. Journals that publish a
+/ width, 0.01 to 100; default: the aspect of the style the figure carries,
+see [`with_style`](@ref), else of the active style, 0.75 when it sets none);
+pass one of `height` and `aspect`, not both. Journals that publish a
 maximum figure height (`:nature` 170 mm, `:springer` 234 mm, `:aip` 8.25 in)
 reject a taller figure.
 
@@ -3803,7 +3804,16 @@ end
 
 function _figsize_journal_check(journal; columns = 1, aspect = nothing, height = nothing, units = :in, kwargs...)
 	_figsize_reject_keywords("figsize!", kwargs)
-	_figsize_journal_px(journal, columns, aspect, height, units, "figsize!")
+	if aspect === nothing && height === nothing
+		# The height is then the aspect of the style the transaction runs
+		# under (the figure's own), not of a style active around this call,
+		# so `_figsize_journal_impl!` checks it there; the journal, columns
+		# and units are checked here.
+		_journal_width_px(_journal_spec(journal, "figsize!"), columns, "figsize!")
+		_figsize_scale(units, "figsize!")
+	else
+		_figsize_journal_px(journal, columns, aspect, height, units, "figsize!")
+	end
 	return nothing
 end
 
