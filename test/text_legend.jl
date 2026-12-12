@@ -186,6 +186,35 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test _lookup(s.layout, :scene, :xaxis, :title, :text) == "\$1k to \$2k"
 	end
 
+	@testset "text estimates count what plotly.js draws" begin
+		# plotly.js 2.35.2 (svg_text_utils) styles the tags sup, sub, s, u, b, i,
+		# a, span and em (bold italic) and decodes a few entities; any other
+		# `<…>` or `&…;` is drawn as written.
+		ext(s) = PS._text_extent(s, 12.0; family = "Arial")[1]
+		@test ext("p<0.05 (n>30)") ≈ ext("p&lt;0.05 (n&gt;30)")
+		@test ext("<strong>Proposed</strong>") ≈ ext("&lt;strong&gt;Proposed&lt;/strong&gt;")
+		@test ext("a<br/>b") ≈ ext("a&lt;br/&gt;b")                   # no line break for plotly
+		@test ext("A&mdash;B") ≈ ext("A&amp;mdash;B")
+		@test ext("&#X41;&AMP;") ≈ ext("&amp;#X41;&amp;AMP;")       # not entities (upper case)
+		@test ext("&#x41;&#65;&lt;") ≈ ext("AA<")
+		@test ext("a&nbsp;b") ≈ ext("a b") && ext("a&#160;b") ≈ ext("a b")
+		# the styled tags: bold, italic (wider than bold: the slant's ink), the
+		# rest plain; scripts shrink, nested ones again; a closing tag ends the
+		# innermost open one, and an open tag goes on over a line break
+		@test ext("<b>Proposed</b>") > ext("Proposed") && ext("<B>Proposed</B>") ≈ ext("<b>Proposed</b>")
+		@test ext("<i>Proposed</i>") > ext("<b>Proposed</b>")
+		@test ext("<em>Proposed</em>") ≈ ext("<b><i>Proposed</i></b>")
+		@test ext("<span style=\"color:red\">x</span><u>y</u><s>z</s><a href=\"#\">w</a>") ≈ ext("xyzw")
+		@test ext("x<sup>2</sup>") < ext("x2") && ext("<sup>a<sup>b</sup></sup>") < ext("<sup>ab</sup>")
+		@test ext("<b>a</i>b</b>c") ≈ ext("<b>a</b>bc")
+		@test ext("<b>x<br>Proposed</b>") ≈ ext("<b>Proposed</b>")
+		# never smaller than drawn: legend entries measured in the renderer
+		# (12 px, plotly's default font list)
+		for (text, drawn) in ("p<0.05 (n>30)" => 92.4, "<strong>Proposed</strong>" => 176.9, "<em>Proposed</em>" => 64.3)
+			@test PS._text_extent(text, 12.0)[1] >= drawn
+		end
+	end
+
 	@testset "title!: figure title" begin
 		fig = plot_scatter(x, x)
 		@test title!(fig, "Hello") === nothing

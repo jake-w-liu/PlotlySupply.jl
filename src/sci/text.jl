@@ -860,17 +860,23 @@ mutable struct _TextRunBox
 end
 _TextRunBox() = _TextRunBox(0.0, 0.0, 0.0, '\0', false, 1.0, 0)
 
-function _text_run_add!(box::_TextRunBox, m::_TextFamilyMetrics, c::Char, bold::Bool, scale::Float64)
+function _text_run_add!(box::_TextRunBox, m::_TextFamilyMetrics, c::Char, bold::Bool, scale::Float64,
+		italic::Bool = false)
 	if box.prev != '\0'
 		pair = (box.prev, c)
-		if box.prev_bold == bold && box.prev_scale == scale
+		if !italic && box.prev_bold == bold && box.prev_scale == scale
 			box.x += scale * get(bold ? m.kern_bold : m.kern, pair, 0.0)
 		else
+			# (italic text: its own pair adjustments are not tabled)
 			widen = max(get(m.kern, pair, 0.0), get(m.kern_bold, pair, 0.0))
 			widen > 0 && (box.x += max(scale, box.prev_scale) * widen)
 		end
 	end
-	advance, left, right = _text_family_glyph(m, c, bold)
+	advance, left, right = _text_family_glyph(m, c, bold || italic)
+	if italic && !isspace(c)
+		left += _TEXT_ITALIC_INK_LEFT_EM
+		right += _TEXT_ITALIC_INK_RIGHT_EM
+	end
 	box.lo = min(box.lo, box.x - scale * left)
 	box.x += scale * advance
 	box.hi = max(box.hi, box.x + scale * right, box.x)
@@ -880,6 +886,18 @@ function _text_run_add!(box::_TextRunBox, m::_TextFamilyMetrics, c::Char, bold::
 end
 
 _text_run_width(box::_TextRunBox) = box.hi - box.lo
+
+# Italic text (plotly.js `<i>`; `<em>` is italic and bold) is drawn in the
+# family's italic face, which has no table. Measured in the renderer at
+# 100 px against these tables (Times New Roman, Arial, Verdana and Courier New;
+# words such as "Proposed", "Wolf", "wavelength" and single f, j, J, T, V, y),
+# an italic face was never wider than the family's bold advances, and the
+# slanted ink reached past the bold glyphs' own ink by up to 0.18 em at the
+# left of a run (a descender: Times f, j) and 0.13 em at its right (a hook or
+# stroke: f, d, T, V). Italic glyphs are therefore counted with the bold
+# advances and that much more ink on either side.
+const _TEXT_ITALIC_INK_LEFT_EM = 0.2
+const _TEXT_ITALIC_INK_RIGHT_EM = 0.15
 
 # A markup tag ends the shaping run (plotly.js draws each styled part as its
 # own <tspan>): the next character is not adjusted against the previous one
@@ -892,67 +910,106 @@ _text_run_break!(box::_TextRunBox) = (box.prev_scale = -1.0; box)
 # 1/64 px, allowed once per glyph.
 const _TEXT_GLYPH_ROUNDING_PX = 1 / 64
 
-# Character a named or numeric HTML entity (`amp`, `#38`, `#x26`) stands for,
-# or `nothing`.
-const _TEXT_ENTITIES = Dict(
-	"amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'', "nbsp" => ' ',
-	"deg" => '°', "plusmn" => '±', "times" => '×', "divide" => '÷', "micro" => 'µ',
-	"middot" => '·', "ndash" => '–', "mdash" => '—', "hellip" => '…', "copy" => '©',
-	"reg" => '®', "trade" => '™', "euro" => '€', "pound" => '£', "yen" => '¥', "sect" => '§',
-)
-
+# Character an HTML entity (`amp`, `#38`, `#x26`) stands for as plotly.js
+# 2.35.2 decodes it in SVG text (svg_text_utils convertEntities,
+# /&(#\d+|#x[\da-fA-F]+|[a-z]+);/): the named entities of
+# `_MATHTEXT_ENTITIES` and decimal or `#x` hexadecimal code points up to
+# U+10FFFF; `nothing` for any other name, which plotly draws as written
+# ("&mdash;" is seven characters, as is "&#X41;"). A no-break space counts as
+# a space (same advance; the tables do not list it).
 function _text_entity_char(name::AbstractString)
-	c = get(_TEXT_ENTITIES, name, nothing)
-	c === nothing || return c
-	m = match(r"^#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}))$", name)
-	m === nothing && return nothing
-	code = m.captures[1] !== nothing ? parse(Int, m.captures[1]; base = 16) : parse(Int, m.captures[2])
-	return (0 <= code <= 0x10ffff && !(0xd800 <= code <= 0xdfff)) ? Char(code) : nothing
+	c = get(_MATHTEXT_ENTITIES, name, nothing)
+	if c === nothing
+		m = match(r"^#(?:x([0-9A-Fa-f]+)|([0-9]+))$", name)
+		m === nothing && return nothing
+		code = m.captures[1] !== nothing ? tryparse(UInt32, m.captures[1]; base = 16) :
+			tryparse(UInt32, m.captures[2])
+		# Beyond U+10FFFF plotly keeps the text; a lone surrogate is drawn as one
+		# replacement glyph, narrower than the entity counted as written.
+		(code === nothing || code > 0x10ffff || 0xd800 <= code <= 0xdfff) && return nothing
+		c = Char(code)
+	end
+	return c == '\u00a0' ? ' ' : c
 end
 
-# Width (em) of plain text in family `m` after HTML markup is removed: tags
-# are dropped (`<b>`/`<strong>` set bold, `<sub>`/`<sup>` the script size),
-# an entity counts as its character.
+# The tags plotly.js 2.35.2 styles in SVG text (svg_text_utils TAG_STYLES, in
+# `_MATHTEXT_HTML_TAGS` with `br`): `sup`/`sub` at 70 % of the size, `b`
+# bold, `i` italic, `em` italic and bold, and `s`, `u`, `a`, `span` without a
+# change of size or weight. A tag is a `<…>` holding no other `<` or `>`
+# (SPLIT_TAGS /(<[^<>]*>)/); its name is what follows `<` or `</` up to a
+# space or the `>`, in any case (ONE_TAG). A tag of any other name
+# (`<strong>`, `<br/>`, "<0.05 (n>" in "p<0.05 (n>30)") is drawn as written,
+# entities decoded; one named `br` breaks the line (`_TEXT_BR_TAG` splits
+# lines before a run is measured).
+
+# Style in effect inside the open tags of plain text: (bold, italic, scale).
+const _TextStyle = Tuple{Bool, Bool, Float64}
+
+# (name, closing) of the tag `chars[i:close]` as plotly reads it (above).
+function _text_tag_name(chars::Vector{Char}, i::Int, close::Int)
+	closing = i + 1 < close && chars[i + 1] == '/'
+	first = closing ? i + 2 : i + 1
+	stop = first
+	while stop < close && chars[stop] != ' '
+		stop += 1
+	end
+	return lowercase(String(chars[first:(stop - 1)])), closing
+end
+
+# Width (em) of plain text in family `m` as plotly.js draws it
+# (`_text_plain_run`).
 _text_plain_em(s::AbstractString, m::_TextFamilyMetrics, bold::Bool = false) =
 	_text_run_width(_text_plain_run(s, m, bold))
 
-# The run box (`_TextRunBox`) of plain text `s` in family `m`.
-function _text_plain_run(s::AbstractString, m::_TextFamilyMetrics, bold::Bool = false)
+# The run box (`_TextRunBox`) of plain text `s` (one line) in family `m`,
+# its markup read as plotly.js reads it (`_MATHTEXT_HTML_TAGS`,
+# `_text_entity_char`). `styles` is the stack of the open tags' styles, the
+# one in effect last: a closing tag ends the innermost open tag, whatever its
+# name (plotly's exitNode), and a stack passed from line to line carries a
+# tag over a `<br>` (plotly opens it again on the next line).
+function _text_plain_run(s::AbstractString, m::_TextFamilyMetrics, bold::Bool = false;
+		styles::Vector{_TextStyle} = _TextStyle[(bold, false, 1.0)])
 	box = _TextRunBox()
-	scale = 1.0
-	weight = bold
 	chars = collect(s)
 	i = 1
 	n = length(chars)
 	while i <= n
 		c = chars[i]
+		weight, italic, scale = styles[end]
 		if c == '<'
-			close = findnext(==('>'), chars, i)
-			if close !== nothing
-				tag = lowercase(strip(String(chars[(i + 1):(close - 1)])))
-				name = something(match(r"^/?\s*([a-z0-9]*)", tag), (; captures = [""])).captures[1]
-				closing = startswith(tag, "/")
-				if name in ("sub", "sup")
-					scale = closing ? 1.0 : _TEXT_SCRIPT_SCALE
-				elseif name in ("b", "strong")
-					weight = closing ? bold : true
+			close = i + 1
+			while close <= n && chars[close] != '>' && chars[close] != '<'
+				close += 1
+			end
+			if close <= n && chars[close] == '>'
+				name, closing = _text_tag_name(chars, i, close)
+				if name in _MATHTEXT_HTML_TAGS
+					if closing && name != "br"
+						length(styles) > 1 && pop!(styles)
+					elseif name != "br"
+						push!(styles, (weight || name in ("b", "em"), italic || name in ("i", "em"),
+							name in ("sub", "sup") ? scale * _TEXT_SCRIPT_SCALE : scale))
+					end
+					_text_run_break!(box)
+					i = close + 1
+					continue
 				end
-				_text_run_break!(box)
-				i = close + 1
-				continue
 			end
 		elseif c == '&'
-			semi = findnext(==(';'), chars, i)
-			if semi !== nothing && semi - i <= 9
+			semi = i + 1
+			while semi <= n && isascii(chars[semi]) && (isletter(chars[semi]) || isdigit(chars[semi]) || chars[semi] == '#')
+				semi += 1
+			end
+			if semi <= n && semi > i + 1 && chars[semi] == ';'
 				e = _text_entity_char(String(chars[(i + 1):(semi - 1)]))
 				if e !== nothing
-					_text_run_add!(box, m, e, weight, scale)
+					_text_run_add!(box, m, e, weight, scale, italic)
 					i = semi + 1
 					continue
 				end
 			end
 		end
-		_text_run_add!(box, m, c, weight, scale)
+		_text_run_add!(box, m, c, weight, scale, italic)
 		i += 1
 	end
 	return box
@@ -1636,8 +1693,10 @@ end
 
 Estimated size of `text` as plotly.js draws it in an annotation, title or
 legend entry at `fontsize` px, without any frame or padding: plain text with
-HTML markup (`<br>`/newline line breaks, tags stripped, `<b>` bold,
-`<sub>`/`<sup>` at script size) at 1.3 em per line, and MathJax (`\$…\$`, as
+HTML markup as plotly.js reads it (`<br>`/newline line breaks; the tags it
+styles, `<b>` bold, `<i>` italic, `<em>` both, `<sub>`/`<sup>` at script size,
+`<s>`/`<u>`/`<a>`/`<span>` plain; the entities it decodes; any other `<…>` or
+`&…;` counted as written) at 1.3 em per line, and MathJax (`\$…\$`, as
 [`mathtext`](@ref) writes it) with TeX commands, braces, scripts, fractions
 and size switches interpreted: a top-level environment gives one row per
 `\\\\`. Widths come from advances measured in the renderer for the font family
@@ -1719,12 +1778,14 @@ function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math::_Te
 		else
 			# (no `<`: no line break, and no regex split)
 			parts = occursin('<', segment) ? split(segment, _TEXT_BR_TAG) : (segment,)
+			# A tag left open goes on over the line breaks.
+			styles = _TextStyle[(bold, false, 1.0)]
 			for (index, part) in enumerate(parts)
 				if index > 1
 					widest, height_em = max(widest, lw), height_em + lh
 					lw, lh = 0.0, _TEXT_PLAIN_LINE_EM
 				end
-				run = _text_plain_run(part, m, bold)
+				run = _text_plain_run(part, m, bold; styles = styles)
 				lw = lw + _text_run_width(run) * fs + run.glyphs * _TEXT_GLYPH_ROUNDING_PX
 				lh = max(lh, _TEXT_PLAIN_LINE_EM)
 			end
