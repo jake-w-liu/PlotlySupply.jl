@@ -1970,13 +1970,14 @@ function _legend_anchor_fields(opts)
 end
 
 # Visible-legend flag after a legend pass: an explicit choice wins; otherwise
-# `true` once any trace shows an entry (written only when unset unless
-# `replace`, so a `relayout!(fig; showlegend=false)` survives later appends).
-function _legend_set_showlegend!(p::Plot, showlegend, replace::Bool)
+# `true` once any trace shows an entry, written only when unset, so a
+# `relayout!(fig; showlegend=false)` survives later appends and every
+# `set_legend!`/`subplot_legends!` call that leaves `showlegend` at `nothing`.
+function _legend_set_showlegend!(p::Plot, showlegend)
 	if showlegend isa Bool
 		p.layout.fields[:showlegend] = showlegend
 	elseif any(trace -> trace isa GenericTrace && _trace_will_showlegend(trace), p.data)
-		replace ? (p.layout.fields[:showlegend] = true) : get!(p.layout.fields, :showlegend, true)
+		get!(p.layout.fields, :showlegend, true)
 	end
 	return nothing
 end
@@ -2553,7 +2554,7 @@ function _apply_subplot_legends!(
 	end
 	# Entries that joined a column legend (`ncols`) take a column.
 	_legend_extend_columns!(p)
-	_legend_set_showlegend!(p, nothing, overwrite)
+	_legend_set_showlegend!(p, nothing)
 	_legend_stack!(p)
 
 	return p
@@ -2619,7 +2620,7 @@ function _apply_figure_legend!(
 	# New entries of a column legend (`ncols`) take a column; earlier traces
 	# are not touched (append-only path).
 	_legend_extend_columns!(p; first = start)
-	_legend_set_showlegend!(p, nothing, explicit)
+	_legend_set_showlegend!(p, nothing)
 	_legend_stack!(p)
 	return p
 end
@@ -2795,7 +2796,7 @@ function _legend_apply_plot!(fig, opts; traces::Bool)
 	end
 	traces && opts.dedupe && _legend_dedupe!(p)
 	traces && _legend_relayout_columns!(p, "legend", opts)
-	_legend_set_showlegend!(p, opts.showlegend, false)
+	_legend_set_showlegend!(p, opts.showlegend)
 	_legend_stack!(p)
 	_refresh!(fig)
 	return fig

@@ -637,6 +637,19 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test lg(sf, id22)[:visible] === false
 		@test set_legend!(sf; showlegend = false) === sf
 		@test pl(sf).layout.fields[:showlegend] === false
+		# keywords left at their defaults keep a legend the user hid, in both modes
+		set_legend!(sf; ncols = 2)
+		subplot_legends!(sf; position = :bottomleft)
+		set_legend!(sf; row = 1, col = 2, fontsize = 9)
+		@test pl(sf).layout.fields[:showlegend] === false
+		hidden_figure_legend = subplots(1, 2; sync = false, per_subplot_legends = false)
+		plot_scatter!(hidden_figure_legend, x, x; legend = "a", row = 1, col = 1)
+		relayout!(hidden_figure_legend; showlegend = false)
+		set_legend!(hidden_figure_legend; fontsize = 10)
+		set_legend!(hidden_figure_legend; position = :outside_bottom)
+		@test pl(hidden_figure_legend).layout.fields[:showlegend] === false
+		set_legend!(hidden_figure_legend; showlegend = true)
+		@test pl(hidden_figure_legend).layout.fields[:showlegend] === true
 		# an outside position merges the cell legends into one deduplicated figure legend ...
 		sm = subplots(1, 3; sync = false)
 		for c in 1:3
