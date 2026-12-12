@@ -1125,6 +1125,22 @@ end
 	end
 end
 
+@testset "the bar-label room replaces only the include the finalizer wrote" begin
+	bars() = plot_bar(["a", "b"], [100.0, 80.0]; text = ["100", "80"], textposition = "outside")
+	fig = bars()
+	@test only(_a_ax(fig, :yaxis, :autorangeoptions, :include)) > 100
+	relayout!(fig; yaxis_autorangeoptions_include = [200])
+	@test _A._finalize_figure!(fig) === false
+	@test _a_ax(fig, :yaxis, :autorangeoptions, :include) == [200]
+	# The room the finalizer wrote follows the figure size: a shorter axis
+	# needs a larger share of its range for the same label.
+	room = bars()
+	before = only(_a_ax(room, :yaxis, :autorangeoptions, :include))
+	figsize!(room, 700, 300)
+	@test only(_a_ax(room, :yaxis, :autorangeoptions, :include)) > before
+	@test _A._finalize_figure!(room) === false
+end
+
 @testset "equal-aspect fields on shared y axes, log axes after vector fields" begin
 	# The constraint of an equal-aspect field moves to the cell's x axis
 	# (plotly.js ignores scaleanchor on a matched axis), also from a relayout!.

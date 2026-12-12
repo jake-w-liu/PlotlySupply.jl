@@ -1887,6 +1887,31 @@ function _axes_bar_category_excess(layout::Layout, plan::_AxesFitPlan, trace)
 	return max(0.0, widest - estimated)
 end
 
+# The `include` values the bar-label room wrote, kept in `layout.meta` under
+# `_AXES_BAR_ROOM_META_KEY` as `axis key => [values]` (the bookkeeping of
+# `_ROOM_RECORD_KEY`): an `include` that still equals its record is
+# PlotlySupply's and follows the figure size; any other, such as
+# `relayout!(fig; yaxis_autorangeoptions_include = [200])`, is the user's and
+# stays, and its entry goes.
+const _AXES_BAR_ROOM_META_KEY = Symbol("plotlysupply:barroom")
+
+function _axes_bar_room_record(layout::Layout)
+	raw = _fin_meta_get(layout, _AXES_BAR_ROOM_META_KEY)
+	raw isa PlotlyBase.PlotlyAttribute && (raw = raw.fields)
+	out = Dict{String, Vector{Float64}}()
+	raw isa AbstractDict || return out
+	for (k, v) in raw
+		(v isa AbstractVector && !isempty(v) && all(_fin_isfinite_real, v)) || continue
+		out[String(k)] = Float64.(v)
+	end
+	return out
+end
+
+# Whether `values` (an axis's `include`) are `want`, each within `rtol`.
+_axes_same_values(values, want::Vector{Float64}; rtol::Float64) =
+	(values isa AbstractVector || values isa Tuple) && length(values) == length(want) &&
+	all(i -> _fin_isfinite_real(values[i]) && isapprox(Float64(values[i]), want[i]; rtol = rtol), eachindex(want))
+
 function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_AxesFitPlan)
 	layout = p.layout
 	fields = layout.fields
@@ -1922,6 +1947,8 @@ function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Ax
 			needs[key] = (lo, hi, pos, room)
 		end
 	end
+	record = _axes_bar_room_record(layout)
+	fresh = copy(record)
 	for (key, (lo, hi, pos, room)) in needs
 		axis = get(fields, key, nothing)
 		# Only an automatic range of an axis that is its own root.
@@ -1931,26 +1958,33 @@ function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Ax
 		explicit && continue
 		options = _cmn_mapping_get(axis, :autorangeoptions)
 		options isa PlotlyBase.PlotlyAttribute && (options = options.fields)
-		# Only autorange options this fit wrote are replaced: an `include`
-		# alone, every value beyond the bars and 0 (a field's tight range, or
-		# options of the user's, are kept).
+		name = String(key)
+		# Only the autorange options this fit wrote are replaced: an `include`
+		# alone that still holds the recorded values (a field's tight range,
+		# and options of the user's, are kept).
 		current = nothing
 		if options !== nothing
-			options isa AbstractDict && length(options) == 1 || continue
-			current = _cmn_mapping_get(options, :include)
-			(current isa AbstractVector && !isempty(current) &&
-				all(v -> v isa Real && !(v isa Bool) && (v > max(hi, 0.0) || v < min(lo, 0.0)), current)) || continue
+			current = options isa AbstractDict && length(options) == 1 ? _cmn_mapping_get(options, :include) : nothing
+			rec = get(record, name, nothing)
+			if rec === nothing || !_axes_same_values(current, rec; rtol = 1e-9)
+				delete!(fresh, name)
+				continue
+			end
 		end
 		wanted = _axes_bar_label_include(layout, plan, key, lo, hi, pos, room; short = get(short, key, 0.0))
 		if wanted === nothing
 			# The labels no longer fit (or need no room): plotly's range.
 			current === nothing || (updates[Symbol(key, :_autorangeoptions)] = nothing)
+			delete!(fresh, name)
 			continue
 		end
-		same = current isa AbstractVector && length(current) == length(wanted) &&
-			all(i -> isapprox(Float64(current[i]), wanted[i]; rtol = 1e-6), eachindex(wanted))
+		same = current !== nothing && _axes_same_values(current, wanted; rtol = 1e-6)
 		same || (updates[Symbol(key, :_autorangeoptions_include)] = wanted)
+		fresh[name] = same ? Float64[Float64(v) for v in current] : copy(wanted)
 	end
+	# Bookkeeping, written in place as the title-gap record is.
+	fresh == record || _fin_meta_set!(layout, _AXES_BAR_ROOM_META_KEY,
+		isempty(fresh) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v...] for (k, v) in fresh))
 	return updates
 end
 
