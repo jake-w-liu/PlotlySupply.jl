@@ -611,6 +611,21 @@ end
 	@test savefig(fig; format = "png") == reference
 end
 
+@testset "savefig: each colorbar of a plot area draws its own math title" begin
+	# Two bars in one plot area (a heatmap and its contour lines) with math
+	# titles: each title is drawn at the left edge of its own bar.
+	xs = collect(range(0, 1; length = 30)); ys = collect(range(0, 1; length = 30))
+	U = [sin(4x) * cos(3y) for x in xs, y in ys]
+	fig = plot_heatmap(xs, ys, U; colorbar_title = "\$|E|\$")
+	plot_contour!(fig, xs, ys, U .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$")
+	svg = String(savefig(fig; format = "svg"))
+	bars = sort!([parse(Float64, m.captures[1]) + parse(Float64, m.captures[2]) for m in
+		eachmatch(r"<g class=\"cbt\d+ colorbar\" transform=\"translate\(([-0-9.]+),[-0-9.]+\)\">.*?<rect class=\"cboutline\"[^>]* x=\"([-0-9.]+)\""s, svg)])
+	notes = sort!([parse(Float64, m.captures[1]) for m in
+		eachmatch(r"<g class=\"annotation\".*?<g class=\"cursor-pointer\" transform=\"translate\(([-0-9.]+),[-0-9.]+\)\">"s, svg)])
+	@test length(bars) == 2 && length(notes) == 2 && all(abs.(notes .- bars) .<= 3)
+end
+
 @testset "savefig: a legend of groups is no taller than its estimate" begin
 	# plotly.js keeps 10 px between the groups of a vertical legend (the
 	# stems of plot_stem are groups): the estimate missed them.

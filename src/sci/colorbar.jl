@@ -652,8 +652,13 @@ end
 # bar for title.side "top"/"bottom" and draws it unrotated and unclipped by
 # the margins for "right" (verified by rendering every side). Such titles are
 # drawn as a paper-referenced annotation next to the bar instead, named
-# "plotlysupply:colorbar_title:<area>:<side>" (<area> is the plot-area key of
-# `_cbar_trace_region`, or the coloraxis id) so later calls replace it.
+# "plotlysupply:colorbar_title:<key>:<side>" so later calls replace it. <key>
+# is the coloraxis id of a coloraxis bar. A trace bar's is the plot-area key
+# of `_cbar_trace_region` (<area>) for the first bar of the area shown
+# without a title of its own (`_fin_title_bar_owners`), and `<area>#<n>` for
+# any other bar of the area, whose trace keeps `n` in its meta
+# (`_CBAR_TITLE_TAG_META`): each bar of one area (a heatmap and its contour
+# lines) draws its own title, and keeps it when other traces go.
 
 _cbar_is_math(text) =
 	text isa AbstractString &&
@@ -676,6 +681,77 @@ function _cbar_title_side(bar::AbstractDict)
 end
 
 _cbar_title_owner(key::AbstractString) = _CBAR_TITLE_ANNOTATION_PREFIX * key
+
+# Trace meta entry holding the `n` (2, 3, …) of a trace bar's own title key
+# `<area>#<n>` (see above).
+const _CBAR_TITLE_TAG_META = Symbol("plotlysupply:cbtitle")
+
+function _cbar_title_tag(trace)
+	trace isa GenericTrace || return nothing
+	tag = _colour_meta_get(trace, _CBAR_TITLE_TAG_META)
+	(tag isa Real && !(tag isa Bool) && isfinite(tag) && isinteger(tag) && tag >= 2) || return nothing
+	return Int(tag)
+end
+
+_cbar_tagged_title_key(area::AbstractString, tag::Integer) = string(area, "#", tag)
+
+# Key of the math title annotation of the bar of trace `index`: `<area>#<n>`
+# for a trace with a title tag, else `<area>` when the trace is the first of
+# its plot area shown without a title of its own (`owners`, as
+# `_fin_title_bar_owners` returns them; `untitled = true` counts the trace as
+# untitled, its title about to become an annotation), else `nothing`.
+function _cbar_trace_title_key(p::Plot, index::Int; owners = nothing, untitled::Bool = false)
+	trace = p.data[index]
+	area = _cbar_trace_region(p, trace).key
+	tag = _cbar_title_tag(trace)
+	tag === nothing || return _cbar_tagged_title_key(area, tag)
+	owners === nothing && (owners = _fin_title_bar_owners(p; untitled = untitled ? index : 0))
+	return get(owners, area, 0) == index ? area : nothing
+end
+
+# The key the bar of trace `index` draws a new math title under: its own
+# (`_cbar_trace_title_key`), else, when another bar of its plot area holds
+# the area's key, a new title tag (`_cbar_put_title_tag!`). A trace that
+# cannot carry a tag shares the area's key, as every bar did before.
+function _cbar_claim_title_key!(p::Plot, index::Int)
+	key = _cbar_trace_title_key(p, index; untitled = true)
+	key === nothing || return key
+	trace = p.data[index]
+	area = _cbar_trace_region(p, trace).key
+	taken = Set{Int}()
+	for other in p.data
+		tag = _cbar_title_tag(other)
+		tag === nothing || push!(taken, tag)
+	end
+	tag = 2
+	while tag in taken || _cbar_find_title_annotation(p, _cbar_tagged_title_key(area, tag)) !== nothing
+		tag += 1
+	end
+	_cbar_put_title_tag!(trace, tag) || return area
+	return _cbar_tagged_title_key(area, tag)
+end
+
+# Store title tag `tag` in `trace.meta` (`_colour_meta_put!`); whether it
+# could. The field marker string of a native field trace (heatmap, contour,
+# histogram2d, …, a tight field even without `meta`) gives way to the
+# mapping `_fin_field_kind` also reads, a loose field keeping
+# `:plotlysupply_field => "loose"`, as for log contour labels
+# (`_contour_mark_log_labels!`). Any other `meta` that is not a mapping (the
+# user's own value, a marker of another kind) takes no tag.
+function _cbar_put_title_tag!(trace::GenericTrace, tag::Int)
+	meta = get(trace.fields, :meta, nothing)
+	if meta isa AbstractString
+		(meta in (_FIELD_META, _FIELD_META_LOOSE) &&
+			_fin_trace_type(trace) in _FIN_NATIVE_FIELD_TYPES) || return false
+		fields = Dict{Symbol, Any}()
+		meta == _FIELD_META_LOOSE && (fields[:plotlysupply_field] = "loose")
+		trace.fields[:meta] = fields
+	elseif !(meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute)
+		return false
+	end
+	_colour_meta_put!(trace, _CBAR_TITLE_TAG_META, tag)
+	return true
+end
 
 function _cbar_annotations_without(p::Plot, owner::AbstractString)
 	existing = get(p.layout.fields, :annotations, nothing)
@@ -864,13 +940,7 @@ function _cbar_convert_math_titles!(p::Plot, indices, coloraxes)
 		side = _cbar_title_side(bar)
 		delete!(bar, :title)
 		_cbar_set_slot_bar!(trace, slot, bar)
-		_cbar_upsert_title_annotation!(
-			p,
-			_cbar_trace_region(p, trace).key,
-			text,
-			side,
-			geometry,
-		)
+		_cbar_upsert_title_annotation!(p, _cbar_claim_title_key!(p, index), text, side, geometry)
 	end
 	for id in coloraxes
 		key = Symbol(id)
@@ -1081,9 +1151,11 @@ function _cbar_apply_options!(bar::Dict{Symbol,Any}, opts, placement::AbstractDi
 	return bar
 end
 
-# Write (or keep and re-place) the title of the bar `bar` of plot area /
-# coloraxis `key`. `shows` is whether the bar is drawn; a hidden bar keeps
-# its title on the bar (nothing would be visible either way).
+# Write (or keep and re-place) the title of the bar `bar` of coloraxis `key`,
+# or of trace `index` (> 0) in plot area `key`, whose math title annotation
+# is its own (`_cbar_trace_title_key`). `shows` is whether the bar is drawn;
+# a hidden bar keeps its title on the bar (nothing would be visible either
+# way).
 function _cbar_apply_title!(
 	p::Plot,
 	bar::Dict{Symbol,Any},
@@ -1091,7 +1163,8 @@ function _cbar_apply_title!(
 	title::Union{Nothing,String},
 	title_side::Symbol,
 	shows::Bool,
-	range,
+	range;
+	index::Int = 0,
 )
 	if !shows
 		# A hidden bar draws nothing. The title annotation named after `key`
@@ -1113,7 +1186,8 @@ function _cbar_apply_title!(
 			nothing
 		if geometry !== nothing
 			delete!(bar, :title)
-			_cbar_upsert_title_annotation!(p, key, title, title_side, geometry)
+			owner = index > 0 ? _cbar_claim_title_key!(p, index) : key
+			_cbar_upsert_title_annotation!(p, owner, title, title_side, geometry)
 		else
 			existing = get(bar, :title, nothing)
 			fields = existing isa AbstractString ?
@@ -1122,22 +1196,25 @@ function _cbar_apply_title!(
 			fields[:text] = title
 			fields[:side] = String(title_side)
 			bar[:title] = _cbar_attr(fields)
-			_cbar_remove_title_annotation!(p, key)
+			owner = index > 0 ? _cbar_trace_title_key(p, index) : key
+			owner === nothing || _cbar_remove_title_annotation!(p, owner)
 		end
 		return nothing
 	end
 	# No new title: an annotation title follows the (possibly moved) bar.
-	found = _cbar_find_title_annotation(p, key)
+	owner = index > 0 ? _cbar_trace_title_key(p, index) : key
+	owner === nothing && return nothing
+	found = _cbar_find_title_annotation(p, owner)
 	found === nothing && return nothing
 	geometry = _cbar_geometry(p, bar, range)
 	if geometry === nothing
-		_cbar_remove_title_annotation!(p, key)
+		_cbar_remove_title_annotation!(p, owner)
 		fields = _symbol_dict(get(bar, :title, nothing))
 		fields[:text] = found.text
 		fields[:side] = String(found.side)
 		bar[:title] = _cbar_attr(fields)
 	else
-		_cbar_upsert_title_annotation!(p, key, found.text, found.side, geometry)
+		_cbar_upsert_title_annotation!(p, owner, found.text, found.side, geometry)
 	end
 	return nothing
 end
@@ -1247,7 +1324,8 @@ function _colorbar_edit_slots!(p::Plot, slots::Vector{_CbarSlot}, opts, who::Abs
 			opts.title,
 			opts.title_side,
 			slot.shows,
-			_cbar_slot_range(trace, slot),
+			_cbar_slot_range(trace, slot);
+			index = slot.index,
 		)
 		_cbar_set_slot_bar!(trace, slot, bar)
 	end
@@ -1358,7 +1436,9 @@ Edit the colorbars that already exist in a figure.
   labels) or `:bottom`; applied with a new `title`. Plotly.js 2.35 cannot
   typeset a math (`\$…\$`) colorbar title on any side, so a math title is drawn
   as an annotation next to the bar (named
-  `"plotlysupply:colorbar_title:<area>:<side>"`); its distance for `:right`
+  `"plotlysupply:colorbar_title:<area>:<side>"`, or
+  `"plotlysupply:colorbar_title:<area>#<n>:<side>"` for a further bar of the
+  same plot area, each bar its own); its distance for `:right`
   is estimated from the tick-label width. The annotation follows later
   `colorbar!` moves but not `relayout!`/`restyle!` edits of the bar. When
   the bar is gone (its trace deleted, `react!` with other data,
@@ -1736,6 +1816,7 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 	unlabelled = Float64[]
 	constant = Dict{Float64,Any}()
 	first_bar = true
+	owners = nothing
 	for slot in slots
 		slot.coloraxis === nothing || continue
 		trace = p.data[slot.index]
@@ -1745,7 +1826,9 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 			if text !== nothing && !isempty(text)
 				title = (text = text, side = _cbar_title_side(bar))
 			elseif slot.shows
-				found = _cbar_find_title_annotation(p, _cbar_trace_region(p, trace).key)
+				owners === nothing && (owners = _fin_title_bar_owners(p))
+				key = _cbar_trace_title_key(p, slot.index; owners = owners)
+				found = key === nothing ? nothing : _cbar_find_title_annotation(p, key)
 				found === nothing || (title = found)
 			end
 		end
@@ -1995,11 +2078,18 @@ function _shared_colorbar_apply!(
 		end
 	end
 
-	# Rebind every coloured trace; its own bar disappears with it.
-	removed_areas = String[]
+	# Rebind every coloured trace; its own bar disappears with it, and so does
+	# the bar's math title annotation (a bar of the area that is not rebound
+	# keeps its own).
+	owners = _fin_title_bar_owners(p)
+	removed_titles = String[]
 	for slot in slots
 		trace = p.data[slot.index]
-		slot.shows && push!(removed_areas, _cbar_trace_region(p, trace).key)
+		if slot.shows && slot.coloraxis === nothing
+			key = _cbar_trace_title_key(p, slot.index; owners = owners)
+			key === nothing || push!(removed_titles, key)
+		end
+		_colour_meta_delete!(trace, _CBAR_TITLE_TAG_META)
 		if slot in banded
 			_cbar_set_banded_scale!(trace, scale, limits)
 		elseif slot.container === :root
@@ -2014,8 +2104,8 @@ function _shared_colorbar_apply!(
 			trace.fields[slot.container] = _cbar_attr(container)
 		end
 	end
-	for area in unique(removed_areas)
-		_cbar_remove_title_annotation!(p, area)
+	for key in unique(removed_titles)
+		_cbar_remove_title_annotation!(p, key)
 	end
 
 	xdomain, ydomain = _cbar_union(regions)
@@ -2033,8 +2123,10 @@ function _shared_colorbar_apply!(
 		holder = first(banded)
 		trace = p.data[holder.index]
 		bar = _symbol_dict(get(trace.fields, :colorbar, nothing))
-		_shared_colorbar_fill_bar!(p, bar, placement, carried, opts, _cbar_trace_region(p, trace).key, limits)
+		# Shown before its title is written: a math title is the holder's own.
 		trace.fields[:showscale] = true
+		_shared_colorbar_fill_bar!(p, bar, placement, carried, opts, _cbar_trace_region(p, trace).key, limits;
+			index = holder.index)
 		trace.fields[:colorbar] = _cbar_attr(bar)
 		return nothing
 	end
@@ -2065,8 +2157,11 @@ function _shared_colorbar_apply!(
 end
 
 # Geometry, carried settings and title of the shared bar `bar`, whose title
-# annotation (for a math title) is named after `key`.
-function _shared_colorbar_fill_bar!(p::Plot, bar::Dict{Symbol,Any}, placement, carried, opts, key, range)
+# annotation (for a math title) is named after `key`: the coloraxis id, or
+# the plot area of trace `index` (> 0), whose own annotation it is
+# (`_cbar_apply_title!`).
+function _shared_colorbar_fill_bar!(p::Plot, bar::Dict{Symbol,Any}, placement, carried, opts, key, range;
+		index::Int = 0)
 	# Settings already on the shared bar win over those carried from the
 	# removed per-trace bars.
 	for (name, value) in carried.settings
@@ -2076,12 +2171,13 @@ function _shared_colorbar_fill_bar!(p::Plot, bar::Dict{Symbol,Any}, placement, c
 	haskey(bar, :thickness) || (bar[:thickness] = _CBAR_CELL_THICKNESS)
 	_cbar_apply_ticks!(bar, opts.ticks, opts.ticklabels)
 	title, title_side = opts.title, opts.title_side
+	own = index > 0 ? _cbar_trace_title_key(p, index; untitled = true) : key
 	if title === nothing && carried.title !== nothing &&
 			_cbar_title_text(bar) === nothing &&
-			_cbar_find_title_annotation(p, key) === nothing
+			(own === nothing || _cbar_find_title_annotation(p, own) === nothing)
 		title, title_side = carried.title.text, carried.title.side
 	end
-	_cbar_apply_title!(p, bar, key, title, title_side, true, range)
+	_cbar_apply_title!(p, bar, key, title, title_side, true, range; index = index)
 	return bar
 end
 
