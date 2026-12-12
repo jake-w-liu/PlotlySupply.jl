@@ -11284,7 +11284,9 @@ end
 # another trace, a box or violin over log positions or a violin over log
 # values, a multicategory axis) makes the data extent
 # unknown: the legend then goes to,
-# or stays at, the default top-right corner. SubplotFigure cell legends follow
+# or stays at, the default top-right corner. A legend wider or taller than the
+# plot area the axes' tick labels and titles leave (`_scat_legend_plot_px`)
+# goes outside it whatever the data. SubplotFigure cell legends follow
 # the same rule per cell (`_legend_best_cell_position`). Known limit: a legend
 # the user puts exactly where the rule would put it is indistinguishable from
 # an automatic one and follows the data too.
@@ -11527,7 +11529,6 @@ end
 # not model (another trace type, another x axis, a stacked fill or a fill to
 # another trace) or non-numeric coordinates.
 function _scat_best_legend_position(p::Plot)
-	width_px, height_px = _scat_legend_figure_px(p.layout)
 	# The legend box as its font and entries make it (the rough per-entry
 	# estimate assumes a 12 px font: far too small for a long label or large
 	# fonts, and too large for a journal style's 8 pt text).
@@ -11539,14 +11540,34 @@ function _scat_best_legend_position(p::Plot)
 	polar = _scat_legend_polar_subplot(p)
 	if polar !== nothing
 		box === nothing && return nothing
-		w, h = _scat_legend_polar_area_px(p, width_px, height_px)
+		w, h = _scat_legend_polar_area_px(p, _scat_legend_figure_px(p.layout)...)
 		# beside the disk when no corner is free: below it, the legend would
 		# meet the angular tick labels plotly.js draws under the disk
 		return _legend_best_polar_position(p, eachindex(p.data), polar, w, h, box; outside = :outside_right)
 	end
+	width_px, height_px = _scat_legend_plot_px(p)
 	figure_width = _scat_layout_px(p.layout, :width, Float64(_style_default_figure_size()[1]))
+	outside = _scat_outside_legend_fit(width_px, figure_width, box)
+	# A legend wider or taller than the plot area covers it wherever it is put
+	# inside, and plotly.js gives such a legend no room: it goes outside, as a
+	# cell legend does (`_legend_best_cell_position`).
+	box !== nothing && outside !== nothing && (box[1] > width_px || box[2] > height_px) && return outside
 	return _scat_best_legend_position(p, eachindex(p.data), :xaxis, "x", width_px, height_px, box;
-		outside = _scat_outside_legend_fit(width_px, figure_width, box))
+		outside = outside)
+end
+
+# The plot area (px) of the Cartesian axes of `p` as the layout engine lays the
+# figure out: its size (`_fin_layout_size`: `layout.width`/`height`, else its
+# style's) less the margins grown by the room the axes' tick labels and
+# titles push them by (`_fin_margins`, the estimate the finalizer fits the
+# axes and wraps their titles with). The layout margins alone are a journal
+# style's few px: an :aps figure with a long y title has a plot area 181 px
+# wide, not 317 px, and with a 232 px legend put inside it the exported plot
+# area was 64 px wide and the y tick labels ran off the page.
+function _scat_legend_plot_px(p::Plot)
+	width, height = _fin_layout_size(p.layout)
+	margins = _fin_margins(p.layout, _fin_collect_axes(p), width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	return max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
 end
 
 # The plot area (px) of `p`, `width_px` x `height_px` now, once the finalizer

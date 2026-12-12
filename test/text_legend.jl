@@ -915,6 +915,25 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		gr = range(-2, 2; length = 9)
 		X = [a for a in gr, b in gr]; Y = [b for a in gr, b in gr]
 		@test lg(plot_quiver(X, Y, -Y, X; sizeref = 1.0, legend = "F", colorby = :magnitude, style = :triangle))[:x] > 1
+		# a legend wider than the plot area the axis labels leave goes outside
+		# (a journal style's margins are a few px: the y tick labels and a long,
+		# wrapped y title take a third of an :aps figure)
+		xs1 = collect(range(0.0, 1000.0; length = 30))
+		names3 = ["a 1", "a long legend entry name for a series 2", "\$\\alpha = 0.5\$ 3"]
+		aps(ylabel, names) = with_style(:aps) do
+			plot_scatter([xs1 for _ in names], [100.0 .* (xs1 .^ k .+ 1) for k in 1:length(names)];
+				xlabel = "x", ylabel = ylabel, title = "Title", legend = names)
+		end
+		wide = aps("normalised transmitted power through the device (a.u.)", names3)
+		w, h = PS._scat_legend_plot_px(pl(wide))
+		@test PS._legend_box_size(pl(wide), "legend")[1] > w && w < 200
+		@test lg(wide)[:yref] == "container" && lg(wide)[:yanchor] == "bottom"
+		PS._finalize_figure!(wide)
+		W, H = PS._fin_layout_size(pl(wide).layout)
+		m = sd(PS._finalize_export_copy(pl(wide), (width = W, height = H)).layout.fields[:margin])
+		@test m[:r] < 20 && W - m[:l] - m[:r] > 100                      # no room beside the axes is taken
+		# a legend the plot area holds stays inside it
+		@test 0 <= lg(aps("power (a.u.)", ["a", "b", "c"]))[:x] <= 1
 		# a very long name: below the axes while its entry fits, else inside; a plot area is kept
 		p = plot_scatter([1.0, 2, 3], [1.0, 4, 9]; legend = repeat("abcdefghij", 10))
 		@test lg(p)[:yref] == "container" && lg(p)[:y] == 0
