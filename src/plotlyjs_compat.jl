@@ -239,7 +239,8 @@ const _DEFAULT_EXPORT_TIMEOUT_S = 300.0
 const _TRANSPARENT_BACKGROUND = "rgba(0,0,0,0)"
 # JSON has no NaN/Infinity. plotly.js treats `null` in data arrays as a gap,
 # exactly like a non-finite number, so non-finite values are written as null.
-const _JSON_NONFINITE_AS_NULL = (allownan = true, nan = "null", inf = "null", ninf = "null")
+# Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
+const _JSON_NONFINITE_AS_NULL = (allownan = true, nan = "null", inf = "null", ninf = "null", _PLOTLY_JSON_STYLE...)
 
 # `json` of a figure: the plotly figure JSON, with non-finite numbers written
 # as `null` (plotly.js draws them as gaps) like `savefig(...; format = "json")`

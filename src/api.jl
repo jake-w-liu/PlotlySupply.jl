@@ -10627,6 +10627,26 @@ end
 # These coordinates all reach plotly.js as JSON null.
 _scat_coordinate_is_gap(v) = v === missing || v === nothing || (v isa AbstractFloat && !isfinite(v))
 
+# The constructors accept `Rational` values as real numbers, but JSON.jl 1.x
+# writes a Rational as its exact form, an object `{"num":1,"den":2}`, which
+# plotly.js does not read as a number: Rational coordinates, error bars, bar
+# bases, colour values, shape bounds and ranges reached it as objects (a
+# scatter of Rational y drew empty axes, without an error). `Irrational`,
+# `BigFloat`, `Float16` and the integer types are written as numbers. The
+# JSON PlotlySupply sends to plotly.js and writes out (windows and their
+# updates, exports, `json`, HTML) is written with this style, under which a
+# Rational is its `Float64` value; the figure keeps the caller's vectors, as
+# for any other data.
+if isdefined(PlotlyBase.JSON, :JSONStyle)
+	struct _PlotlyJSONStyle <: PlotlyBase.JSON.JSONStyle end
+	PlotlyBase.JSON.lower(::_PlotlyJSONStyle, x::Rational) = Float64(x)
+	# Splatted into the keywords of every `JSON.json` call that writes for plotly.js.
+	const _PLOTLY_JSON_STYLE = (style = _PlotlyJSONStyle(),)
+else
+	# JSON.jl before 1.0 writes every Real as a number.
+	const _PLOTLY_JSON_STYLE = NamedTuple()
+end
+
 function _scat_check_values(v::AbstractArray, who::AbstractString, name::Symbol)
 	T = eltype(v)
 	T <: Real && return nothing

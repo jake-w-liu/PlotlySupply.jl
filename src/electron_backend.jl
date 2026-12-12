@@ -36,7 +36,8 @@ end
 # Escape every "</" as "<\/" so no close-tag sequence (in any case, e.g.
 # "</script", "</SCRIPT", "</Style") can break out of the inline <script> block.
 # In a JS string literal "\/" decodes back to "/", so JSON semantics are intact.
-_json_js(x) = replace(PlotlyBase.JSON.json(x; allownan = true), "</" => "<\\/")
+# Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
+_json_js(x) = replace(PlotlyBase.JSON.json(x; allownan = true, _PLOTLY_JSON_STYLE...), "</" => "<\\/")
 
 function _plotlyjs_asset_path()
 	path = joinpath(artifact"plotlyjs", _PLOTLYJS_ARTIFACT_RELATIVE_PATH)
@@ -524,6 +525,7 @@ function _write_syncplot_model(path::AbstractString, p::Plot)
 			p;
 			allownan = true,
 			bufsize = _SYNCPLOT_MODEL_JSON_BUFFER_BYTES,
+			_PLOTLY_JSON_STYLE...,
 		)
 		write(io, ";\n")
 	end
