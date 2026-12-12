@@ -7413,6 +7413,51 @@ function _share_untouched_template!(memo::IdDict{Any,Any}, layout, args, kwargs)
 	return memo
 end
 
+# ── Settling the model of a raw-verb transaction ────────────────────
+# `relayout!`, `restyle!`, `update!` and `react!(sp, data, layout)` write
+# what they are given, which can leave the figure unsettled: a heatmap given
+# a wider grid kept the axis clip of the old grid, an equal-aspect field
+# resized kept the fit of its old size. `savefig` settles its copy
+# (`_finalize_export_copy`), so the window drew another figure than the
+# file. Like `addtraces!`/`deletetraces!`, such a call commits the settled
+# model and sends it to the window. Whether a call needs that is found on a
+# private copy; a call after which the figure is settled keeps its
+# incremental renderer update.
+
+# The figure `p` becomes when a transaction commits `data` and `layout`
+# (which share objects with `p`), settled on a copy whose layout containers
+# are private and whose traces are cloned when the finalizer writes them, as
+# `_finalize_export_copy` settles exports; `nothing` when the finalizer
+# writes nothing (or the layout is not a `Layout`).
+function _settled_commit_copy(p::Plot, data, layout)
+	layout isa Layout || return nothing
+	memo = IdDict{Any,Any}()
+	_share_untouched_template!(memo, layout, (), (;))
+	settled = Plot(copy(data), _clone_layout_for_mutation(layout, memo), p.frames; config = p.config)
+	return _fin_run!(settled, data, nothing, true) ? settled : nothing
+end
+
+# The traces a transaction commits, by value: each staged copy in place of
+# the trace it replaces.
+function _transaction_commit_data(p::Plot, staged, expanded)
+	expanded.data === nothing && return _staged_candidate_data(p, staged)
+	data = copy(expanded.data)
+	for ind in eachindex(data)
+		isassigned(data, ind) && (data[ind] = get(staged, data[ind], data[ind]))
+	end
+	return data
+end
+
+# The transaction of a raw verb after which the figure needs settling: the
+# call (`apply!(candidate)`) and `_finalize_figure!`, staged on the whole
+# model, as `addtraces!`/`deletetraces!` do.
+_prepare_settled_transaction(sp::SyncPlot, p::Plot, apply!) =
+	_prepare_full_model_mutation_transaction(
+		sp,
+		p,
+		_erased_mutation(candidate -> (apply!(candidate); _finalize_figure!(candidate); nothing)),
+	)
+
 function _prepare_relayout_transaction(
 	sp::SyncPlot,
 	p::Plot,
@@ -7455,6 +7500,8 @@ function _prepare_relayout_transaction(
 		expanded.data === nothing ?
 		_prepare_restyle_replacement_data(p, staged_traces) :
 		nothing
+	_settled_commit_copy(p, _transaction_commit_data(p, staged_traces, expanded), staged_layout) === nothing ||
+		return _prepare_settled_transaction(sp, p, candidate -> _do_relayout!(candidate, args...; kwargs...))
 
 	outer_root_changed =
 		expanded.data !== nothing ||
@@ -7556,6 +7603,13 @@ function _prepare_restyle_transaction(
 		expanded.data === nothing ?
 		_prepare_restyle_replacement_data(p, staged) :
 		nothing
+	_settled_commit_copy(
+		p,
+		_transaction_commit_data(p, staged, expanded),
+		staged_layout === nothing ? p.layout : staged_layout,
+	) === nothing || return _prepare_settled_transaction(sp, p, candidate -> vectorized ?
+		_do_restyle!(candidate, inds, update; kwargs...) :
+		_do_restyle!(candidate, only(inds), update; kwargs...))
 
 	outer_root_changed =
 		expanded.data !== nothing ||
@@ -7673,6 +7727,9 @@ function _prepare_update_transaction(
 		expanded.data === nothing ?
 		_prepare_restyle_replacement_data(p, staged) :
 		nothing
+	_settled_commit_copy(p, _transaction_commit_data(p, staged, expanded), staged_layout) === nothing ||
+		return _prepare_settled_transaction(sp, p, candidate -> _do_update!(candidate, ind, update;
+			layout = layout === p.layout ? candidate.layout : layout, kwargs...))
 
 	outer_root_changed =
 		expanded.data !== nothing ||
@@ -7780,11 +7837,21 @@ end
 # Renderer-backed model mutations stage and encode their complete candidate,
 # render it, and only then publish non-allocating pointer swaps to Julia.
 
+# The data and layout `react!(sp, data, layout)` commits: the values given,
+# or their settled copy when the finalizer would write to them (see
+# `_settled_commit_copy`; the caller's layout and traces are not written).
+function _settled_react_values(p::Plot, data, layout)
+	staged_data, staged_layout = _prepare_react_values(p, data, layout)
+	settled = _settled_commit_copy(p, staged_data, staged_layout)
+	settled === nothing && return (staged_data, staged_layout)
+	return (settled.data, settled.layout)
+end
+
 function PlotlyBase.react!(sp::SyncPlot, data::AbstractVector{<:AbstractTrace}, layout::AbstractLayout; kwargs...)
 	_compat_reject_keywords("react!", kwargs)
 	prepare = function (target, current)
 		staged_data, staged_layout =
-			_prepare_react_values(current, data, layout)
+			_settled_react_values(current, data, layout)
 		script = _plotlyjs_refresh_script(
 			target,
 			staged_data,
@@ -10409,7 +10476,7 @@ function PlotlyBase.react!(
 	_compat_reject_keywords("react!", kwargs)
 	prepare = function (target, current)
 		staged_data, staged_layout =
-			_prepare_react_values(current, data, layout)
+			_settled_react_values(current, data, layout)
 		script = _plotlyjs_refresh_script(
 			target,
 			staged_data,

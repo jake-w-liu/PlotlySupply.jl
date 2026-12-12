@@ -386,6 +386,80 @@ end
 	end
 end
 
+# relayout!, restyle!, update! and react!(sp, data, layout) commit the
+# settled model, as addtraces!/deletetraces! do, so the window draws what
+# savefig exports: a heatmap given a wider grid kept the axis clip of the
+# old grid (the window cut the new columns), and an equal-aspect field
+# resized kept the fit of its old size.
+@testset "a SyncPlot settles layout after relayout!, restyle!, update! and react!" begin
+	PS = PlotlySupply
+	U(nx, ny) = [sin(i / 3) * cos(j / 4) for i in 1:nx, j in 1:ny]
+	grid30() = plot_heatmap(collect(1.0:30), collect(1.0:25), U(30, 25))
+	wide = Dict(:x => [collect(1.0:40)], :z => [permutedims(U(40, 25))])
+	clipmax(p) = p.layout[:xaxis][:autorangeoptions][:clipmax]
+	for op in (sp -> restyle!(sp, 1; x = wide[:x], z = wide[:z]),
+			sp -> restyle!(sp, [1], wide),
+			sp -> update!(sp, 1, wide),
+			sp -> react!(sp, grid30().data, sp.plot.layout) === sp &&
+				react!(sp, plot_heatmap(collect(1.0:40), collect(1.0:25), U(40, 25)).data, sp.plot.layout))
+		p = grid30()
+		@test clipmax(p) == 30.5
+		sp, r = _lc_syncplot(p)
+		op(sp)
+		@test clipmax(p) == 40.5
+		@test PS._finalize_figure!(p) === false
+		@test occursin("Plotly.react", r.scripts[end]) && occursin("40.5", r.scripts[end])
+		close(sp)
+	end
+	# A renderer failure keeps the model as it was.
+	p = grid30()
+	before = json(p)
+	sp, r = _lc_syncplot(p; outcomes = Any[ErrorException("draw failure"), "ok"])
+	@test_throws ErrorException restyle!(sp, 1; x = wide[:x], z = wide[:z])
+	@test json(p) == before
+	close(sp)
+	# A size change refits an equal-aspect field.
+	x = collect(range(-2, 2; length = 21))
+	field() = plot_heatmap(x, x, [exp(-(a^2 + b^2)) for a in x, b in x]; equalar = true)
+	p = field()
+	sp, r = _lc_syncplot(p)
+	relayout!(sp; width = 420, height = 640)
+	resized = field()
+	relayout!(resized; width = 420, height = 640)
+	PS._finalize_figure!(resized)
+	@test json(p) == json(resized)
+	@test PS._finalize_figure!(p) === false
+	close(sp)
+	# A call after which the figure is settled keeps its incremental update.
+	p = grid30()
+	sp, r = _lc_syncplot(p)
+	restyle!(sp, 1; colorscale = "Viridis")
+	@test occursin("Plotly.restyle", only(r.scripts))
+	relayout!(sp; title = "SETTLED")
+	@test occursin("Plotly.relayout", r.scripts[end]) && p.layout[:title] == "SETTLED"
+	close(sp)
+
+	# The window draws the same figure as a fresh window of the model.
+	ec = PS._electroncall()
+	query(sp, code) = PS._ec_run(ec, sp.window,
+		"(function () { const L = document.getElementById($(PS._json_js(sp.divid)))._fullLayout; return $code; })()")
+	live = to_syncplot(grid30(); show = false)
+	resized = to_syncplot(field(); show = false)
+	fresh = nothing
+	try
+		restyle!(live, 1; x = wide[:x], z = wide[:z])
+		@test query(live, "L.xaxis.range") == [0.5, 40.5]
+		relayout!(resized; width = 420, height = 640)
+		fresh = to_syncplot(PS._clone_plot_model(resized.plot); show = false)
+		area(sp) = Float64.(query(sp, "[L.xaxis._length, L.yaxis._length, L.xaxis._offset, L.yaxis._offset]"))
+		@test isapprox(area(resized), area(fresh); atol = 1e-6)
+	finally
+		close(live)
+		close(resized)
+		fresh === nothing || close(fresh)
+	end
+end
+
 @testset "plot and to_syncplot entry points" begin
 	t1, t2 = scatter(y = [1, 2]), scatter(y = [2, 1])
 	lay = Layout(title = attr(text = "WANTED"))

@@ -27,7 +27,10 @@ in a window by Julia's display system.
 Every mutator, `relayout!`, `restyle!`, `add_trace!` and the other PlotlyBase
 update functions applied to a `SyncPlot` (or to a `SubplotFigure` created with
 `sync = true`) update the window in one transaction; if the renderer fails,
-the Julia figure is left unchanged.
+the Julia figure is left unchanged. `relayout!`, `restyle!`, `update!`,
+`react!(sp, data, layout)`, `addtraces!` and `deletetraces!` leave the figure
+of a window settled, as the PlotlySupply mutators do: its axes fitted to its
+fields, and room for its colorbars and legends at its size.
 
 ```julia
 # fragment: needs an open window
