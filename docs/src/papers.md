@@ -192,8 +192,8 @@ savefig(fig_conv, "convergence.pdf")
 ![Convergence plot at IEEE double-column width](assets/papers_convergence.png)
 
 The legend is placed where it covers the least data; ranges are data values on
-the log axes. Under a paper style a log axis that spans two decades or more
-labels powers of ten only by itself (`PlotStyle.log_ticks = :decades`, set by
+the log axes. Under a paper style a log axis showing two powers of ten or more
+labels the powers of ten only, by itself (`PlotStyle.log_ticks = :decades`, set by
 `:publication` and every journal preset), so `xticks = :decades` is not needed;
 under `:default`, plotly's labels, "2" and "5" between the decades, stay unless
 they would collide at the figure's size.
