@@ -2186,13 +2186,13 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_axis_type(layout, key) == "log" && continue
 		minor = _cmn_mapping_get(axis, :minor)
 		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
-		if _axes_is_decades_signature(axis)
+		style === nothing && (style = something(_figure_recorded_style(layout), false))
+		if _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
 			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
 				updates[Symbol(key, :_, name)] = nothing
 			end
 		end
-		style === nothing && (style = something(_figure_recorded_style(layout), false))
 		style === false && continue
 		tick = style.tick_fontsize
 		current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
@@ -2203,15 +2203,20 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 end
 
 # The decade signature (`_axes_is_fitted_decades`) with or without the
-# `tickmode = "linear"` of the `:decades` preset.
-# The preset variant also needs a mark of the log axis it was written for (a
-# minor "D1" step or the preset's own power format), so linear ticks a user
-# states with the same numbers are never taken for it.
-function _axes_is_decades_signature(axis)
-	_cmn_mapping_get(axis, :tickmode) === nothing && return _axes_is_fitted_decades(axis)
-	_axes_is_fitted_decades(axis; linear_mode = true) || return false
-	return _cmn_mapping_get(_cmn_mapping_get(axis, :minor), :dtick) == "D1" ||
-		_cmn_mapping_get(axis, :exponentformat) == "power"
+# `tickmode = "linear"` of the `:decades` preset, on an axis that also bears a
+# mark of the log axis it was written for: a minor "D1" step (decades of
+# one), the power format of the axis itself (`xscale = "log"` and the preset
+# write it) or the tick font a style gives decade labels (style-02; `tick`
+# is the style's tick size, 0 without a style). Linear ticks a user states
+# with the same numbers (`tick0 = 0`, `dtick = 2`, linear minor ticks every
+# 1) bear none, so they are never taken for it.
+function _axes_is_decades_signature(axis, tick::Float64 = 0.0)
+	linear_mode = _cmn_mapping_get(axis, :tickmode) !== nothing
+	_axes_is_fitted_decades(axis; linear_mode = linear_mode) || return false
+	_cmn_mapping_get(_cmn_mapping_get(axis, :minor), :dtick) == "D1" && return true
+	_cmn_mapping_get(axis, :exponentformat) == "power" && return true
+	current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
+	return tick > 0 && current isa Real && isapprox(current, tick / _AXES_LOG_DECADE_FONT; rtol = 1e-9)
 end
 
 # Visible range (log10) of the log axis group `root` with `members`: the

@@ -1096,6 +1096,35 @@ end
 	@test _A._finalize_figure!(one) === false
 end
 
+@testset "linear tick settings of the user are not log-tick leftovers" begin
+	# Integer steps from 0 with linear minor ticks look like the decades the
+	# log-tick fit writes, but nothing marks this axis as ever logarithmic.
+	fig = plot_scatter(0:10, collect(0.0:0.1:1.0))
+	relayout!(fig; xaxis_tick0 = 0, xaxis_dtick = 2, xaxis_minor_tickmode = "linear", xaxis_minor_tick0 = 0,
+		xaxis_minor_dtick = 1, xaxis_minor_ticks = "outside")
+	@test _A._finalize_figure!(fig) === false
+	@test (_a_ax(fig, :xaxis, :tick0), _a_ax(fig, :xaxis, :dtick)) == (0, 2)
+	@test (_a_ax(fig, :xaxis, :minor, :tickmode), _a_ax(fig, :xaxis, :minor, :dtick)) == ("linear", 1)
+	# The decades the fit wrote still go when a log axis becomes linear
+	# (axes-ticks-03): one-decade ("D1" minor) and k-decade steps, through the
+	# `xscale` keyword and through a raw type change under a style.
+	for data in (exp10.(range(0, 5; length = 6)), exp10.(range(-6, 7; length = 14)))
+		f = with_style(() -> plot_scatter(data, 1:length(data); xscale = "log"), :ieee)
+		@test _a_ax(f, :xaxis, :dtick) isa Integer
+		plot_scatter!(f, [1.0], [1.0]; xscale = "linear")
+		@test _a_ax(f, :xaxis, :dtick) === nothing && _a_ax(f, :xaxis, :minor, :tickmode) === nothing
+		@test _A._finalize_figure!(f) === false
+		g = with_style(() -> plot_scatter(data, 1:length(data)), :ieee)
+		relayout!(g; xaxis_type = "log")
+		_A._finalize_figure!(g)
+		@test _a_ax(g, :xaxis, :minor, :dtick) == (_a_ax(g, :xaxis, :dtick) == 1 ? "D1" : 1)
+		relayout!(g; xaxis_type = "linear")
+		_A._finalize_figure!(g)
+		@test _a_ax(g, :xaxis, :dtick) === nothing && _a_ax(g, :xaxis, :minor, :tickmode) === nothing
+		@test _A._finalize_figure!(g) === false
+	end
+end
+
 @testset "equal-aspect fields on shared y axes, log axes after vector fields" begin
 	# The constraint of an equal-aspect field moves to the cell's x axis
 	# (plotly.js ignores scaleanchor on a matched axis), also from a relayout!.
