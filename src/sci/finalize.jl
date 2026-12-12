@@ -495,6 +495,9 @@ end
 struct _FinAxes
 	p::Plot
 	accs::Dict{Symbol, _FinAxisAcc}
+	# Other facts of the traces read once per run (`_fin_x_categories`, the
+	# category label widths of `_fin_x_label_set`).
+	memo::Dict{Symbol, Any}
 end
 
 Base.keys(axes::_FinAxes) = keys(axes.accs)
@@ -574,7 +577,7 @@ function _fin_collect_axes(p::Plot)
 			push!(acc.traces, (index, kind))
 		end
 	end
-	return _FinAxes(p, accs)
+	return _FinAxes(p, accs, Dict{Symbol, Any}())
 end
 
 # The extents of axis `key` (a data scan of the traces on it).
@@ -1282,32 +1285,6 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 	domain_of(key) = haskey(domains, key) ? domains[key] : _fin_domain(layout, key)
 	# Axes far from the edge (an upper grid row) cannot reach past it.
 	push_into(list, f, push) = (f < 0.5 && push > 0 && push!(list, (Float64(f), Float64(push))); nothing)
-	for (key, axis) in fields
-		_fin_is_axis_key(key) || continue
-		_cmn_mapping_get(axis, :visible) === false && continue
-		_fin_automargin(axis) || continue
-		_fin_string(_cmn_mapping_get(axis, :overlaying)) === nothing ||
-			_fin_string(_cmn_mapping_get(axis, :overlaying)) == "free" || continue
-		letter = String(key)[1]
-		anchor = _fin_axis_key(_cmn_mapping_get(axis, :anchor, letter == 'y' ? "x" : "y"))
-		anchor === nothing && continue
-		tickfont = _fin_mapping_font_size(axis, :tickfont, font)
-		shown = _fin_shown_range(layout, key, accs)
-		lo, hi = shown === nothing ? (NaN, NaN) : shown
-		islog = _fin_axis_type(layout, key) == "log"
-		dom = domain_of(key)
-		if letter == 'y'
-			something(_fin_string(_cmn_mapping_get(axis, :side)), "left") == "left" || continue
-			chars = _fin_tick_chars(axis, lo, hi, (dom[2] - dom[1]) * Hp, islog, true)
-			push = chars * 0.6 * tickfont + _fin_tick_len(axis) + 2 + _fin_title_push(axis, font)
-			push_into(pushes_l, domain_of(anchor)[1], push)
-		else
-			something(_fin_string(_cmn_mapping_get(axis, :side)), "bottom") == "bottom" || continue
-			showlabels = _cmn_mapping_get(axis, :showticklabels) !== false
-			push = (showlabels ? 1.4 * tickfont + 1 : 0.0) + _fin_tick_len(axis) + _fin_title_push(axis, font)
-			push_into(pushes_b, domain_of(anchor)[1], push)
-		end
-	end
 	grow(m, push) = push <= 0 ? m : (m > 0 ? max(m, push + _FIN_AUTOMARGIN_EXTRA) : max(m, push))
 	# `f` (paper fraction of the axis line from the edge), `L` the figure
 	# extent, `other` the opposite margin.
@@ -1323,7 +1300,48 @@ function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bar
 		end
 		return out
 	end
+	# The x axes at the bottom, pushed once the left margin is known: turned
+	# tick labels reach as deep as the tick spacing of the plot width lets
+	# plotly turn them (`_fin_x_turned_labels_px`).
+	bottom = Tuple{Symbol, Any, Symbol}[]
+	for (key, axis) in fields
+		_fin_is_axis_key(key) || continue
+		_cmn_mapping_get(axis, :visible) === false && continue
+		_fin_automargin(axis) || continue
+		_fin_string(_cmn_mapping_get(axis, :overlaying)) === nothing ||
+			_fin_string(_cmn_mapping_get(axis, :overlaying)) == "free" || continue
+		letter = String(key)[1]
+		anchor = _fin_axis_key(_cmn_mapping_get(axis, :anchor, letter == 'y' ? "x" : "y"))
+		anchor === nothing && continue
+		if letter == 'y'
+			something(_fin_string(_cmn_mapping_get(axis, :side)), "left") == "left" || continue
+			tickfont = _fin_mapping_font_size(axis, :tickfont, font)
+			shown = _fin_shown_range(layout, key, accs)
+			lo, hi = shown === nothing ? (NaN, NaN) : shown
+			islog = _fin_axis_type(layout, key) == "log"
+			dom = domain_of(key)
+			chars = _fin_tick_chars(axis, lo, hi, (dom[2] - dom[1]) * Hp, islog, true)
+			push = chars * 0.6 * tickfont + _fin_tick_len(axis) + 2 + _fin_title_push(axis, font)
+			push_into(pushes_l, domain_of(anchor)[1], push)
+		else
+			something(_fin_string(_cmn_mapping_get(axis, :side)), "bottom") == "bottom" || continue
+			push!(bottom, (key, axis, anchor))
+		end
+	end
 	l = reach(base.l, pushes_l, W, base.r)
+	for (key, axis, anchor) in bottom
+		f = domain_of(anchor)[1]
+		f < 0.5 || continue
+		tickfont = _fin_mapping_font_size(axis, :tickfont, font)
+		labels = 0.0
+		if _cmn_mapping_get(axis, :showticklabels) !== false
+			dom = domain_of(key)
+			turned = _fin_x_turned_labels_px(layout, key, accs, (dom[2] - dom[1]) * max(W - l - base.r, 1.0))
+			labels = something(turned, 1.4 * tickfont + 1)
+		end
+		push = labels + _fin_tick_len(axis) + _fin_title_push(axis, font)
+		push_into(pushes_b, f, push)
+	end
 	b = reach(base.b, pushes_b, H, base.t)
 	t = base.t
 	r = base.r
@@ -2809,7 +2827,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		# user or style set it.
 		rec = get(_room_margin_record(layout), :b, nothing)
 		base_b = rec !== nothing && abs(Float64(current_b) - rec[2]) <= 0.5 ? rec[1] : Float64(current_b)
-		math_b = _fin_math_xtitle_px(layout; pending = layout_updates, base = base_b)
+		math_b = _fin_math_xtitle_px(layout; pending = layout_updates, base = base_b, accs, Wp = plan.Wp)
 	end
 	if math_b > 0
 		_room_note_margin!(plan, :b, math_b)
@@ -3434,7 +3452,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	# would outlive the wrap (a later font or size change joins the lines
 	# again; composite_2x2 kept a 155 px left margin).
 	ctx.size === nothing && return wrote
-	return _fin_wrap_margins!(ctx, accs, wrapped_keys, Hp) || wrote
+	return _fin_wrap_margins!(ctx, accs, wrapped_keys, Wp, Hp) || wrote
 end
 
 # plotly.js's automargin does not count the extra lines of a wrapped title
@@ -3443,7 +3461,7 @@ end
 # bottom paper edge gets the margin its axis labels need (`_fin_y_labels_px` /
 # `_fin_x_labels_px`, which count the lines) plus `_FIN_WRAP_PAD`. Like every
 # margin the finalizer writes, it only grows.
-function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Hp::Float64)
+function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Wp::Float64, Hp::Float64)
 	isempty(keys) && return false
 	layout = ctx.p.layout
 	base = _fin_margins_base(layout)
@@ -3463,8 +3481,10 @@ function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Hp::Fl
 		# (D24: before the push counted the wrap's 10 px standoff, the 5 px it
 		# overstated stood in for that; optical_infra drew its title box 1 px
 		# beyond the figure edge without it).
+		span = _fin_domain(layout, key)
 		px = vertical ? _fin_y_labels_px(layout, accs, key, _cmn_y_axis_domain(layout, key), Hp) +
-			_room_y_title_overhang(layout, key) : _fin_x_labels_px(layout, key)
+			_room_y_title_overhang(layout, key) :
+			_fin_x_labels_px(layout, key; accs, len = (span[2] - span[1]) * Wp)
 		letter = vertical ? :l : :b
 		need[letter] = max(get(need, letter, 0.0), px + _FIN_WRAP_PAD)
 	end
@@ -3929,17 +3949,195 @@ function _fin_y_labels_px(layout::Layout, accs, ykey::Symbol, dy, Hp::Float64)
 	return chars * 0.6 * tickfont + _fin_tick_len(axis) + 2 + _fin_title_push(axis, font)
 end
 
-# Height (px) of what an x axis draws beside its plot area: one line of tick
-# labels (taller for the power-format labels of a log axis), ticks and title;
-# 0 when hidden.
-function _fin_x_labels_px(layout::Layout, xkey::Symbol)
+# Height (px) of what an x axis draws beside its plot area: its tick labels,
+# ticks and title; 0 when hidden. The labels take one level line (taller for
+# the power-format labels of a log axis), or as much as they reach turned
+# (`_fin_x_turned_labels_px`), which is known given the axis extents `accs`
+# and the axis length `len` (px): counted as one line, the room below an
+# axis whose labels `xticks!(...; angle)` or plotly turned put colorbars,
+# captions and the next grid row over the labels and the axis title.
+function _fin_x_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = nothing)
 	axis = get(layout.fields, xkey, nothing)
 	_cmn_mapping_get(axis, :visible) === false && return 0.0
 	font = _fin_font_size(layout)
 	tickfont = _fin_mapping_font_size(axis, :tickfont, font)
-	labels = _cmn_mapping_get(axis, :showticklabels) === false ? 0.0 :
-		(_fin_axis_type(layout, xkey) == "log" ? 1.8 : 1.4) * tickfont + 1
+	labels = 0.0
+	if _cmn_mapping_get(axis, :showticklabels) !== false
+		turned = accs === nothing || len === nothing ? nothing : _fin_x_turned_labels_px(layout, xkey, accs, Float64(len))
+		labels = something(turned, (_fin_axis_type(layout, xkey) == "log" ? 1.8 : 1.4) * tickfont + 1)
+	end
 	return labels + _fin_tick_len(axis) + _fin_title_push(axis, font)
+end
+
+# plotly.js 2.35.2 (axes.js drawLabels) turns the tick labels of an x axis
+# whose `tickangle` is "auto" (the default; not a log axis) when two
+# neighbouring labels overlap, each taken as wide as its text plus
+# `_FIN_AUTO_ANGLE_GAP` px and centred on its tick (`Lib.bBoxIntersect`): to
+# the first of `autotickangles` (default `_FIN_AUTO_ANGLES`) whose |cos| is
+# at most s / hypot(s, `_FIN_AUTO_ANGLE_LINE_EM` f n), s the tick spacing, f
+# the largest tick font size and n the most lines of a label (else to the
+# one of least |cos|): to 30 deg when s >= √3 · 1.25 f n, below to 90 deg.
+# The estimate takes every label as one line. A log axis is left level.
+const _FIN_AUTO_ANGLES = (0.0, 30.0, 90.0)
+const _FIN_AUTO_ANGLE_GAP = 2.0
+const _FIN_AUTO_ANGLE_LINE_EM = 1.25
+const _FIN_NUMBER_OVERLAP = 1.25
+
+# The labels plotly.js draws on the category x axis `key` (axis type
+# "category", or none and text coordinates that read as neither numbers nor
+# dates, which plotly types as categories): the distinct `x` values of the
+# visible traces on it, in order; `nothing` for any other axis. Read once per
+# run (`accs.memo`: the traces do not change within a run).
+function _fin_x_categories(layout::Layout, key::Symbol, accs::_FinAxes)
+	return get!(accs.memo, Symbol(:x_categories_, key)) do
+		type = _fin_axis_type(layout, key)
+		type in ("-", "category") || return nothing
+		ref = _fin_axis_ref(key)
+		labels = String[]
+		seen = Set{String}()
+		for trace in accs.p.data
+			trace isa GenericTrace || continue
+			_fin_visible(trace) || continue
+			something(_fin_string(get(trace.fields, :xaxis, nothing)), "x") == ref || continue
+			values = get(trace.fields, :x, nothing)
+			(values isa AbstractVector || values isa Tuple) || continue
+			for v in values
+				(v === nothing || v === missing) && continue
+				text = v isa AbstractString || v isa Symbol ? String(v) : nothing
+				if type == "-"
+					(text === nothing || tryparse(Float64, text) !== nothing ||
+						occursin(_PLOTLY_DATE_PATTERN, text)) && return nothing
+				end
+				text = something(text, string(v))
+				text in seen || (push!(seen, text); push!(labels, text))
+			end
+		end
+		return isempty(labels) ? nothing : labels
+	end
+end
+
+# `(width, spacing, font, end, measured)` of the tick labels of x axis
+# `key`, `len` px long: the widest label (px), the px between neighbouring
+# ticks (`nothing` when not known), the tick font size, the share of the axis
+# length between the last tick and the axis end (half a category; 0 for
+# numbers, whose last tick may sit at the end) and whether the labels were
+# measured; `nothing` when the labels are not estimated (date axes, log axes
+# unless `turned` (an explicit angle), an unknown range). Category labels
+# and `ticktext` are measured (`_text_extent`), numbers counted as
+# `_fin_tick_chars` counts them.
+function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turned::Bool)
+	axis = get(layout.fields, key, nothing)
+	font = _fin_mapping_font_size(axis, :tickfont, _fin_font_size(layout))
+	# Text is measured in the face it is drawn in (an :ieee label in Times
+	# New Roman is 22 % narrower than in plotly's default face).
+	family = something(_fin_string(_cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :family)),
+		_fin_string(_cmn_mapping_get(get(layout.fields, :font, nothing), :family)), Some(nothing))
+	type = _fin_axis_type(layout, key)
+	categories = accs isa _FinAxes ? _fin_x_categories(layout, key, accs) : nothing
+	shown = type in ("-", "linear", "log") && categories === nothing ? _fin_shown_range(layout, key, accs) : nothing
+	texts = _cmn_mapping_get(axis, :ticktext)
+	if (texts isa AbstractVector || texts isa Tuple) && !isempty(texts)
+		width = maximum(t -> _text_extent(string(t), font; family)[1], texts)
+		values = _cmn_mapping_get(axis, :tickvals)
+		reals = (values isa AbstractVector || values isa Tuple) ?
+			sort!([Float64(v) for v in values if _fin_isfinite_real(v)]) : Float64[]
+		spacing = nothing
+		if shown !== nothing && type != "log" && length(reals) >= 2 && shown[2] > shown[1]
+			spacing = minimum(diff(reals)) / (shown[2] - shown[1]) * len
+		end
+		return (width, spacing, font, 0.0, true)
+	end
+	if categories !== nothing
+		n = length(categories)
+		# Measured once per run and face (the plan asks for every area).
+		width = get!(accs.memo, Symbol(:x_category_width_, key, :_, font, :_, something(family, ""))) do
+			maximum(c -> _text_extent(c, font; family)[1], categories)
+		end
+		# plotly.js 2.35.2 (axes.js prepTicks/autoTicks): about one category
+		# label per `Lib.bigFont(f)` px, the step a whole number of categories.
+		dtick = _cmn_mapping_get(axis, :dtick)
+		step = _fin_isfinite_real(dtick) && dtick >= 1 ? floor(Float64(dtick)) :
+			max(ceil(n * round(1.2 * font) / max(len, 1.0)), 1.0)
+		return (width, step * len / n, font, 0.5 / n, true)
+	end
+	shown === nothing && return nothing
+	lo, hi = shown
+	(isfinite(lo) && isfinite(hi) && hi > lo && isfinite(hi - lo)) || return nothing
+	if type == "log"
+		turned || return nothing
+		return (_fin_tick_chars(axis, lo, hi, len, true, false) * 0.6 * font, nothing, font, 0.0, false)
+	end
+	width = _fin_tick_chars(axis, lo, hi, len, false, false) * 0.6 * font
+	dtick = _cmn_mapping_get(axis, :dtick)
+	step = _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), false)
+	return (width, step / (hi - lo) * len, font, 0.0, false)
+end
+
+# `(angle, width, font)`: the angle (deg, plotly's clockwise `tickangle`) at
+# which plotly.js draws the tick labels of x axis `key` (`len` px long), 0
+# when level or not known, with the widest label (px) and the tick font
+# size of `_fin_x_label_set`.
+function _fin_x_label_angle(layout::Layout, key::Symbol, accs, len::Float64)
+	axis = get(layout.fields, key, nothing)
+	(_cmn_mapping_get(axis, :visible) === false || _cmn_mapping_get(axis, :showticklabels) === false) &&
+		return (0.0, 0.0, 0.0)
+	angle = _cmn_mapping_get(axis, :tickangle)
+	explicit = _fin_isfinite_real(angle)
+	explicit && abs(sind(Float64(angle))) < 1e-9 && return (0.0, 0.0, 0.0)
+	(explicit || angle === nothing || _fin_string(angle) == "auto") || return (0.0, 0.0, 0.0)
+	set = _fin_x_label_set(layout, key, accs, len, explicit)
+	set === nothing && return (0.0, 0.0, 0.0)
+	width, spacing, font, tail, measured = set
+	explicit && return (Float64(angle), width, font)
+	# A counted number label runs up to a third wider than drawn (a power
+	# exponent, narrow glyphs: "1.5×10⁴" counted 50 px, drawn 38): numbers
+	# overlap only past `_FIN_NUMBER_OVERLAP` of the spacing, so a level row
+	# is not taken for a turned one.
+	(spacing !== nothing &&
+		width + _FIN_AUTO_ANGLE_GAP >= (measured ? 1.0 : _FIN_NUMBER_OVERLAP) * spacing) || return (0.0, width, font)
+	given = _cmn_mapping_get(axis, :autotickangles)
+	angles = given isa AbstractVector && !isempty(given) && all(_fin_isfinite_real, given) ?
+		Float64.(given) : collect(_FIN_AUTO_ANGLES)
+	choose(s) = (limit = s / hypot(s, _FIN_AUTO_ANGLE_LINE_EM * font);
+		i = findfirst(a -> abs(cosd(a)) <= limit, angles);
+		i === nothing ? angles[argmin(abs.(cosd.(angles)))] : angles[i])
+	turn = choose(spacing)
+	# plotly.js keeps a turn to 90 deg through its margin redraws (axes.js:
+	# `_redrawFromAutoMarginCount` and a previous angle of 90): labels turned
+	# less reach past the end of an axis at the paper edge (right for a
+	# clockwise turn), plotly pushes that margin by the overhang and its pad
+	# (plots.js `autoMargin`: `min(12, margins)`), and the narrower plot can
+	# bring the tick spacing below the bound of that angle, so it turns to 90
+	# deg and stays there (six 34-character categories at 400 px under
+	# :default: 30 deg at the first draw, 90 deg drawn; 30 deg kept under
+	# :ieee at 336 px). The push follows the plot it narrows (the last label
+	# sits `tail` of the axis length inside its end): the narrower length is
+	# its fixed point.
+	edge = turn > 0 ? _fin_domain(layout, key)[2] >= 1 - 1e-6 : _fin_domain(layout, key)[1] <= 1e-6
+	if abs(sind(turn)) < 1 - 1e-9 && edge && _fin_automargin(axis)
+		base = _fin_margins_base(layout)
+		pad = min(12.0, base.l, base.r, base.t, base.b)
+		reach = width * abs(cosd(turn)) + 1.2 * font * abs(sind(turn))
+		narrower = (len - reach - pad + (turn > 0 ? base.r : base.l)) / (1 - tail)
+		narrower < len && abs(sind(choose(spacing * max(narrower, 0.0) / len))) > 1 - 1e-9 && (turn = 90.0)
+	end
+	return (turn, width, font)
+end
+
+# Px the tick labels of x axis `key` (`len` px long) reach beyond its ticks
+# when plotly.js draws them turned (`_fin_x_label_angle`), `nothing` when it
+# draws them level: a label w px wide and h = 1.2 font sizes tall (1.6 with
+# the exponents of a log axis) turned by θ is w |sin θ| + h |cos θ| deep; the
+# gap to the ticks is that of a level line (whose 1.4 f + 1 px estimate is h
+# and 0.2 f + 1 px of gap) plus up to 0.25 f that plotly sets a turned label
+# further off (render probe at 10, 12 and 16 px: 30, 45, 60, -45 and -90 deg
+# within 1 px, 90 deg up to 4.3 px over).
+function _fin_x_turned_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
+	angle, width, font = _fin_x_label_angle(layout, key, accs, len)
+	angle == 0 && return nothing
+	s, c = abs(sind(angle)), abs(cosd(angle))
+	height = (_fin_axis_type(layout, key) == "log" ? 1.6 : 1.2) * font
+	return width * s + height * c + 0.2 * font + 1 + 0.25 * font * s
 end
 
 # Width (px) of what an axis draws left of its plot area: tick labels, ticks
@@ -4316,10 +4514,11 @@ function _room_own_extents(plan::_RoomPlan, xkey::Symbol, ykey::Symbol, cur)
 	own[:left] = _fin_left_decoration(layout, plan.accs, ykey, cur[2], plan.Hp)
 	own[:left] > 0 && (own[:left] += _room_y_title_overhang(layout, ykey))
 	xaxis = get(layout.fields, xkey, nothing)
+	len = (cur[1][2] - cur[1][1]) * plan.Wp
 	if something(_fin_string(_cmn_mapping_get(xaxis, :side)), "bottom") == "top"
-		own[:top] = _fin_x_labels_px(layout, xkey)
+		own[:top] = _fin_x_labels_px(layout, xkey; accs = plan.accs, len)
 	else
-		own[:bottom] = _fin_x_labels_px(layout, xkey)
+		own[:bottom] = _fin_x_labels_px(layout, xkey; accs = plan.accs, len)
 	end
 	yaxis = get(layout.fields, ykey, nothing)
 	something(_fin_string(_cmn_mapping_get(yaxis, :side)), "left") == "right" &&
@@ -4332,7 +4531,7 @@ function _room_own_extents(plan::_RoomPlan, xkey::Symbol, ykey::Symbol, cur)
 			own[:right] = max(own[:right], _fin_y_labels_px(layout, plan.accs, key, cur[2], plan.Hp) +
 				_room_y_title_overhang(layout, key))
 		elseif letter == 'x' && over == xref && side == "top"
-			own[:top] = max(own[:top], _fin_x_labels_px(layout, key))
+			own[:top] = max(own[:top], _fin_x_labels_px(layout, key; accs = plan.accs, len))
 		end
 	end
 	return own
@@ -5424,6 +5623,18 @@ function _room_note_margin!(plan, letter::Symbol, px::Real)
 	need = get!(() -> Dict{Symbol, Float64}(), plan.memo, :margin_need)
 	need[letter] = max(get(need, letter, 0.0), Float64(px))
 	return nothing
+end
+
+# The margins the room engine raised that still hold the raise (letter =>
+# the base it raised them from, the user's or the style's): those
+# `_fin_cap_margin_sum!` may lower.
+function _room_owned_margins(layout::Layout)
+	have = _fin_margins_base(layout)
+	owned = Dict{Symbol, Float64}()
+	for (letter, (base, previous)) in _room_margin_record(layout)
+		abs(getfield(have, letter) - previous) <= 0.5 && (owned[letter] = base)
+	end
+	return owned
 end
 
 # After every owner raised what it needs: record the raises queued in
@@ -6926,7 +7137,8 @@ const _FIN_MATH_XTITLE_PAD = 1.0
 
 # The px the bottom margin needs for the math titles of the x axes drawn at
 # the bottom paper edge (0 when none): their tick labels, ticks and title
-# (`_fin_x_labels_px`) and the MathJax depth beyond what plotly pushes.
+# (`_fin_x_labels_px`, turned labels counted given the axis extents `accs`
+# and the plot width `Wp`) and the MathJax depth beyond what plotly pushes.
 # `pending` holds the updates of the calling pass (a y domain there is the
 # one drawn). Only a title whose plain room exceeds the bottom margin `base`
 # (as the user or style set it) counts: plotly then sets the page edge by
@@ -6934,7 +7146,8 @@ const _FIN_MATH_XTITLE_PAD = 1.0
 # plain room is pushed further by plotly than the glyphs reach (:default,
 # 50 px for 48.1 px of plain room: drawn 60 px, the deepest of the titles
 # above 54.4 px), so nothing is written there.
-function _fin_math_xtitle_px(layout::Layout; pending::AbstractDict = Dict{Symbol, Any}(), base::Real = 0.0)
+function _fin_math_xtitle_px(layout::Layout; pending::AbstractDict = Dict{Symbol, Any}(), base::Real = 0.0,
+		accs = nothing, Wp = nothing)
 	need = 0.0
 	font = _fin_font_size(layout)
 	for (key, axis) in layout.fields
@@ -6949,7 +7162,9 @@ function _fin_math_xtitle_px(layout::Layout; pending::AbstractDict = Dict{Symbol
 		edge = queued isa AbstractVector && length(queued) == 2 ? Float64(queued[1]) :
 			_cmn_y_axis_domain(layout, anchor)[1]
 		edge <= 1e-9 || continue
-		plain = _fin_x_labels_px(layout, key)
+		span = get(pending, Symbol(key, :_domain), nothing)
+		span = span isa AbstractVector && length(span) == 2 ? span : _fin_domain(layout, key)
+		plain = _fin_x_labels_px(layout, key; accs, len = Wp === nothing ? nothing : (span[2] - span[1]) * Wp)
 		plain > base || continue
 		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
 		need = max(need, plain + _FIN_MATH_XTITLE_EM * size + _FIN_MATH_XTITLE_PAD)

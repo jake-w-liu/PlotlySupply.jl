@@ -28,7 +28,8 @@ _annotation(fig, name) = _lf(only(a for a in _lay(fig)[:annotations] if get(_lf(
 # of `fig`'s SVG export (`width` x `height` px, the layout size by default)
 # that match each CSS selector of `selectors` (name => selector), measured by
 # the export renderer: where plotly.js draws a decoration, which the layout
-# alone cannot show.
+# alone cannot show. The plot area of each Cartesian subplot comes as
+# "plotarea:<subplot>" ("plotarea:xy", "plotarea:x2y2", ...).
 const _SVG_BOXES_JS = raw"""
 (async function(svgText, W, H, selectors) {
   const host = document.createElement('div');
@@ -57,6 +58,18 @@ const _SVG_BOXES_JS = raw"""
         out[name].push([(r.left - R.left) * sx, (r.top - R.top) * sy, (r.right - R.left) * sx, (r.bottom - R.top) * sy]);
       });
     }
+    // The plot areas of the Cartesian subplots ("plotarea:xy", "plotarea:x2y2", ...):
+    // the clip rectangle of each subplot's plot group, where it is translated to.
+    svg.querySelectorAll('g.overplot > g').forEach(g => {
+      const m = /translate\(([-0-9.e]+),\s*([-0-9.e]+)\)/.exec(g.getAttribute('transform') || '');
+      const cp = (g.getAttribute('clip-path') || '').match(/#([^)'"]+)/);
+      if (!m || !cp) return;
+      const rect = svg.querySelector('clipPath[id="' + cp[1] + '"] rect');
+      if (!rect) return;
+      const x0 = parseFloat(m[1]), y0 = parseFloat(m[2]);
+      out['plotarea:' + g.getAttribute('class')] = [[x0, y0, x0 + parseFloat(rect.getAttribute('width')),
+        y0 + parseFloat(rect.getAttribute('height'))]];
+    });
     return out;
   } finally { host.remove(); }
 })
@@ -539,6 +552,55 @@ end
     k = inset!(sf, (0.15, 0.2, 0.2, 0.3); row = 1, col = 2)
     @test sf.insets[k].xkey == inset_key
     @test only(PlotlySupply._fin_insets(sf.plot, nothing)).col == 2
+end
+
+@testset "Turned x tick labels keep the decorations below them clear" begin
+    # The room below an x axis counted one level line of tick labels, so
+    # decorations placed there ran into labels turned by `xticks!(...; angle)`
+    # or by plotly's automatic turn of overlapping labels (30 deg, or 90 deg
+    # when the ticks are too close for 30), and into the axis title below them.
+    sel = Dict("tick" => "g.xtick text", "title" => "g.g-xtitle", "bar" => "g.colorbar rect.cbfill",
+        "bartitle" => "g.colorbar g.cbtitle", "note" => "g.annotation")
+    clear(boxes, a, b) = !any(_boxes_overlap(p, q) for p in boxes[a], q in boxes[b])
+    z = [sin(i / 2) * cos(j / 2) for i in 1:10, j in 1:5]
+    bar = plot_heatmap(collect(0.0125:0.0001:0.0134), collect(1.0:5.0), z; xlabel = "position (m)")
+    xticks!(bar; angle = 90, format = ".5f")
+    colorbar!(bar; side = :bottom, title = "level")
+    boxes = _svg_boxes(bar, sel)
+    @test !isempty(boxes["tick"]) && length(boxes["bar"]) == 1
+    @test all(clear(boxes, a, b) for a in ("tick", "title"), b in ("bar", "bartitle"))
+    @test _settled(bar)
+
+    x = collect(range(0.0, 1.0; length = 21))
+    note = plot_scatter(x .* 1e-3 .+ 0.0125, x .^ 2; xlabel = "position (m)", ylabel = "y")
+    xticks!(note; angle = 90, format = ".5f")
+    annotate!(note, 0.5, 0.0, "Source: simulation"; coords = :figure, showarrow = false, anchor = :bottom)
+    boxes = _svg_boxes(note, sel)
+    @test length(boxes["note"]) == 1 && clear(boxes, "note", "tick") && clear(boxes, "note", "title")
+    @test _settled(note)
+
+    grid = subplots(2, 1; sync = false)
+    plot_scatter!(grid, x .* 1e-3 .+ 0.0125, x .^ 2; row = 1, col = 1, xlabel = "position (m)", ylabel = "y")
+    plot_scatter!(grid, x, x .^ 2; row = 2, col = 1, xlabel = "x", ylabel = "y")
+    xticks!(grid; row = 1, col = 1, angle = 90, format = ".5f")
+    title!(grid, "Lower panel"; row = 2, col = 1)
+    boxes = _svg_boxes(grid, sel)
+    upper = filter(b -> b[2] < boxes["plotarea:x2y2"][1][2], boxes["title"])
+    @test length(upper) == 1 && !_boxes_overlap(upper[1], boxes["plotarea:x2y2"][1])
+    @test !any(_boxes_overlap(upper[1], n) for n in boxes["note"])
+    @test !any(_boxes_overlap(t, boxes["plotarea:x2y2"][1]) for t in boxes["tick"])
+    @test _settled(grid)
+
+    # Long category names that plotly turns by itself.
+    cats = ["category number $k with a long name" for k in 1:6]
+    auto = with_style(:ieee) do
+        f = plot_bar(cats, collect(1.0:6.0); xlabel = "category", ylabel = "value")
+        annotate!(f, 0.5, 0.0, "Source: survey data"; coords = :figure, showarrow = false, anchor = :bottom)
+        f
+    end
+    boxes = _svg_boxes(auto, sel)
+    @test length(boxes["note"]) == 1 && clear(boxes, "note", "tick") && clear(boxes, "note", "title")
+    @test _settled(auto)
 end
 
 @testset "An equal-aspect inset is fitted inside its host's fitted box" begin
