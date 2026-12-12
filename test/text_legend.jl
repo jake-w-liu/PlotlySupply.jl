@@ -834,6 +834,29 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test used < 4 && PS._legend_box_size(p, "legend")[1] <= area
 	end
 
+	@testset "set_fonts!: the family reaches the text estimates" begin
+		# The estimates measure in the family of the figure's style; set_fonts!
+		# recorded the sizes it set there but not the family, so a long x title
+		# under :publication was measured in Times after a switch to Courier New,
+		# left unbroken and drawn past both page edges.
+		long = "temperature of the sample measured at the probe position near the inlet of the channel (K)"
+		xtitle(f) = PS._fin_title_text(pl(f).layout.fields[:xaxis])
+		f = with_style(() -> plot_scatter(1:10, sin.(1:10); xlabel = long), :publication)
+		@test !occursin("<br>", xtitle(f))
+		set_fonts!(f; family = "Courier New")
+		@test PS._figure_recorded_style(pl(f)).font_family == "Courier New"
+		@test PS._with_figure_style(PS._text_scope_family, pl(f)) == "Courier New"
+		@test occursin("<br>", xtitle(f))
+		# a family without a table is estimated with the widest measured faces
+		set_fonts!(f; family = "Fira Mono")
+		@test PS._with_figure_style(() -> [m.name for m in PS._text_family_candidates(PS._text_scope_family())], pl(f)) ==
+			[PS._TEXT_FAMILY_DEFAULT.name]
+		# a call without a family keeps it; the sizes are recorded as before
+		set_fonts!(f; size = 9)
+		@test PS._figure_recorded_style(pl(f)).font_family == "Fira Mono" &&
+			PS._figure_recorded_style(pl(f)).fontsize == 9
+	end
+
 	@testset "default legend placement avoids the data" begin
 		# a rising curve leaves the top left free, a falling one the top right
 		sf = subplots(1, 2; sync = false)
