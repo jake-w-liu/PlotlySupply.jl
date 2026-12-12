@@ -109,6 +109,18 @@ end
 	@test strokes(svg(way)) == ["rgb(0, 0, 128)", "rgb(214, 39, 40)"]
 	@test strokes(svg(plot_scatter(1:3, [1.0, 3.0, 2.0]; color = "gray80"))) == ["rgb(204, 204, 204)"]
 	@test strokes(svg(plot_scatter(1:3, [1.0, 3.0, 2.0]; color = "red"))) == ["rgb(255, 0, 0)"]
+	# arrow! draws its shaft exactly from the start to the end point, with any
+	# heads (the shaft of an arrow from x = 2 to x = 8 began 1.5 px after x = 2).
+	for head in (:end, :start, :both)
+		fig = plot_scatter([0.0, 10.0], [0.0, 1.0]; xrange = (0, 10), yrange = (0, 1), mode = "markers")
+		vline!(fig, [2, 8]; color = "#00ff00")
+		arrow!(fig, 2, 0.5, 8, 0.5; head, color = "#ff00ff", linewidth = 2)
+		text = String(savefig(fig; format = "svg", width = 400, height = 300))
+		guides = [parse(Float64, m[1]) for m in eachmatch(r"<path d=\"M([0-9.]+),[0-9.]+L[0-9.]+,[0-9.]+\"[^>]*stroke: rgb\(0, 255, 0\)", text)]
+		shaft = match(r"class=\"annotation-arrow-g\"[^>]*><path d=\"M([0-9.]+),[0-9.]+L([0-9.]+),[0-9.]+\"", text)
+		@test length(guides) == 2 && shaft !== nothing
+		@test isapprox(parse(Float64, shaft[1]), guides[1]; atol = 0.01) && isapprox(parse(Float64, shaft[2]), guides[2]; atol = 0.01)
+	end
 end
 
 @testset "savefig: Plotly.js readiness uses the export timeout" begin

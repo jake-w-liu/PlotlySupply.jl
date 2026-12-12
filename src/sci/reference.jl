@@ -1437,9 +1437,10 @@ end
 
 # Annotation drawing an arrow from `tail` to `tip` (both in axis units, i.e.
 # log10 on log axes, or dates on a date axis) with heads per `head` (:end at
-# the tip, :start at the tail, :both). The text is empty, so plotly.js starts
-# the shaft exactly at the tail; standoffs are 0 so the head tips touch the
-# end points.
+# the tip, :start at the tail, :both). plotly.js starts the shaft at the edge
+# of the text box, so the text is empty and the box has no pad or border
+# (plotly's default 1 px pad and 1 px border moved the start 1.5 px off the
+# tail); standoffs are 0 so the head tips touch the end points.
 function _ref_arrow_annotation(
 	cell::_CellTarget,
 	tip::Tuple{Any, Any},
@@ -1468,6 +1469,8 @@ function _ref_arrow_annotation(
 		:arrowside => head === :end ? "end" : head === :start ? "start" : "end+start",
 		:standoff => 0,
 		:startstandoff => 0,
+		:borderpad => 0,
+		:borderwidth => 0,
 		:name => name,
 	)
 	isempty(color) || (fields[:arrowcolor] = color)
