@@ -4252,18 +4252,32 @@ end
 
 # Px the tick labels of x axis `key` (`len` px long) reach beyond its ticks
 # when plotly.js draws them turned (`_fin_x_label_angle`), `nothing` when it
-# draws them level: a label w px wide and h = 1.2 font sizes tall (1.6 with
-# the exponents of a log axis) turned by θ is w |sin θ| + h |cos θ| deep; the
-# gap to the ticks is that of a level line (whose 1.4 f + 1 px estimate is h
-# and 0.2 f + 1 px of gap) plus up to 0.25 f that plotly sets a turned label
-# further off (render probe at 10, 12 and 16 px: 30, 45, 60, -45 and -90 deg
-# within 1 px, 90 deg up to 4.3 px over).
+# draws them level. plotly.js 2.35.2 (axes.js makeLabelFns and drawLabels)
+# sets the baseline of a label 0.2 f + 0.5 px beyond the ticks plus o font
+# sizes f (o = 1 below a bottom axis and -0.2 above a top one; an explicit
+# `tickangle` of 90 / -90 makes it 0.5 / 0.7 at the bottom, 0.35 / 0.5 on
+# top) and turns the label by θ about the point f / 2 above its baseline: a
+# label w px wide reaches 0.2 f + 1 + (o - 0.5) f + w |sin θ| + d |cos θ|
+# below the ticks of a bottom axis (with 0.5 - o above a top one), d the part
+# of the level line beyond that point (the level estimate, 1.4 f + 1 or 1.8 f
+# + 1 on a log axis, less the rest at θ = 0). Against the export (the labels'
+# drawn widths, 10 to 16 px fonts, explicit angles of ±30 to ±90 deg and
+# plotly's own 30 and 90 deg, both sides) within 0.4 px; plotly's own 90 deg
+# sits 0.5 f deeper than an explicit 90.
 function _fin_x_turned_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
 	angle, width, font = _fin_x_label_angle(layout, key, accs, len)
 	angle == 0 && return nothing
-	s, c = abs(sind(angle)), abs(cosd(angle))
-	height = (_fin_axis_type(layout, key) == "log" ? 1.6 : 1.2) * font
-	return width * s + height * c + 0.2 * font + 1 + 0.25 * font * s
+	axis = get(layout.fields, key, nothing)
+	top = _fin_string(_cmn_mapping_get(axis, :side)) == "top"
+	given = _cmn_mapping_get(axis, :tickangle)
+	shift(k) = (top ? 0.5 - k : k - 0.5) * font
+	o = top ? -0.2 : 1.0
+	gap = 0.2 * font + 1
+	beyond = (_fin_axis_type(layout, key) == "log" ? 1.8 : 1.4) * font + 1 - gap - shift(o)
+	if _fin_isfinite_real(given) && abs(Float64(given)) == 90
+		o = top ? (given > 0 ? 0.35 : 0.5) : (given > 0 ? 0.5 : 0.7)
+	end
+	return gap + shift(o) + width * abs(sind(angle)) + beyond * abs(cosd(angle))
 end
 
 # Width (px) of what an axis draws left of its plot area: tick labels, ticks

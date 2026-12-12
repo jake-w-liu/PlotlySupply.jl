@@ -603,6 +603,41 @@ end
     @test _settled(auto)
 end
 
+@testset "Turned x tick labels are counted as deep as plotly.js draws them" begin
+    # plotly.js sets the baseline of an x tick label beyond the ticks by a
+    # share of the font size that depends on the side and on an explicit
+    # tickangle of ±90, and turns the label about the point half a font size
+    # above it: its own 90 deg turn reaches 0.5 font sizes further than an
+    # explicit 90 deg one (the room counted 3 px too little below a bottom
+    # axis at 12 px, 5 px above a top one, and 3 px too much for an explicit
+    # 90 deg). Category names are measured, so the room is compared with the
+    # labels drawn in the export.
+    cases = ((:auto, 90), (:auto, 30), (:explicit, 90), (:explicit, -90), (:explicit, 45))
+    for side in ("bottom", "top"), (kind, angle) in cases
+        if kind === :auto
+            names = angle == 90 ? ["c$k" for k in 1:12] : ["label $k" for k in 1:6]
+            fig = plot_bar(names, collect(1.0:length(names)); xlabel = "category")
+            figsize!(fig, angle == 90 ? 196 : 316, 300)
+        else
+            fig = plot_bar(["label $k" for k in 1:4], collect(1.0:4.0); xlabel = "category")
+            xticks!(fig; angle)
+        end
+        relayout!(fig; xaxis_side = side)
+        boxes = _svg_boxes(fig, Dict("tick" => "g.xtick text"))
+        area = boxes["plotarea:xy"][1]
+        drawn = side == "bottom" ? maximum(b[4] for b in boxes["tick"]) - area[4] :
+            area[2] - minimum(b[2] for b in boxes["tick"])
+        layout = _lplot(fig).layout
+        plan = _LY._room_plan(fig)
+        dom = _LY._fin_domain(layout, :xaxis)
+        turned = _LY._fin_x_turned_labels_px(layout, :xaxis, plan.accs, (dom[2] - dom[1]) * plan.Wp)
+        @test turned !== nothing
+        counted = something(turned, 0.0) + _LY._fin_tick_len(_ax(fig, :xaxis))
+        # The names are measured within about 1 px of the drawn text.
+        @test abs(counted - drawn) <= 1.5
+    end
+end
+
 @testset "An equal-aspect inset is fitted inside its host's fitted box" begin
     # An inset that is itself fitted for equal aspect keeps the fractions of
     # its host's plot box it was made with: it was fitted to the paper
