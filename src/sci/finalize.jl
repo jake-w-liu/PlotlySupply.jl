@@ -6535,7 +6535,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	accs = _fin_collect_axes(p)
 	_fin_sticky_updates!(updates, p, accs)
 	_fin_domain_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
-	_fin_trace_margin_updates!(updates, p, _fin_figure_size(ctx, p.layout)[2])
+	_fin_trace_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
 	# Log-axis tick labels and long axis titles at this figure size
 	# (W7/Z70/W5, src/sci/axes.jl).
 	_axes_finalize_updates!(updates, p, _fin_figure_size(ctx, p.layout), accs)
@@ -6694,8 +6694,12 @@ const _FIN_PARCOORDS_EXTENT_OFFSET = 10.0
 # of it) or of an angular indicator gauge (the end tick labels beyond the
 # arc), so a journal style's few-px margin drew them off the page. Every side
 # of an explicit margin smaller than they need is grown (only grown, as for
-# polar and ternary subplots above).
-function _fin_trace_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height::Float64)
+# polar and ternary subplots above), the top and bottom ones to at most
+# `_TIGHT_MAX_MARGIN_FRACTION` of the figure `height`, the left and right ones
+# of its width `figure_width` (capped by the height, an 800 x 200 px figure
+# cut the first dimension title, which needed 127 px of left margin, at 90 px).
+function _fin_trace_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height::Float64,
+		figure_width::Float64 = _fin_layout_size(p.layout)[1])
 	margin = get(p.layout.fields, :margin, nothing)
 	margin === nothing && return updates
 	need = Dict(:l => 0.0, :r => 0.0, :t => 0.0, :b => 0.0)
@@ -6741,14 +6745,13 @@ function _fin_trace_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height:
 			need[:r] = max(need[:r], ends)
 		end
 	end
-	cap = _TIGHT_MAX_MARGIN_FRACTION * height
 	for side in (:l, :r, :t, :b)
 		need[side] > 0 || continue
 		have = _cmn_mapping_get(margin, side)
 		_fin_isfinite_real(have) || continue
 		queued = get(updates, Symbol(:margin_, side), nothing)
 		_fin_isfinite_real(queued) && (have = max(Float64(have), Float64(queued)))
-		want = min(need[side], cap)
+		want = min(need[side], _TIGHT_MAX_MARGIN_FRACTION * (side in (:l, :r) ? figure_width : height))
 		want > have + 1e-9 && (updates[Symbol(:margin_, side)] = _style_number(want))
 	end
 	return updates

@@ -24,6 +24,56 @@ _err(f) = try f(); nothing catch e; e end
 _names(fig) = [string(get(_lf(a), :name, "")) for a in get(_lay(fig), :annotations, Any[])]
 _annotation(fig, name) = _lf(only(a for a in _lay(fig)[:annotations] if get(_lf(a), :name, "") == name))
 
+# Boxes ([left, top, right, bottom], px of the layout) of the visible elements
+# of `fig`'s SVG export (`width` x `height` px, the layout size by default)
+# that match each CSS selector of `selectors` (name => selector), measured by
+# the export renderer: where plotly.js draws a decoration, which the layout
+# alone cannot show.
+const _SVG_BOXES_JS = raw"""
+(async function(svgText, W, H, selectors) {
+  const host = document.createElement('div');
+  host.style.position = 'absolute'; host.style.left = '0px'; host.style.top = '0px';
+  host.innerHTML = svgText; document.body.appendChild(host);
+  try {
+    const svg = host.querySelector('svg');
+    svg.setAttribute('width', W); svg.setAttribute('height', H);
+    await new Promise(r => setTimeout(r, 50));
+    const R = svg.getBoundingClientRect();
+    const sx = W / R.width, sy = H / R.height;
+    const visible = el => {
+      for (let e = el; e && e !== svg; e = e.parentElement) {
+        const cs = window.getComputedStyle(e);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+      }
+      return true;
+    };
+    const out = {};
+    for (const name in selectors) {
+      out[name] = [];
+      svg.querySelectorAll(selectors[name]).forEach(el => {
+        if (!visible(el)) return;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return;
+        out[name].push([(r.left - R.left) * sx, (r.top - R.top) * sy, (r.right - R.left) * sx, (r.bottom - R.top) * sy]);
+      });
+    }
+    return out;
+  } finally { host.remove(); }
+})
+"""
+function _svg_boxes(fig, selectors::AbstractDict; width = nothing, height = nothing)
+    W = something(width, get(_lay(fig), :width, 700))
+    H = something(height, get(_lay(fig), :height, 500))
+    svg = String(width === nothing ? savefig(fig; format = "svg") : savefig(fig; format = "svg", width, height))
+    js = _SVG_BOXES_JS * "(" * JSON.json(svg) * ", $(W), $(H), " * JSON.json(selectors) * ")"
+    found = _LY._with_export_window() do ec, app, win, divid
+        _LY._ec_run(ec, win, js)
+    end
+    return Dict(String(k) => [Float64.(b) for b in v] for (k, v) in found)
+end
+# Whether boxes `a` and `b` overlap by more than `tol` px in both directions.
+_boxes_overlap(a, b; tol = 0.5) = min(a[3], b[3]) - max(a[1], b[1]) > tol && min(a[4], b[4]) - max(a[2], b[2]) > tol
+
 function _title_text(axis)
     t = get(_lf(axis), :title, nothing)
     t isa AbstractString && return t
@@ -1504,6 +1554,19 @@ end
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency f (Hz)"), :b) == 4
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency \$f\$ (Hz)"), :b) > 4
     end
+    # The left and right margins a parcoords trace needs are capped by the
+    # figure width: in a wide, short figure the first dimension title,
+    # centred on the first axis, was cut at the page edge (margin.l capped
+    # at 0.45 of the 200 px height).
+    dims = [attr(label = "Normalised absorption coefficient (1/m)", values = [1.0, 2.0, 3.0]),
+        attr(label = "b", values = [3.0, 2.0, 1.0])]
+    wide = Plot([PlotlyBase.GenericTrace("parcoords"; dimensions = dims)],
+        Layout(width = 800, height = 200, margin = attr(l = 4, r = 4, t = 4, b = 4)))
+    _LY._finalize_figure!(wide)
+    titles = _svg_boxes(wide, Dict("title" => "text.axis-title"))["title"]
+    @test length(titles) == 2 && all(b -> b[1] >= 0 && b[3] <= 800, titles)
+    @test _margin(wide, :l) > 0.45 * 200 && _settled(wide)
+
     # Decorations taller than a small figure still leave a usable plot height.
     big = with_style(:nature) do
         p = plot_scatter(1:5, [1.0, 2, 3, 2, 1]; legend = "a", ylabel = repeat("long left title ", 3),
