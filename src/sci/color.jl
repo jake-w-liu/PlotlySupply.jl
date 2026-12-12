@@ -875,6 +875,9 @@ function colormap_colors(
 	kwargs...,
 )
 	_reject_keywords("colormap_colors", kwargs; accepted = (:reverse, :range))
+	# A Bool is an Integer to Julia but no colour count (`colormap` refuses
+	# it as its `n` too).
+	n isa Bool && throw(ArgumentError("colormap_colors: `n` must be an integer (at least 1); got $(n)."))
 	n >= 1 || throw(ArgumentError("colormap_colors: `n` must be at least 1; got $(n)."))
 	# errors-inputs-10: a count beyond Int (typemax(Int128)) or one no memory
 	# holds is an ArgumentError, not an InexactError or an exhausted machine.

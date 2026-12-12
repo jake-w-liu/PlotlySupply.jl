@@ -1325,7 +1325,7 @@ register_style!(:talk, PlotStyle(; fontsize = 18, tick_fontsize = 16, linewidth 
 set_default_style!(:talk)
 ```
 """
-register_style!(name::AbstractString, style::PlotStyle) = register_style!(Symbol(name), style)
+register_style!(name::AbstractString, style::PlotStyle; kwargs...) = register_style!(Symbol(name), style; kwargs...)
 
 function register_style!(name::Symbol, style::PlotStyle; kwargs...)
 	_reject_keywords("register_style!", kwargs)
@@ -3070,7 +3070,17 @@ function _set_fonts_roles(;
 	units isa Symbol ||
 		throw(ArgumentError("$(who): `units` must be :px or :pt; got $(repr(units))."))
 	scale = _style_px_per_unit(units, _SET_FONTS_UNITS, who)
-	px(value, name) = _style_font_size(_style_nonnegative(value, who, name) * scale, who, name)
+	# A size in `units` -> px: 0 (unset) or at least plotly's 1 px, an error
+	# quoting the size as the caller gave it ("got 0.5 pt", not its px value).
+	function px(value, name)
+		pixels = _style_nonnegative(value, who, name) * scale
+		(pixels == 0 || pixels >= 1) ||
+			throw(ArgumentError(
+				"$(who): `$(name)` must be 0 (unset) or at least " *
+				(units === :px ? "1 px; got $(value)." : "$(_style_number(1 / scale)) $(units) (1 px); got $(value) $(units)."),
+			))
+		return pixels
+	end
 	return _FontRoles(
 		String(family),
 		px(size, "size"),

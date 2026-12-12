@@ -733,6 +733,12 @@ end
 	for name in (:default, :publication, :ieee)
 		@test _a_err(() -> register_style!(name, PlotStyle())) isa ArgumentError
 	end
+	# A keyword is refused the same way for a Symbol and a String name (the
+	# String form threw a MethodError), and nothing is registered.
+	for name in (:axes_style_kw, "axes_style_kw")
+		@test startswith(_a_msg(() -> register_style!(name, PlotStyle(); foo = 1)), "register_style!: unsupported keyword argument(s) `foo`")
+	end
+	@test !haskey(_A._STYLE_REGISTRY, :axes_style_kw)
 	delete!(_A._STYLE_REGISTRY, :axes_style_test)
 end
 
@@ -1023,6 +1029,14 @@ end
 	scene = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "polar")])
 	set_fonts!(scene; label = 15, tick = 9)
 	@test _a_ax(scene, :scene, :zaxis, :title, :font, :size) == 15 && _a_ax(scene, :polar, :angularaxis, :tickfont, :size) == 9
+	# A size below 1 px is reported in the caller's units (0.5 pt was
+	# reported as "got 0.6666666666666666").
+	@test _a_rejects(() -> set_fonts!(fig; tick = 0.5, units = :pt), fig,
+		"set_fonts!: `tick` must be 0 (unset) or at least 0.75 pt (1 px); got 0.5 pt.")
+	@test _a_rejects(() -> set_fonts!(fig; tick = 0.5), fig, "set_fonts!: `tick` must be 0 (unset) or at least 1 px; got 0.5.")
+	@test _a_rejects(() -> set_fonts!(cells; row = 1, col = 2, label = 0.6, units = :pt), cells,
+		"set_fonts!: `label` must be 0 (unset) or at least 0.75 pt (1 px); got 0.6 pt.")
+	@test set_fonts!(fig; tick = 0.75, units = :pt) === nothing && _a_ax(fig, :xaxis, :tickfont, :size) == 1
 	for (kw, needle) in (((size = -1,), "set_fonts!"), ((tick = 0.5,), "set_fonts!"), ((label = 12, units = :cm), "set_fonts!"),
 			((color = "notacolor",), "set_fonts!"), ((tick = 10, row = 1, col = 1), "set_fonts!"),
 			((ticks = 9,), "set_fonts!: unsupported keyword argument(s) `ticks`"))

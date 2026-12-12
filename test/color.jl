@@ -121,6 +121,10 @@ end
 			() -> colormap_colors("viridis", 3; range = 0.5), () -> colormap_colors("viridis", 2^24 + 1))
 		@test _c_err(bad) isa ArgumentError
 	end
+	# A Bool is no colour count, as for colormap's `n` (true gave one colour).
+	for flag in (true, false)
+		@test _c_msg(() -> colormap_colors("viridis", flag)) == "colormap_colors: `n` must be an integer (at least 1); got $(flag)."
+	end
 
 	@test discrete_colormap(["red", "green", "blue"]) == [(0.0, "#FF0000"), (1 / 3, "#FF0000"),
 		(1 / 3, "#008000"), (2 / 3, "#008000"), (2 / 3, "#0000FF"), (1.0, "#0000FF")]
