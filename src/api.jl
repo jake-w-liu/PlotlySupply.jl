@@ -4181,8 +4181,8 @@ function subplots(
 	rows_i = Int(rows)
 	cols_i = Int(cols)
 	_check_subplot_dims(rows_i, cols_i)
-	_require_size_option(width, "subplots", "width")
-	_require_size_option(height, "subplots", "height")
+	_require_figure_size_option(width, "subplots", "width")
+	_require_figure_size_option(height, "subplots", "height")
 	resolved_window_title = isempty(window_title) ? title : window_title
 	# Pure validation of the window options (size limits, app/show types),
 	# applied below only with sync = true.
@@ -15084,8 +15084,8 @@ function _scatterpolar_impl!(
 			"$(who): `rlabel_angle` must be a finite angle in degrees or nothing; got " *
 			"$(repr(rlabel_angle)).",
 		))
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	_require_size_option(fontsize, who, "fontsize")
 	(grid === nothing || grid isa Bool) || throw(ArgumentError(
 		"$(who): `grid` must be true, false or nothing (a polar plot has no x/y " *
@@ -20009,8 +20009,8 @@ function _apply_basic_plot_options!(
 	apply_template::Bool = true,
 	who::AbstractString = "plot",
 )
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	_require_size_option(fontsize, who, "fontsize")
 	# The title is the first write, so a label `_label` rejects throws before
 	# anything has changed.
@@ -20271,8 +20271,8 @@ end
 
 # `width`, `height` and `fontsize` of the charts without Cartesian axes.
 function _extended_validate_sizes(who::AbstractString; width, height, fontsize)
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	_require_size_option(fontsize, who, "fontsize")
 	return nothing
 end

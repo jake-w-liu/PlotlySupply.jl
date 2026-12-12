@@ -192,10 +192,25 @@ function _require_size_option(value, who::AbstractString, name::AbstractString)
 	return value
 end
 
+# A figure `width` / `height` keyword in CSS pixels: 0 leaves the dimension
+# automatic, any other size must be at least plotly's 10 px
+# (`_STYLE_MIN_FIGURE_PX`; plotly.js draws a smaller layout size at its
+# default, so `width = 5` exported 700 px wide), as for `figsize!` and
+# `PlotStyle(; width)`.
+function _require_figure_size_option(value, who::AbstractString, name::AbstractString)
+	_require_size_option(value, who, name)
+	(value == 0 || value >= _STYLE_MIN_FIGURE_PX) ||
+		throw(ArgumentError(
+			"$(who): `$(name)` must be 0 (automatic) or at least " *
+			"$(_style_number(_STYLE_MIN_FIGURE_PX)) px (plotly's smallest figure); got $(repr(value)).",
+		))
+	return value
+end
+
 # `width` / `height` in CSS pixels; 0 leaves the dimension automatic.
 function _apply_figure_size!(fig, who::AbstractString; width = 0, height = 0)
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	width > 0 && relayout!(fig, width = width)
 	height > 0 && relayout!(fig, height = height)
 	return nothing
@@ -1075,8 +1090,8 @@ function _validate_cartesian_options(
 	_require_axis_scale(yscale, who, "yscale")
 	_require_axis_range(fig, :x, xrange, xscale, who)
 	_require_axis_range(fig, :y, yrange, yscale, who)
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	_require_size_option(fontsize, who, "fontsize")
 	_require_grid_option(grid, who)
 	return nothing

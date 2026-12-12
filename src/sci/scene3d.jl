@@ -618,8 +618,8 @@ function _s3_options(
 	ranges = map(((:xaxis, xrange, "xrange"), (:yaxis, yrange, "yrange"), (:zaxis, zrange, "zrange"))) do (axis, range, name)
 		_s3_stored_range(layout, scenekey, axis, _s3_range(range, who, name), who, name)
 	end
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	_require_size_option(fontsize, who, "fontsize")
 	isempty(title) || _label(title)
 	return _S3Options(

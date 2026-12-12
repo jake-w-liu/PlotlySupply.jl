@@ -787,6 +787,30 @@ end
 	@test _a_rejects(() -> figsize!(sf, 600, 400; row = 2, col = 2), sf, "figsize!:")
 end
 
+@testset "figure size and font size keywords" begin
+	# plotly.js draws a figure narrower or lower than 10 px at its default
+	# size (width = 5, height = 5 was exported 700 x 500 px), so the size
+	# keywords refuse it as figsize! and PlotStyle do; 0 stays automatic.
+	constructors = (
+		"plot_scatter" => kw -> plot_scatter(1:3, 1:3; kw...),
+		"plot_heatmap" => kw -> plot_heatmap([1.0 2; 3 4]; kw...),
+		"plot_pie" => kw -> plot_pie([1, 2]; kw...),
+		"plot_surface" => kw -> plot_surface([1.0 2; 3 4]; kw...),
+		"plot_scatterpolar" => kw -> plot_scatterpolar([0, 90], [1, 2]; kw...),
+		"subplots" => kw -> subplots(1, 1; sync = false, kw...),
+	)
+	for (who, make) in constructors
+		for kw in ((width = 5,), (height = 9.99,), (width = 0.5, height = 400))
+			name = first(k for (k, v) in pairs(kw) if v < 10)
+			@test occursin("$(who): `$(name)` must be 0 (automatic) or at least 10 px", _a_msg(() -> make(kw)))
+		end
+		@test _a_err(() -> make((width = 10, height = 10))) === nothing
+		@test _a_err(() -> make((width = 0, height = 0))) === nothing
+	end
+	fig = plot_scatter(1:3, 1:3)
+	@test _a_rejects(() -> plot_scatter!(fig, 1:3, 1:3; height = 5), fig, "plot_scatter!: `height` must be 0 (automatic) or at least 10 px")
+end
+
 @testset "the active style on new figures" begin
 	# :default reproduces the 1.x look and writes no style keys.
 	d = plot_scatter(1:3, [[1, 2, 3], [3, 2, 1]]; legend = ["a", "b"])
