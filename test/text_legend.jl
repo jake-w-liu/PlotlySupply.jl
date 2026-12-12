@@ -798,6 +798,42 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test lg(f)[:bgcolor] == dark.bgcolor
 	end
 
+	@testset "legend estimates follow plotly.js" begin
+		# plotly.js 2.35.2 (legend/draw.js computeLegendDimensions) keeps
+		# `tracegroupgap` (10 px) between the groups of a vertical legend whose
+		# order is "grouped" - its default once a trace has a legendgroup, as
+		# the stems of plot_stem do.
+		f = plot_stem(1:5, [collect(1.0:5), collect(2.0:6), collect(3.0:7)]; legend = ["a", "b", "c"])
+		set_legend!(f; position = :outside_right)
+		grouped = PS._legend_box_height(pl(f), "legend")
+		relayout!(f; legend_traceorder = "normal")
+		@test grouped - PS._legend_box_height(pl(f), "legend") == 2 * 10
+		relayout!(f; legend_traceorder = "grouped", legend_tracegroupgap = 4)
+		@test grouped - PS._legend_box_height(pl(f), "legend") == 2 * (10 - 4)
+		# entries without a group form one group: no gap
+		g = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "b", "c"])
+		ungrouped = PS._legend_box_height(pl(g), "legend")
+		relayout!(g; legend_traceorder = "grouped")
+		@test PS._legend_box_height(pl(g), "legend") == ungrouped
+		# A title without a size of its own is drawn at Math.round(1.2 x) the
+		# entries' size (Lib.bigFont, a half rounds up): 8.75 px entries, 11 px.
+		fig = plot_scatter(1:3, [[1, 2, 3], [3, 2, 1]]; legend = ["a", "b"])
+		set_legend!(fig; fontsize = 8.75, title = "T")
+		@test PS._legend_title_size(pl(fig), lg(fig)) == 11
+		# A title left of column entries takes its drawn width (at the title
+		# size, in the legend's family) from the room the columns may use.
+		fig = plot_scatter(1:3, [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]; legend = ["alpha", "beta", "gamma", "delta"])
+		set_legend!(fig; position = :topright, title = "Simulation method", title_side = :left)
+		p, box = pl(fig), lg(fig)
+		widths = PS._legend_entry_widths(p, box, PS._legend_entry_indices(p, "legend"))
+		body = PS._legend_columns_width(widths, PS._legend_column_assignment(4, 4, 'c'), 0.0, 0.0)
+		title = PS._text_extent("Simulation method", PS._legend_title_size(p, box);
+			family = PS._legend_entry_font_family(p, box))[1] + 2 * PS._LEGEND_ITEM_GAP
+		area = body + title - 5
+		used = @test_logs (:warn, r"legend columns") PS._legend_apply_columns!(p, "legend", 4; area = area, who = "probe")
+		@test used < 4 && PS._legend_box_size(p, "legend")[1] <= area
+	end
+
 	@testset "default legend placement avoids the data" begin
 		# a rising curve leaves the top left free, a falling one the top right
 		sf = subplots(1, 2; sync = false)

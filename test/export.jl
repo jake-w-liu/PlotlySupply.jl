@@ -611,6 +611,16 @@ end
 	@test savefig(fig; format = "png") == reference
 end
 
+@testset "savefig: a legend of groups is no taller than its estimate" begin
+	# plotly.js keeps 10 px between the groups of a vertical legend (the
+	# stems of plot_stem are groups): the estimate missed them.
+	fig = plot_stem(1:5, [collect(1.0:5), collect(2.0:6), collect(3.0:7)]; legend = ["a", "b", "c"])
+	set_legend!(fig; position = :outside_right)
+	svg = String(savefig(fig; format = "svg"))
+	drawn = parse(Float64, match(r"<g class=\"legend\"[^>]*>\s*<rect class=\"bg\" height=\"([0-9.]+)\"", svg).captures[1])
+	@test drawn <= PlotlySupply._legend_box_height(PlotlySupply._plot_obj(fig), "legend")
+end
+
 @testset "savefig: literal dollars in colorbar tick labels are drawn as text" begin
 	# Two literal dollars in a colorbar tick label made plotly.js hand the label
 	# to MathJax, which never finishes a colorbar tick label: the export waited

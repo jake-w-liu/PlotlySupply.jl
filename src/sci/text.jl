@@ -2294,12 +2294,13 @@ end
 
 # Font size (px) of the title of legend box `box`: its own, else plotly.js's
 # default, the entry font enlarged by 1.2 and rounded (legend/defaults.js
-# `Lib.bigFont`).
+# `Lib.bigFont`: JavaScript's Math.round, which rounds a half up; 8.75 px
+# entries get an 11 px title, not the 10 px of rounding to even).
 function _legend_title_size(p::Plot, box::AbstractDict)
 	title = _symbol_dict(get(box, :title, nothing))
 	own = _legend_real(get(_symbol_dict(get(title, :font, nothing)), :size, nothing))
 	(own === nothing || own <= 0) || return own
-	return Float64(round(1.2 * _legend_entry_font_size(p, box)))
+	return Float64(round(1.2 * _legend_entry_font_size(p, box), RoundNearestTiesUp))
 end
 
 # Estimated px width of each entry of `indices` as plotly.js lays it out
@@ -2560,7 +2561,11 @@ function _legend_apply_columns!(
 	# plotly.js 2.35.2 shifts the entries right by the title width for every
 	# side containing "left" ("left" and "top left": `computeLegendDimensions`).
 	title_left = has_title && occursin("left", string(get(title, :side, "top")))
-	title_width = title_left ? _text_extent(title_text, _legend_entry_font_size(p, box))[1] + 2 * _LEGEND_ITEM_GAP : 0.0
+	# The title is drawn at its own size in the legend's family, as
+	# `_legend_box_size` measures it (at the entries' size, 4 columns were kept
+	# in a box 10 px wider than the room).
+	title_width = title_left ? _text_extent(title_text, _legend_title_size(p, box);
+		family = _legend_entry_font_family(p, box))[1] + 2 * _LEGEND_ITEM_GAP : 0.0
 	available = _legend_available_width(p, box, Float64(span); legend_id = legend_id, area = area)
 	wanted = min(Int(ncols), length(indices))
 	used = wanted
@@ -3445,7 +3450,7 @@ function _legend_box_height(
 	orientation === nothing && (orientation = something(get(box, :orientation, nothing), "v"))
 	order = get(box, :traceorder, "")
 	body = if orientation != "h"
-		sum(heights)
+		sum(heights) + _legend_group_gaps(p, box, legend_id, indices)
 	elseif order isa AbstractString && occursin("grouped", order)
 		columns = Dict{Any, Float64}()
 		for (j, index) in enumerate(indices)
@@ -3471,6 +3476,46 @@ function _legend_box_height(
 		body = occursin("top", side) ? body + h : max(body, h)
 	end
 	return body + 2 * (frame + _LEGEND_ITEM_GAP)
+end
+
+# plotly.js's default `legend.tracegroupgap` (px).
+const _LEGEND_TRACEGROUPGAP = 10.0
+
+# Px plotly.js 2.35.2 keeps between the groups of the vertical legend
+# `legend_id` listing `indices`: `tracegroupgap` (default 10) for each group
+# after the first when its order is "grouped" (legend/draw.js
+# computeLegendDimensions), as it is by default once a visible trace of the
+# legend has a legend group (legend/defaults.js; the stems of `plot_stem`).
+# The groups are those of the entries (get_legend_data.js), an entry without
+# a group being one of its own; entries of which none has a group are one
+# group. 0 for a legend that is not grouped (a stem legend was estimated
+# 20 px shorter than drawn).
+function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractString, indices::Vector{Int})
+	group_name(group) = (group isa AbstractString && !isempty(group)) ? String(group) :
+		(group isa Real && !(group isa Bool)) ? string(group) : nothing
+	order = get(box, :traceorder, nothing)
+	(order isa AbstractString && !isempty(order)) ||
+		(order = _legend_template_layout_value(p, (:legend, :traceorder)))
+	grouped = if order isa AbstractString && !isempty(order)
+		occursin("grouped", order)
+	else
+		any(p.data) do trace
+			trace isa GenericTrace && _legend_trace_legend_id(trace) == legend_id &&
+				get(trace.fields, :visible, true) !== false &&
+				group_name(get(trace.fields, :legendgroup, nothing)) !== nothing
+		end
+	end
+	grouped || return 0.0
+	groups = Set{String}()
+	alone = 0
+	for index in indices
+		group = group_name(get(p.data[index].fields, :legendgroup, nothing))
+		group === nothing ? (alone += 1) : push!(groups, group)
+	end
+	isempty(groups) && return 0.0
+	gap = _legend_real(get(box, :tracegroupgap, nothing))
+	gap === nothing && (gap = _legend_real(_legend_template_layout_value(p, (:legend, :tracegroupgap))))
+	return (length(groups) + alone - 1) * max(something(gap, _LEGEND_TRACEGROUPGAP), 0.0)
 end
 
 # The figure title of `p` as a Dict when it has text, else `nothing`.
