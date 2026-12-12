@@ -17930,6 +17930,16 @@ function _quiver_colorby(colorby, u, who::AbstractString)
 		"$(who): a `colorby` array needs one value per vector, with the shape " *
 		"of `u` $(size(u)); got size $(size(colorby)).",
 	))
+	# Every value is checked, also one at a vector that draws nothing (zero or
+	# not finite), and a bad one is named by its own index in `colorby`: the
+	# colour map sees only the values of the drawn vectors, numbered among
+	# themselves.
+	for (i, value) in enumerate(colorby)
+		(value === missing || value === nothing || _mesh2d_is_real(value)) && continue
+		at = ndims(colorby) == 1 ? "entry $(i)" :
+			"entry $(i) (colorby[$(join(Tuple(CartesianIndices(colorby)[i]), ", "))])"
+		throw(ArgumentError("$(who): colour values must be real numbers or missing; $(at) is $(repr(value))."))
+	end
 	return colorby
 end
 
@@ -18399,7 +18409,9 @@ Glyphs (lead decision D13):
 Colour by value (`colorby`):
 - `colorby = :none`: `:magnitude` colours each glyph by `hypot(u, v)`; an
   array with the shape of `u` gives one value per vector (NaN/`missing`
-  values are not drawn). The glyphs are binned into $(_QUIVER_COLOR_BINS)
+  values are not drawn; any value that is not a real number throws an
+  `ArgumentError` naming its index, also at a vector that draws nothing).
+  The glyphs are binned into $(_QUIVER_COLOR_BINS)
   colours (one trace per used colour) and a colorbar is added.
 - `colorscale = ""` (template default), `crange = [0, 0]` (automatic: the
   values' extent), `cmid = nothing`, `colornorm = :linear` (`:log`),

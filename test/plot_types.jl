@@ -865,6 +865,24 @@ end
     @test _pt_err(() -> plot_quiver([0.0], [1.0], [1.0], [1.0]; xscale = "log")) isa ArgumentError
 end
 
+@testset "plot_quiver: colorby values are checked at their own index" begin
+    # Every colorby value is checked, also one at a zero vector (which draws
+    # nothing), and a bad one is named by its index in `colorby`, not among
+    # the drawn vectors.
+    x, y, v = [0.0, 1.0, 2.0, 3.0], zeros(4), zeros(4)
+    msg(u, cb) = _pt_msg(() -> plot_quiver(x, y, u, v; colorby = cb))
+    @test occursin("entry 3 is \"bad\"", msg([0.0, 1.0, 1.0, 1.0], Any[1.0, 2.0, "bad", 4.0]))
+    @test occursin("entry 2 is \"bad\"", msg([1.0, 0.0, 1.0, 1.0], Any[1.0, "bad", 3.0, 4.0]))
+    @test occursin("entry 4 is 1 + 2im", msg([0.0, 0.0, 1.0, 1.0], Any[1.0, 2.0, 3.0, 1 + 2im]))
+    @test occursin("entry 5 (colorby[2, 2]) is \"bad\"",
+        _pt_msg(() -> plot_quiver([0.0, 1.0, 2.0], [0.0, 1.0], ones(3, 2), zeros(3, 2); colorby = Any[1.0 4.0; 2.0 "bad"; 3.0 6.0])))
+    f = plot_quiver(x, y, ones(4), v)
+    @test _pt_rejects(() -> plot_quiver!(f, x, y, [1.0, 0.0, 1.0, 1.0], v; colorby = Any[1.0, true, 3.0, 4.0]), f)
+    # missing and nothing (and non-finite numbers) leave a vector uncoloured.
+    ok = plot_quiver(x, y, ones(4), v; colorby = Any[1.0, missing, nothing, NaN])
+    @test _lookup(only(t for t in ok.data if haskey(t.fields, :marker)), :marker, :cmin) == 0.5
+end
+
 @testset "plot_image" begin
     rgb = zeros(UInt8, 2, 3, 3)
     rgb[1, 1, 1] = 255                                       # top-left red
