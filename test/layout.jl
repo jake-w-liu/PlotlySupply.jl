@@ -1584,6 +1584,31 @@ end
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency f (Hz)"), :b) == 4
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency \$f\$ (Hz)"), :b) > 4
     end
+    # The "×10^k" label of a secondary y axis gets room above it too, and a
+    # label wider than its axis's tick labels gets room beside them: under
+    # the style's 4 px margins the first was drawn above the page, the
+    # second past its left edge.
+    big = 1e7 .* (1 .+ collect(1:10) ./ 10)
+    twin = with_style(:ieee) do
+        s = subplots(1, 1; sync = false, specs = fill(Spec(secondary_y = true), 1, 1))
+        plot_scatter!(s, 1:10, collect(1.0:10.0))
+        plot_scatter!(s, 1:10, big; secondary_y = true)
+        yticks!(s; offset = 7, secondary_y = true)
+        s
+    end
+    single = with_style(:ieee) do
+        s = subplots(1, 1; sync = false)
+        plot_scatter!(s, 1:10, big)
+        yticks!(s; offset = 7)
+        s
+    end
+    for f in (twin, single)
+        W, H = _lay(f)[:width], _lay(f)[:height]
+        boxes = _svg_boxes(f, Dict("label" => "g.annotation"))["label"]
+        @test length(boxes) == 1 && all(b -> b[1] >= 0 && b[2] >= 0 && b[3] <= W && b[4] <= H, boxes)
+        @test _settled(f)
+    end
+
     # The left and right margins a parcoords trace needs are capped by the
     # figure width: in a wide, short figure the first dimension title,
     # centred on the first axis, was cut at the page edge (margin.l capped

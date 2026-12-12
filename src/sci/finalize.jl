@@ -6202,7 +6202,12 @@ end
 # it follows the domain); annotations push no margin, so under the 4 px top
 # margin of a sized style it was drawn above the page (top at -12.5 px). It
 # takes a request on the top of its plot area like any decoration (stacked
-# outermost); the provider places nothing.
+# outermost); the provider places nothing. The label of a secondary y axis
+# takes it on the plot area of the axis it overlays (its request was
+# dropped: no area has a secondary y axis). The label is aligned with the
+# axis line (`xanchor` "right" on the left, "left" on the right): wider than
+# the tick labels beside it, it takes the rest on that side too (an :ieee
+# label reached 3.5 px past the page's left edge).
 function _room_requests!(plan, ::Val{:offset})
 	annotations = get(plan.layout.fields, :annotations, nothing)
 	annotations isa AbstractVector || return nothing
@@ -6216,10 +6221,11 @@ function _room_requests!(plan, ::Val{:offset})
 		_fin_string(_cmn_mapping_get(item, :yanchor)) == "bottom" || continue
 		ykey = _fin_axis_key(first(split(yref)))
 		ykey === nothing && continue
+		over = _fin_axis_key(_fin_string(_cmn_mapping_get(get(plan.layout.fields, ykey, nothing), :overlaying)))
 		area = nothing
 		for key in plan.area_order
 			a = plan.areas[key]
-			(a.kind === :xy && a.ykey === ykey) || continue
+			(a.kind === :xy && (a.ykey === ykey || (over !== nothing && a.ykey === over))) || continue
 			area = key
 			break
 		end
@@ -6228,6 +6234,15 @@ function _room_requests!(plan, ::Val{:offset})
 		shift = _fin_isfinite_real(shift) ? max(Float64(shift), 0.0) : 0.0
 		_request_room!(plan, area, :top, shift + _fin_math_title_depth(item, plan.font); owner = :offset,
 			key = String(name), order = 90)
+		x = _cmn_mapping_get(item, :x)
+		xanchor = _fin_string(_cmn_mapping_get(item, :xanchor))
+		side = x == 0 && xanchor == "right" ? :left : x == 1 && xanchor == "left" ? :right : nothing
+		side === nothing && continue
+		text = _cmn_mapping_get(item, :text)
+		text isa AbstractString || continue
+		width = _text_extent(text, _fin_mapping_font_size(item, :font, plan.font))[1]
+		px = width - _room_label_px(plan.areas[area].own[side]) - _ROOM_GAP
+		px > 0 && _request_room!(plan, area, side, px; owner = :offset, key = String(name) * ":side", order = 90)
 	end
 	return nothing
 end
