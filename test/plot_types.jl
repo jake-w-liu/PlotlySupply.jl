@@ -338,6 +338,26 @@ end
     # One-sided radial limit.
     @test _lookup(plot_scatterpolar([0, 90, 180], [1.0, 2, 3]; rrange = (0, nothing)).layout,
         :polar, :radialaxis, :autorangeoptions, :minallowed) == 0
+    # A new radial range replaces the earlier one of either kind. A two-sided
+    # range is written with `autorange = false`: plotly.js autoranges an axis
+    # that keeps `autorange = true` beside a range (it drew 0-3 for [0, 5]
+    # after a one-sided limit). A one-sided limit drops an earlier range on a
+    # Plot. Both also in a SubplotFigure cell, whose polar layout the
+    # delegate merges (keys it leaves there are not read by plotly.js).
+    @test _lookup(f.layout, :polar, :radialaxis, :autorange) === false
+    θ = [0.0, 90, 180]
+    cell = subplots(1, 1; sync = false, specs = fill(Spec(kind = "polar"), 1, 1))
+    plot_scatterpolar!(cell, θ, [1.0, 2, 3]; rrange = (0, nothing), row = 1, col = 1)
+    for (fig, kw) in ((plot_scatterpolar(θ, [1.0, 2, 3]; rrange = (0, nothing)), NamedTuple()), (cell, (row = 1, col = 1)))
+        plot_scatterpolar!(fig, θ, [2.0, 4, 6]; rrange = [0, 10], kw...)
+        radial = _lookup(_pt_plot(fig).layout, :polar, :radialaxis)
+        @test _lookup(radial, :range) == [0, 10] && _lookup(radial, :autorange) === false
+        fig isa SubplotFigure || @test !_pt_has(radial, :autorangeoptions)
+        plot_scatterpolar!(fig, θ, [2.0, 4, 6]; rrange = (nothing, 8), kw...)
+        radial = _lookup(_pt_plot(fig).layout, :polar, :radialaxis)
+        @test _lookup(radial, :autorange) === true && _lookup(radial, :autorangeoptions, :maxallowed) == 8
+        fig isa SubplotFigure || @test !_pt_has(radial, :range)
+    end
     for bad in ((; thetaunit = "grad"), (; direction = "left"), (; rotation = NaN), (; fill = "tozeroy"),
             (; line_shape = "hv"), (; trange = (10, 10)), (; rlabel_angle = NaN), (; rrange = [1]))
         @test _pt_err(() -> plot_scatterpolar([0, 90], [1, 2]; bad...)) isa ArgumentError

@@ -14976,11 +14976,11 @@ function _scat_polar_limit_value(polar, limit, who::AbstractString)
 	return Any[b === nothing ? nothing : log10(Float64(b)) for b in limit]
 end
 
-# Remove the one-sided limit of the radial axis (a new range of any kind
-# replaces it).
+# Remove the range and the one-sided limit of the radial axis (a new range of
+# either kind replaces both).
 function _scat_polar_clear_limit!(fig)
 	radial = _cmn_mapping_get(_scat_polar_layout(fig), :radialaxis)
-	_cmn_mapping_delete!(radial, (:autorangeoptions,))
+	_cmn_mapping_delete!(radial, (:autorangeoptions, :range))
 	return nothing
 end
 
@@ -15150,9 +15150,12 @@ function _scatterpolar_impl!(
 	_scat_apply_style!(fig, (length(data) - n + 1):length(data); explicit = _scat_mode_explicit(mode))
 	_apply_figure_title!(fig, title)
 	if radial !== nothing
-		# A full range replaces an earlier one-sided limit.
+		# A full range replaces an earlier one-sided limit and, as on the
+		# Cartesian axes, is written with `autorange = false`: plotly.js
+		# autoranges an axis that keeps the limit's `autorange = true` beside
+		# a range.
 		_scat_polar_clear_limit!(fig)
-		relayout!(fig; polar_radialaxis_range = radial)
+		relayout!(fig; polar_radialaxis_range = radial, polar_radialaxis_autorange = false)
 	elseif radial_limit !== nothing
 		_scat_polar_clear_limit!(fig)
 		relayout!(fig; polar_radialaxis_autorange = true)
