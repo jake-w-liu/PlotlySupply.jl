@@ -249,16 +249,13 @@ t.emit("plotly_afterplot")}"""
 # unset (traced: the layer was moved to y = 80 px with `_size.t` = 81 and the
 # axis still at 80; the axis then went to 81).
 # Measured: every curve 1 px (minimal case) to 17 px (a two-panel figure under
-# a four-column math legend) above its value. A redraw with the margins fixed
-# at the pushed size (`margin.autoexpand` false) gives layers, clips and axes
-# one geometry; one that keeps autoexpand pushed every margin out by another
-# pixel each time.
-# `function (gd, api)` compares the layer offset and clip size of every
-# subplot of the drawn `gd` with its axes and, while one differs, redraws
-# through `api.relayout` (at most twice). It resolves to the number of
-# redraws, 0 when every layer is in place (nothing is changed), and rejects
-# when a subplot stays off its axes. ES5: it is also patched into plotly.js.
-const _SETTLE_SUBPLOT_LAYERS_JS = raw"""function (gd, api) {
+# a four-column math legend) above its value. Polar, ternary, geo, map and 3-D
+# subplots are laid out from `_size` when their traces are drawn, after those
+# pushes, and kept their frames on the final margins in the same draws.
+# `function (gd)` returns a description of every cartesian subplot of the
+# drawn `gd` whose data layer offset or clip size differs from its axes (none
+# for a figure of large sploms, whose layers plotly.js does not move).
+const _SUBPLOT_LAYERS_MISPLACED_JS = raw"""function (gd) {
   var TOLERANCE = 1e-3;
   function translation(node) {
     var text = String(node.getAttribute('transform') || '').trim();
@@ -274,26 +271,35 @@ const _SETTLE_SUBPLOT_LAYERS_JS = raw"""function (gd, api) {
     return node ? parseFloat(node.getAttribute(name)) : NaN;
   }
   function differs(drawn, axis) { return isFinite(drawn) && Math.abs(drawn - axis) > TOLERANCE; }
-  function misplaced() {
-    var full = gd._fullLayout, found = [];
-    if (!full || !full._plots || full._hasOnlyLargeSploms) return found;
-    for (var id in full._plots) {
-      var info = full._plots[id];
-      var xa = info && info.xaxis, ya = info && info.yaxis;
-      var node = info && info.plot && typeof info.plot.node === 'function' ? info.plot.node() : null;
-      if (!node || !xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset)) continue;
-      var at = translation(node);
-      if (!at) continue;
-      var w = clipSize(info.clipRect, 'width'), h = clipSize(info.clipRect, 'height');
-      if (differs(at[0], xa._offset) || differs(at[1], ya._offset) || differs(w, xa._length) || differs(h, ya._length)) {
-        found.push(id + ' (data at ' + at[0] + ', ' + at[1] + ' px in a ' + w + ' x ' + h + ' px clip; axes at ' +
-          xa._offset + ', ' + ya._offset + ' px, ' + xa._length + ' x ' + ya._length + ' px)');
-      }
+  var full = gd._fullLayout, found = [];
+  if (!full || !full._plots || full._hasOnlyLargeSploms) return found;
+  for (var id in full._plots) {
+    var info = full._plots[id];
+    var xa = info && info.xaxis, ya = info && info.yaxis;
+    var node = info && info.plot && typeof info.plot.node === 'function' ? info.plot.node() : null;
+    if (!node || !xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset)) continue;
+    var at = translation(node);
+    if (!at) continue;
+    var w = clipSize(info.clipRect, 'width'), h = clipSize(info.clipRect, 'height');
+    if (differs(at[0], xa._offset) || differs(at[1], ya._offset) || differs(w, xa._length) || differs(h, ya._length)) {
+      found.push(id + ' (data at ' + at[0] + ', ' + at[1] + ' px in a ' + w + ' x ' + h + ' px clip; axes at ' +
+        xa._offset + ', ' + ya._offset + ' px, ' + xa._length + ' x ' + ya._length + ' px)');
     }
-    return found;
   }
+  return found;
+}"""
+# Exports. A redraw with the margins fixed at the pushed size
+# (`margin.autoexpand` false) gives layers, clips and axes one geometry; one
+# that keeps autoexpand pushed every margin out by another pixel each time.
+# `function (gd, api)` checks the drawn `gd` and, while a subplot is
+# misplaced, redraws through `api.relayout` (at most twice). It resolves to
+# the number of redraws, 0 when every layer is in place (nothing is changed),
+# and rejects when a subplot stays off its axes. ES5: it is also patched into
+# plotly.js.
+const _SETTLE_SUBPLOT_LAYERS_JS = raw"""function (gd, api) {
+  var misplaced = """ * _SUBPLOT_LAYERS_MISPLACED_JS * raw""";
   function settle(redraws) {
-    var found = misplaced();
+    var found = misplaced(gd);
     if (found.length === 0) return redraws;
     if (redraws >= 2) {
       throw new Error('subplot ' + found.join('; ') +
@@ -320,6 +326,23 @@ return(""" * _SETTLE_SUBPLOT_LAYERS_JS * raw""")(k,i).then(function(redraws){if(
 try{i.purge(k)}catch(e2){}
 if(k.parentNode)k.parentNode.removeChild(k);
 throw err})}).then(C)"""
+# On screen: pages that set `window.__plotlysupplyRealignLayers = true` (the
+# live window, saved HTML) end every `_doPlot` by running `layoutStyles` again
+# when a data layer is misplaced. With the pushed margins applied it moves every
+# layer, clip, background and axis line to the axes' offsets and leaves the
+# margins as they are, so later edits, legend toggles and resizes still push
+# them (`autoexpand` stays on). That is what a `layoutstyle` relayout
+# (`plot_bgcolor`) runs; `Plotly.react` with the same figure runs nothing and
+# `Plots.resize` returns early for a figure with a size (measured: the layers
+# stayed 1 px off). Every redraw is checked, also those an auto-margin push
+# starts, which emit no `plotly_afterplot`. The export window does not opt in
+# and Plotly.toImage's copy (`_exportedPlot`) is skipped: exports keep their
+# settle step.
+const _PLOTLYJS_REALIGN_LAYERS_SEAM =
+	raw"""f.reselect,f.doAutoMargin,f.previousPromises);var C=o.syncOrAsync(S,t)"""
+const _PLOTLYJS_REALIGN_LAYERS_REPLACEMENT = raw"""f.reselect,f.doAutoMargin,f.previousPromises,function(gd){
+if(typeof window==="undefined"||window.__plotlysupplyRealignLayers!==true||gd._context._exportedPlot)return;
+if((""" * _SUBPLOT_LAYERS_MISPLACED_JS * raw""")(gd).length)return k.layoutStyles(gd)});var C=o.syncOrAsync(S,t)"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_MATH_FONT_SEAM => _PLOTLYJS_MATH_FONT_REPLACEMENT,
 	_PLOTLYJS_MATH_SIZE_SEAM => _PLOTLYJS_MATH_SIZE_REPLACEMENT,
@@ -341,6 +364,7 @@ const _PLOTLYJS_COMPAT_TRANSFORMS = (
 	_PLOTLYJS_AUTO_MARGIN_RESERVE_SEAM => _PLOTLYJS_AUTO_MARGIN_RESERVE_REPLACEMENT,
 	_PLOTLYJS_LEGEND_AXES_SEAM => _PLOTLYJS_LEGEND_AXES_REPLACEMENT,
 	_PLOTLYJS_TO_IMAGE_SETTLE_SEAM => _PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT,
+	_PLOTLYJS_REALIGN_LAYERS_SEAM => _PLOTLYJS_REALIGN_LAYERS_REPLACEMENT,
 	_PLOTLYJS_SVG_QUOTE_TRANSFORMS...,
 )
 

@@ -15,9 +15,12 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 	@testset "the compatibility patch applies to the bundled plotly.js only" begin
 		@test patched != source
 		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, patched) && !occursin(PS._PLOTLYJS_MATH_FONT_SEAM, patched)
-		# Plotly.toImage settles the subplot data layers of its copy before it captures it.
+		# Plotly.toImage settles the subplot data layers of its copy before it captures it,
+		# and _doPlot realigns them on screen in the pages that opt in.
 		@test occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT, patched) &&
 			!occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_SEAM, patched)
+		@test occursin(PS._PLOTLYJS_REALIGN_LAYERS_REPLACEMENT, patched) &&
+			!occursin(PS._PLOTLYJS_REALIGN_LAYERS_SEAM, patched)
 		# a source without its seams, or with one twice, or already patched, is refused
 		seam = PS._PLOTLYJS_MATH_FONT_SEAM
 		for bad in (replace(source, seam => ""), source * seam, patched)
@@ -54,6 +57,10 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test uri != PS._file_uri(PS._plotlyjs_asset_path())
 		@test occursin(uri, PS._export_window_html("font-export"))
 		@test occursin(uri, PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
+		# The live page realigns data layers on screen; exports keep their own settle step.
+		@test occursin("window.__plotlysupplyRealignLayers = true;",
+			PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
+		@test !occursin("__plotlysupplyRealignLayers", PS._export_window_html("font-export"))
 	end
 
 	@testset "HTML export carries the patched plotly.js and the MathJax settings" begin
@@ -61,6 +68,7 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		before = savefig(p; format = "json")
 		html = String(savefig(p; format = "html"))
 		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, html) && occursin(license, html)
+		@test occursin("window.__plotlysupplyRealignLayers = true;", html)   # as in the live window
 		@test !occursin("<script src=\"$(PS._PLOTLY_CDN_URL)\"></script>", html)   # standalone, no CDN plotly.js
 		@test occursin("SVG: {font: \"Latin-Modern\"}", html)
 		@test occursin("-tex-caligraphic", html)                        # \mathcal drawn as script letters

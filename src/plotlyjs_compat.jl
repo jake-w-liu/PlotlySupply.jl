@@ -1024,7 +1024,9 @@ function _savefig_html(io::IO, p::Plot; background::Union{Nothing,String} = noth
 	div_height = _html_css_length(_lowered_get(layout, :height), "100%")
 	divid = string(p.divid)
 	# The same patched Plotly.js that desktop plots and image exports use, so
-	# the saved page draws mathematical legends and text exactly like them.
+	# the saved page draws mathematical legends and text exactly like them; the
+	# page opts in to putting data a late margin push left off its axes back on
+	# them (`_PLOTLYJS_REALIGN_LAYERS_REPLACEMENT`), as the desktop window does.
 	plotlyjs_script = _compatible_plotlyjs_inline_script()
 
 	print(
@@ -1043,6 +1045,7 @@ $(plotlyjs_script)
   <div id="$(_html_attribute(divid))" class="plotly-graph-div" style="height:$(div_height); width:$(div_width);"></div>
   <script type="text/javascript">
 window.PLOTLYENV = window.PLOTLYENV || {};
+window.__plotlysupplyRealignLayers = true;
 $(base_url_line)(function () {
   var gd = document.getElementById($(_json_html(divid)));
   if (!gd) { return; }

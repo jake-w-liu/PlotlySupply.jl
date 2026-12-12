@@ -672,21 +672,66 @@ function _ex_curve_offsets(svg)
 	return offsets
 end
 
-# For every subplot the export window drew last (the page a PDF was printed from): its
-# data layer offset and clip size, and its axes' offsets and lengths, in px.
-function _ex_drawn_layers()
-	state = PlotlySupply._EXPORT_STATE
+# A figure as a window drew it (the export window's page, which a PDF is printed from; a
+# live window; a saved HTML page), or `nothing` before it is drawn: the margins plotly.js
+# computed (`_size`: l, t, w, h), `margin.autoexpand`, the window layout's own `margin`,
+# and for every subplot its data layer offset and clip size and its axes' offsets,
+# lengths and domains, in px.
+function _ex_drawn_layers(ec, win, divid)
 	js = """
 	(function() {
-	  const full = document.getElementById($(PlotlySupply._json_js(state.divid)))._fullLayout;
-	  return Object.keys(full._plots).map(function(id) {
-	    const p = full._plots[id], t = p.plot.attr('transform');
-	    return {id: id, transform: t, clip: [+p.clipRect.attr('width'), +p.clipRect.attr('height')],
-	            offset: [p.xaxis._offset, p.yaxis._offset], length: [p.xaxis._length, p.yaxis._length]};
+	  const div = document.getElementById($(PlotlySupply._json_js(divid))), full = div && div._fullLayout;
+	  if (!full || !full._size || !full._plots) return null;
+	  const ids = Object.keys(full._plots);
+	  // A page still drawing has subplots without their layer or clip yet.
+	  if (ids.some(function(id) { const p = full._plots[id]; return !p.plot || !p.clipRect; })) return null;
+	  const layers = ids.map(function(id) {
+	    const p = full._plots[id];
+	    return {id: id, transform: p.plot.attr('transform'), clip: [+p.clipRect.attr('width'), +p.clipRect.attr('height')],
+	            offset: [p.xaxis._offset, p.yaxis._offset], length: [p.xaxis._length, p.yaxis._length],
+	            domain: [p.xaxis.domain, p.yaxis.domain]};
 	  });
+	  const s = full._size;
+	  return {size: [s.l, s.t, s.w, s.h], autoexpand: full.margin.autoexpand, margin: div.layout.margin || null, layers: layers};
 	})()
 	"""
-	return lock(() -> PlotlySupply._ec_run(state.backend, state.window, js), state.lock)
+	return PlotlySupply._ec_run(ec, win, js)
+end
+function _ex_drawn_layers()
+	state = PlotlySupply._EXPORT_STATE
+	return lock(() -> _ex_drawn_layers(state.backend, state.window, state.divid), state.lock)
+end
+
+# Every data layer and clip of a drawn figure lies on its axes, within `tolerance` px.
+_ex_layers_on_axes(drawn, tolerance) = all(drawn["layers"]) do layer
+	at = parse.(Float64, match(r"translate\(([^,]+),([^)]+)\)", layer["transform"]).captures)
+	all(abs.(at .- layer["offset"]) .<= tolerance) && all(abs.(layer["clip"] .- layer["length"]) .<= tolerance)
+end
+
+# Every axis of a drawn figure lies on the margins plotly.js computed last: no redraw that
+# a margin push started is still to come.
+_ex_axes_on_margins(drawn) = all(drawn["layers"]) do layer
+	l, t, w, h = drawn["size"]
+	(xd, yd) = layer["domain"]
+	expected = (l + w * xd[1], t + h * (1 - yd[2]), w * (xd[2] - xd[1]), h * (yd[2] - yd[1]))
+	all(abs.((layer["offset"]..., layer["length"]...) .- expected) .<= 1e-6)
+end
+
+# The figure of a window once plotly.js has finished drawing it: its axes on the last
+# margins and nothing changed over three polls 0.1 s apart.
+function _ex_settled_layers(ec, win, divid; timeout = 30.0)
+	last, stable, t0 = nothing, 0, time()
+	while time() - t0 < timeout
+		drawn = _ex_drawn_layers(ec, win, divid)
+		if drawn !== nothing && _ex_axes_on_margins(drawn) && drawn == last
+			(stable += 1) >= 3 && return drawn
+		else
+			stable = 0
+		end
+		last = drawn
+		sleep(0.1)
+	end
+	error("the figure of the window did not settle within $(timeout) s")
 end
 
 @testset "savefig: a late margin push leaves the data on its axes" begin
@@ -700,7 +745,7 @@ end
 		end
 		# The PDF is printed from the export window's page.
 		@test startswith(String(savefig(fig; format = "pdf")[1:5]), "%PDF-")
-		layers = _ex_drawn_layers()
+		layers = _ex_drawn_layers()["layers"]
 		@test sort([layer["id"] for layer in layers]) == ["x2y2", "xy"]
 		for layer in layers
 			at = parse.(Float64, match(r"translate\(([^,]+),([^)]+)\)", layer["transform"]).captures)
@@ -782,4 +827,57 @@ end
 	# A fresh export window replaces the patched one (a failed export retires its window).
 	lock(() -> PS._retire_export_window_locked!(state; throw_errors = false), state.lock)
 	@test startswith(String(savefig(plot_scatter(1:3, [1.0, 3.0, 2.0]); format = "pdf")[1:5]), "%PDF-")
+end
+
+@testset "a live window draws the data on its axes and its margins keep expanding" begin
+	tolerance = 0.01 / 0.75
+	PS = PlotlySupply
+	model = _ex_late_push_figure(:elsevier).plot
+	sp = to_syncplot(model; show = false)
+	ec = PS._syncplot_backend(sp)
+	settled() = _ex_settled_layers(ec, sp.window, sp.divid)
+	try
+		drawn = settled()
+		@test _ex_layers_on_axes(drawn, tolerance)
+		# The margins were not fixed: the window's layout keeps the model's margins.
+		@test drawn["autoexpand"] === true
+		@test drawn["margin"] == _EX_JSON.parse(json(model))["layout"]["margin"]
+		# A taller legend pushes the top margin further out; the data follows its axes.
+		relayout!(sp; legend_font_size = 18)
+		taller = settled()
+		@test taller["size"][2] > drawn["size"][2] && taller["autoexpand"] === true
+		@test _ex_layers_on_axes(taller, tolerance)
+		# Hiding a trace (a legend click) and a wider window redraw the figure.
+		restyle!(sp, 2; visible = "legendonly")
+		@test _ex_layers_on_axes(settled(), tolerance)
+		relayout!(sp; width = 650)
+		wider = settled()
+		@test wider["size"][3] > taller["size"][3] && _ex_layers_on_axes(wider, tolerance)
+	finally
+		close(sp)
+	end
+end
+
+@testset "a saved HTML page draws the data on its axes" begin
+	tolerance = 0.01 / 0.75
+	PS = PlotlySupply
+	p = getfield(_ex_late_push_figure(:elsevier), :fig)
+	mktempdir() do dir
+		path = joinpath(dir, "late-push.html")
+		savefig(p, path)
+		# The page is opened in a hidden window of the export application.
+		PS._with_export_window(PS._EXPORT_STATE) do ec, app, _, _
+			win = PS._ec_native(() -> Base.invokelatest(() -> ec.Window(app, PS._file_uri(path);
+				width = 800, height = 500, title = "late push", show = false)), ec, app)
+			try
+				drawn = _ex_settled_layers(ec, win, string(p.divid))
+				@test _ex_layers_on_axes(drawn, tolerance) && drawn["autoexpand"] === true
+				PS._ec_run(ec, win, "Plotly.relayout($(PS._json_js(string(p.divid))), {'legend.font.size': 18}).then(function() { return true; })")
+				taller = _ex_settled_layers(ec, win, string(p.divid))
+				@test taller["size"][2] > drawn["size"][2] && _ex_layers_on_axes(taller, tolerance)
+			finally
+				PS._close_export_window(ec, win)
+			end
+		end
+	end
 end
