@@ -692,21 +692,21 @@ _s3_constructor_layout() = Layout(
 )
 
 # What PlotlySupply set automatically in a scene before a 3-D call, so the
-# call may update it (`_s3_scene_state`, `_s3_finish_scene!`): `pinned`, a
-# manual aspect equal to the equal-unit ("data") ratios of the current spans
-# (written for explicit ranges or by `view!`); `auto_camera`, a camera without
-# an eye or with the eye and centre the scene's framing mark records for an
-# automatic camera (`_s3_auto_camera`); `auto_ticks`, per axis, an `nticks`
-# that is unset or equal to the count the mark records as written by
-# PlotlySupply. A cube-shaped manual aspect is never taken as pinned (a user's
-# (1, 1, 1) cannot be told apart).
+# call may update it (`_s3_scene_state`, `_s3_finish_scene!`): `pin`, the
+# aspect mode ("auto" or "data") whose rule gave the scene's manual aspect
+# when PlotlySupply pinned it (for explicit ranges or by `view!`;
+# `_s3_scene_pin`), `nothing` for an aspect that is not such a pin;
+# `auto_camera`, a camera without an eye or with the eye and centre the
+# scene's framing mark records for an automatic camera (`_s3_auto_camera`);
+# `auto_ticks`, per axis, an `nticks` that is unset or equal to the count the
+# mark records as written by PlotlySupply.
 struct _S3SceneState
-	pinned::Bool
+	pin::Union{Nothing, String}
 	auto_camera::Bool
 	auto_ticks::NTuple{3, Bool}
 end
 
-const _S3_NEW_SCENE = _S3SceneState(false, true, (true, true, true))
+const _S3_NEW_SCENE = _S3SceneState(nothing, true, (true, true, true))
 
 # Write the validated options. Constructors apply the default template;
 # mutators keep the figure's template and only refresh the legend. The camera
@@ -751,7 +751,7 @@ function _s3_apply_options!(
 	(target.kind === :scene && target.scenekey === scenekey) || return nothing
 	if state !== nothing
 		# An aspect mode given now replaces what was pinned automatically.
-		opts.aspectmode === nothing || (state = _S3SceneState(false, state.auto_camera, state.auto_ticks))
+		opts.aspectmode === nothing || (state = _S3SceneState(nothing, state.auto_camera, state.auto_ticks))
 		_s3_finish_scene!(fig, target, state; frame = opts.view === nothing)
 	end
 	opts.view === nothing ||
@@ -2865,8 +2865,11 @@ _s3_vector3(mapping, default::Float64 = 0.0) = [
 # (`_s3_compensate_tick_fonts!`), and the scene aspect an orthographic
 # `view!` zoom wrote (`zoomed`, `nothing` when none) with the aspect it
 # replaced (`prior`: the `aspectmode` and `aspectratio` as they were, `nothing`
-# where unset), so a later `view!` can undo the zoom. A camera, tick count,
-# tick font or zoomed aspect that no longer matches its record was set by
+# where unset), so a later `view!` can undo the zoom, and the manual aspect
+# PlotlySupply pinned for an "auto" or "data" scene (`pin`, the mode whose rule
+# gave it, and `pinratio`, the ratios written; `nothing` when none), so a
+# later call re-derives it by that rule. A camera, tick count, tick font,
+# zoomed or pinned aspect that no longer matches its record was set by
 # someone else and is kept. Scenes
 # without the mark (figures built without PlotlySupply's 3-D functions) are
 # never re-framed.
@@ -2887,13 +2890,15 @@ struct _S3Mark
 	zoomed::Union{Nothing, NTuple{3, Float64}}
 	prior_mode::Union{Nothing, String}
 	prior_ratio::Union{Nothing, NTuple{3, Float64}}
+	pin_mode::Union{Nothing, String}
+	pin_ratio::Union{Nothing, NTuple{3, Float64}}
 end
 
 Base.:(==)(a::_S3Mark, b::_S3Mark) = all(name -> getfield(a, name) == getfield(b, name), fieldnames(_S3Mark))
 
 const _S3_ORIGIN = (0.0, 0.0, 0.0)
 const _S3_NEW_MARK = _S3Mark(true, 1.0, true, nothing, _S3_ORIGIN, (0, 0, 0), _S3_ORIGIN, _S3_ORIGIN, ("", "", ""), ((), (), ()), (0, 0, 0),
-	nothing, nothing, nothing)
+	nothing, nothing, nothing, nothing, nothing)
 
 # The mark of a scene layout entry, or `nothing`. Malformed entries (edited by
 # hand) read as their defaults.
@@ -2931,6 +2936,10 @@ function _s3_mark(scene)
 			mode isa AbstractString && !isempty(mode) ? String(mode) : nothing
 		end,
 		triple(:priorratio),
+		let mode = field(:pin)
+			mode isa AbstractString && mode in ("auto", "data") ? String(mode) : nothing
+		end,
+		triple(:pinratio),
 	)
 end
 
@@ -2968,6 +2977,8 @@ function _s3_write_mark!(layout::Layout, key::Symbol, mark::_S3Mark)
 		zoomed = mark.zoomed === nothing ? Float64[] : collect(mark.zoomed),
 		prior = something(mark.prior_mode, ""),
 		priorratio = mark.prior_ratio === nothing ? Float64[] : collect(mark.prior_ratio),
+		pin = something(mark.pin_mode, ""),
+		pinratio = mark.pin_ratio === nothing ? Float64[] : collect(mark.pin_ratio),
 	)
 	_merge_scene_layout_attr!(layout, key, attr(; _S3_MARK_KEY => value))
 	return true
@@ -3003,19 +3014,53 @@ function _s3_scene_state(fig, target::_CellTarget)
 	p = _cmn_plot(fig)
 	key = target.scenekey
 	scene = get(p.layout.fields, key, nothing)
-	pinned = false
-	if _s3_scene_aspectmode(scene) == "manual"
-		derived = _s3_derived_aspect(p, key, "data")
-		pinned = derived !== nothing && !all(isone, derived) &&
-			isapprox(_s3_manual_ratio(scene), derived; rtol = 1e-9)
-	end
 	mark = _s3_mark(scene)
 	auto_ticks = ntuple(3) do d
 		nticks = _cmn_mapping_get(_cmn_mapping_get(scene, (:xaxis, :yaxis, :zaxis)[d]), :nticks)
 		nticks === nothing && return true
 		return mark !== nothing && mark.nticks[d] > 0 && _s3_is_real(nticks) && nticks == mark.nticks[d]
 	end
-	return _S3SceneState(pinned, _s3_auto_camera(scene), auto_ticks)
+	return _S3SceneState(_s3_scene_pin(p, key, scene, mark), _s3_auto_camera(scene), auto_ticks)
+end
+
+# The mode ("auto" or "data") whose rule gave the manual aspect PlotlySupply
+# pinned on scene `key` (`scene` its layout entry, `mark` its framing mark),
+# or `nothing` when the scene's aspect is not such a pin: a manual aspect
+# equal to the pin the mark records and to what the recorded mode's rule
+# gives the current data (`_s3_derived_aspect`). A mark without a pin record
+# (a scene pinned before the record existed) leaves the equal-unit ("data")
+# ratios of the current spans as the only pin it can recognise; a cube-shaped
+# manual aspect is then never taken as pinned (a user's (1, 1, 1) cannot be
+# told apart).
+function _s3_scene_pin(p::Plot, key::Symbol, scene, mark)
+	_s3_scene_aspectmode(scene) == "manual" || return nothing
+	ratio = _s3_manual_ratio(scene)
+	if mark !== nothing && mark.pin_mode !== nothing
+		(mark.pin_ratio !== nothing && isapprox(ratio, collect(mark.pin_ratio); rtol = 1e-9)) || return nothing
+		derived = _s3_derived_aspect(p, key, mark.pin_mode)
+		(derived !== nothing && isapprox(ratio, derived; rtol = 1e-9)) || return nothing
+		return mark.pin_mode
+	end
+	derived = _s3_derived_aspect(p, key, "data")
+	(derived !== nothing && !all(isone, derived) && isapprox(ratio, derived; rtol = 1e-9)) || return nothing
+	return "data"
+end
+
+# Record on scene `key` of `layout` the aspect PlotlySupply pinned: the mode
+# whose rule gave it (only "auto" keeps plotly's cube fallback, so any other
+# automatic mode records "data") and the `ratio` written; `mode = nothing`
+# removes the record (from a scene that has one; no mark is made for that).
+# Returns whether the mark changed.
+function _s3_record_pin!(layout::Layout, key::Symbol, mode, ratio)
+	scene = get(layout.fields, key, nothing)
+	if mode === nothing
+		mark = _s3_mark(scene)
+		(mark === nothing || mark.pin_mode === nothing) && return false
+		return _s3_write_mark!(layout, key, _s3_marked(scene; pin_mode = nothing, pin_ratio = nothing))
+	end
+	return _s3_write_mark!(layout, key, _s3_marked(scene;
+		pin_mode = mode == "auto" ? "auto" : "data",
+		pin_ratio = (Float64(ratio[1]), Float64(ratio[2]), Float64(ratio[3]))))
 end
 
 # plotly.js gives a 3-D axis with automatic ticks `nticks || clamp(L / 40, 4, 9)`
@@ -3197,7 +3242,10 @@ const _S3_DEFAULT_EYE_DIRECTION = (1.0, 1.0, 1.0) ./ sqrt(3.0)
 # 1. aspect: plotly.js scales "auto"/"data" scenes by the data extents and
 #    ignores explicit axis ranges, which distorts a scene with a range. Such a
 #    scene is written as `aspectmode = "manual"` with the ratios of the drawn
-#    spans (equal units for "data"); a scene pinned before is re-derived.
+#    spans (equal units for "data"); a scene pinned before is re-derived by
+#    the rule of the mode that pinned it (`state.pin`: "auto" keeps plotly's
+#    cube for spans more than 4:1 apart). The pin is recorded in the scene's
+#    mark (`_s3_record_pin!`); a scene left unpinned loses its record.
 # 2. camera (`frame`): a perspective camera without an eye, or at the
 #    automatic distance, is moved to the automatic distance for the new box
 #    and the scene's viewport, keeping its direction (plotly's default
@@ -3210,13 +3258,18 @@ function _s3_finish_scene!(fig, target::_CellTarget, state::_S3SceneState; frame
 	scene = get(p.layout.fields, key, nothing)
 	mode = _s3_scene_aspectmode(scene)
 	pin_mode = (mode in ("auto", "data") && _s3_has_explicit_range(scene)) ? mode :
-		(mode == "manual" && state.pinned) ? "data" : nothing
-	if pin_mode !== nothing
+		(mode == "manual" && state.pin !== nothing) ? state.pin : nothing
+	if pin_mode === nothing
+		_s3_record_pin!(p.layout, key, nothing, nothing)
+	else
 		derived = _s3_derived_aspect(p, key, pin_mode)
-		derived === nothing || _merge_scene_layout_attr!(p.layout, key, attr(
-			aspectmode = "manual",
-			aspectratio = attr(x = derived[1], y = derived[2], z = derived[3]),
-		))
+		if derived !== nothing
+			_merge_scene_layout_attr!(p.layout, key, attr(
+				aspectmode = "manual",
+				aspectratio = attr(x = derived[1], y = derived[2], z = derived[3]),
+			))
+			_s3_record_pin!(p.layout, key, pin_mode, derived)
+		end
 	end
 	(frame && state.auto_camera) || return nothing
 	_s3_frame_camera!(fig, target)
@@ -4378,6 +4431,9 @@ function _s3_apply_view!(fig, target::_CellTarget, params::_S3ViewParams)
 	# (threed-live-09). An aspect changed since is the user's and is kept.
 	zoomed, prior_mode, prior_ratio = _s3_undo_ortho_zoom!(p, key, old)
 	scene_fields = Dict{Symbol, Any}()
+	# The aspect this call pins for an "auto"/"data" scene (recorded in the
+	# mark, so later calls re-derive it by the same mode's rule).
+	pinned = (;)
 	if projection == "orthographic"
 		distance = params.distance === :auto ? _S3_ORTHO_DISTANCE : params.distance
 		if params.zoom != 1
@@ -4396,11 +4452,13 @@ function _s3_apply_view!(fig, target::_CellTarget, params::_S3ViewParams)
 			scene_fields[:aspectratio] = attr(x = aspect[1], y = aspect[2], z = aspect[3])
 		end
 	elseif params.distance === :auto
+		mode = _s3_scene_aspectmode(get(p.layout.fields, key, nothing))
 		aspect, from_data = _s3_effective_aspect(p, key)
 		distance = _s3_auto_distance(fig, target, aspect, direction, up, params.zoom; center = c)
 		if from_data
 			scene_fields[:aspectmode] = "manual"
 			scene_fields[:aspectratio] = attr(x = aspect[1], y = aspect[2], z = aspect[3])
+			pinned = (pin_mode = mode == "auto" ? "auto" : "data", pin_ratio = (aspect[1], aspect[2], aspect[3]))
 		end
 	else
 		distance = params.distance / params.zoom
@@ -4428,6 +4486,7 @@ function _s3_apply_view!(fig, target::_CellTarget, params::_S3ViewParams)
 		zoomed = zoomed,
 		prior_mode = prior_mode,
 		prior_ratio = prior_ratio,
+		pinned...,
 	))
 	return nothing
 end
@@ -4815,8 +4874,8 @@ function scene!(
 	state = _s3_scene_state(fig, target)
 	# An aspect set now replaces what was pinned automatically; a tick count
 	# given now is the user's.
-	(mode === nothing) || (state = _S3SceneState(false, state.auto_camera, state.auto_ticks))
-	nticks > 0 && (state = _S3SceneState(state.pinned, state.auto_camera, (false, false, false)))
+	(mode === nothing) || (state = _S3SceneState(nothing, state.auto_camera, state.auto_ticks))
+	nticks > 0 && (state = _S3SceneState(state.pin, state.auto_camera, (false, false, false)))
 	isempty(scene) || _merge_scene_layout_attr!(layout, key, attr(; scene...))
 	_s3_finish_scene!(fig, target, state)
 	_s3_finish_ticks!(fig, target, state)
@@ -8352,7 +8411,7 @@ function _s3_subplot!(
 	impl = staged -> begin
 		state = _s3_scene_state(staged, _s3_scene_target(staged, who; row, col))
 		# An aspect mode given now replaces what was pinned automatically.
-		explicit_mode && (state = _S3SceneState(false, state.auto_camera, state.auto_ticks))
+		explicit_mode && (state = _S3SceneState(nothing, state.auto_camera, state.auto_ticks))
 		captured = Ref{Any}(nothing)
 		wrapped = function (tmp, inner_args...; inner_kwargs...)
 			result = mutator(tmp, inner_args...; inner_kwargs...)

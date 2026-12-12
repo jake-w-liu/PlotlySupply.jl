@@ -503,6 +503,43 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test !haskey(_t3ax(f, :xaxis), :nticks)
 	end
 
+	@testset "a pinned aspect follows the mode that pinned it" begin
+		# "auto" with an explicit range is pinned by plotly's "auto" rule, so
+		# spans more than 4:1 apart give a cube also when later data make them
+		# so, as the same data in one call do.
+		a = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 2))
+		@test _t3sc(a)[:aspectmode] == "manual" && _t3xyz(_t3sc(a)[:aspectratio]) ≈ [2.0, 1.0625, 1.0625] ./ 2
+		plot_scatter3d!(a, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		one_call = plot_scatter3d([0.0, 2.0, 0.0, 1.0], [0.0, 1.0, 0.0, 30.0], [0.0, 1.0, 0.0, 0.0]; xrange = (0, 2))
+		@test _t3xyz(_t3sc(one_call)[:aspectratio]) ≈ ones(3)
+		@test _t3xyz(_t3sc(a)[:aspectratio]) ≈ ones(3)
+		# A cube pinned by that rule is re-derived once the spans come within 4:1.
+		c = plot_scatter3d([0.0, 20.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 20))
+		@test _t3xyz(_t3sc(c)[:aspectratio]) ≈ ones(3)
+		plot_scatter3d!(c, [0.0, 1.0], [0.0, 10.0], [0.0, 10.0])
+		@test _t3xyz(_t3sc(c)[:aspectratio]) ≈ [20.0, 10.625, 10.625] ./ 20
+		# The "auto" aspect that view! pins, and a scene cell.
+		v = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; view = (30, -60))
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ [1.0, 0.5, 0.5]
+		plot_scatter3d!(v, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ ones(3)
+		sf = _t3sf(1)
+		plot_scatter3d!(sf, [0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; row = 1, col = 1, xrange = (0, 2))
+		plot_scatter3d!(sf, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0]; row = 1, col = 1)
+		@test _t3xyz(_t3sc(sf)[:aspectratio]) ≈ ones(3)
+		# An aspect the user sets replaces the pin, also a cube equal to it.
+		for set! in (f -> scene!(f; aspectratio = (1, 1, 1)), f -> plot_scatter3d!(f, [0.5], [0.5], [0.5]; aspectmode = "manual"))
+			u = plot_scatter3d([0.0, 20.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 20))
+			set!(u)
+			plot_scatter3d!(u, [0.0, 1.0], [0.0, 10.0], [0.0, 10.0])
+			@test _t3sc(u)[:aspectmode] == "manual" && _t3xyz(_t3sc(u)[:aspectratio]) ≈ ones(3)
+		end
+		# "data" keeps equal units on the drawn spans.
+		d = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; aspectmode = "data", xrange = (0, 2))
+		plot_scatter3d!(d, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [2.0, 31.875, 1.0625] ./ 31.875
+	end
+
 	@testset "scene keywords on the 3-D mutators" begin
 		adds = (f -> plot_surface!(f, [1.0 2; 3 4]), f -> plot_scatter3d!(f, 1:3, 1:3, 1:3),
 			f -> plot_quiver3d!(f, 1:3, 1:3, 1:3, ones(3), ones(3), ones(3)))
