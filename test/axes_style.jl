@@ -636,9 +636,17 @@ end
 			((margin = -1,), "margin"), ((margin = (l = 1, q = 2),), "margin"), ((width = 5,), "`width`"),
 			((aspect = 101,), "`aspect`"), ((width = 10, aspect = 0.5), "height of 5.0 px"),
 			((mirror_ticks = 1,), "mirror_ticks"), ((log_ticks = :minor,), "log_ticks"),
-			((title_gap = -1,), "title_gap"), ((font_size = 9,), "unknown keyword(s) `font_size`"))
+			((title_gap = -1,), "title_gap"), ((font_size = 9,), "unknown keyword(s) `font_size`"),
+			((font_color = _A_PB.Colors.RGB(NaN, 0, 0),), "`font_color`: invalid colour"),
+			((colorway = ["red", _A_PB.Colors.RGBA(1, 0, 0, NaN)],), "`colorway[2]`: invalid colour"))
 		msg = _a_msg(() -> PlotStyle(; kw...))
 		@test startswith(msg, "PlotStyle") && occursin(needle, msg)
+	end
+	# Colorants are written as every colour keyword writes them (a NaN
+	# channel was black, or "rgba(255,0,0,NaN)" in a colorway).
+	for c in (_A_PB.Colors.RGB(1, 0, 0), _A_PB.Colors.RGBA(0, 0, 1, 0.5), _A_PB.Colors.RGBA(1, 0, 0, 0.99999),
+			_A_PB.Colors.Gray(0.5), _A_PB.Colors.RGBA(0, 0, 0, 0))
+		@test PlotStyle(; font_color = c).font_color == PlotStyle(; colorway = [c]).colorway[1] == _A._color_hex(c)
 	end
 	# Field assignment is validated; a failed one leaves the value.
 	s.fontsize = 12

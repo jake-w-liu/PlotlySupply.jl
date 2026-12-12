@@ -258,24 +258,16 @@ function _style_try_parse_color(value::AbstractString)
 	end
 end
 
-function _style_colorant_string(c::PlotlyBase.Colors.Colorant)
-	rgba = convert(PlotlyBase.Colors.RGBA{Float64}, c)
-	if rgba.alpha >= 1
-		return "#" * PlotlyBase.Colors.hex(convert(PlotlyBase.Colors.RGB{Float64}, rgba))
-	end
-	r, g, b = (round(Int, 255 * clamp(u, 0, 1)) for u in (rgba.r, rgba.g, rgba.b))
-	return "rgba($(r),$(g),$(b),$(round(rgba.alpha; digits = 4)))"
-end
-
 # Validate a user colour. `""` means unset. Strings and Symbols are parsed as
 # every colour keyword parses them (`_parse_color`, so "rgba(1,2,3)" is an
 # error) and kept as written when plotly.js reads them so ("red"); any other
 # colour (a matplotlib grey level "0.35", a Colors.jl-only name "navyblue",
 # which plotly.js would replace by its default) becomes "#RRGGBB"/"rgba(...)"
-# (`_color_option_scalar`). Colorants become hex/rgba.
+# (`_color_option_scalar`). Colorants become hex/rgba as for every colour
+# keyword (`_color_hex`); one with a non-finite channel is an error.
 function _style_color(value, who::AbstractString, name::AbstractString; allow_empty::Bool = true)
 	if value isa PlotlyBase.Colors.Colorant
-		return _style_colorant_string(value)
+		return String(_color_option_scalar(value, who, name))
 	end
 	(value isa AbstractString || value isa Symbol) ||
 		throw(ArgumentError(
@@ -786,11 +778,11 @@ function _style_colorway(value, who::AbstractString)
 				"`PlotlySupply.COLOR_CYCLES` ($(join(repr.(sort!(collect(keys(COLOR_CYCLES)))), ", "))) " *
 				"or `PlotlyBase.colors` (e.g. :tab10), a vector of colours, or a ColorScheme.",
 			))
-		return String[_style_colorant_string(c) for c in PlotlyBase.colors.all[value].colors]
+		return String[_color_hex(c; who = who) for c in PlotlyBase.colors.all[value].colors]
 	elseif value isa PlotlyBase.ColorSchemes.ColorScheme
 		isempty(value.colors) &&
 			throw(ArgumentError("$(who): `colorway` ColorScheme has no colours."))
-		return String[_style_colorant_string(c) for c in value.colors]
+		return String[_style_color(c, who, "colorway[$(i)]") for (i, c) in enumerate(value.colors)]
 	elseif value isa AbstractVector
 		isempty(value) &&
 			throw(ArgumentError("$(who): `colorway` must contain at least one colour."))

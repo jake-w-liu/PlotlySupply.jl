@@ -264,9 +264,11 @@ end
 function _color_option_scalar(value, who::AbstractString, name::AbstractString)
 	(value === nothing || value === missing) && return value
 	value isa Real && !(value isa Bool) && return value
-	if value isa AbstractString || value isa Symbol
-		text = String(value)
-		isempty(text) && return ""
+	is_text = value isa AbstractString || value isa Symbol
+	if is_text || value isa Colors.Colorant
+		is_text && isempty(String(value)) && return ""
+		# A Colorant with a non-finite channel is as invalid as an unknown
+		# name, and both errors name the keyword.
 		parsed = try
 			_parse_color(value, who)
 		catch err
@@ -274,9 +276,8 @@ function _color_option_scalar(value, who::AbstractString, name::AbstractString)
 			message = startswith(err.msg, "$(who): ") ? err.msg[(ncodeunits(who) + 3):end] : err.msg
 			throw(ArgumentError("$(who): `$(name)`: $(message)"))
 		end
-		return _plotly_colour_text(text, parsed)
+		return is_text ? _plotly_colour_text(String(value), parsed) : _rgba_string(parsed)
 	end
-	value isa Colors.Colorant && return _color_hex(value; who = who)
 	throw(ArgumentError(
 		"$(who): `$(name)` must be a colour (string, Symbol or Colorant) or a number; got $(typeof(value)).",
 	))
