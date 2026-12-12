@@ -2880,25 +2880,31 @@ end
 
 _fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text)) + _fin_math_title_rows(text)
 
-# The wrap record of `layout`: axis key => (title as written, as wrapped).
+# The wrap record of `layout`: axis key => (title as written, as wrapped,
+# whether the title's standoff of `_FIN_WRAP_STANDOFF` px is the user's,
+# not the one the wrap writes). Written as [as written, as wrapped], with
+# `true` after them for a standoff of the user's.
+const _FinWrapRecord = Dict{String, Tuple{String, String, Bool}}
+
 function _fin_wrap_record(layout::Layout)
 	meta = get(layout.fields, :meta, nothing)
 	raw = meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute ?
 		_cmn_mapping_get(meta, _FIN_WRAP_RECORD_KEY) : nothing
-	out = Dict{String, Tuple{String, String}}()
+	out = _FinWrapRecord()
 	raw isa AbstractDict || return out
 	for (k, v) in raw
-		(v isa AbstractVector && length(v) == 2 && all(x -> x isa AbstractString, v)) || continue
-		out[String(k)] = (String(v[1]), String(v[2]))
+		(v isa AbstractVector && length(v) in (2, 3) && v[1] isa AbstractString && v[2] isa AbstractString) ||
+			continue
+		out[String(k)] = (String(v[1]), String(v[2]), length(v) == 3 && v[3] === true)
 	end
 	return out
 end
 
 # Writes the wrap record. Returns whether it changed.
-function _fin_wrap_record_write!(layout::Layout, old::Dict{String, Tuple{String, String}},
-		new::Dict{String, Tuple{String, String}})
+function _fin_wrap_record_write!(layout::Layout, old::_FinWrapRecord, new::_FinWrapRecord)
 	new == old && return false
-	value = isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v[1], v[2]] for (k, v) in new)
+	value = isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) =>
+		(v[3] ? Any[v[1], v[2], true] : Any[v[1], v[2]]) for (k, v) in new)
 	return _fin_meta_set!(layout, _FIN_WRAP_RECORD_KEY, value)
 end
 
@@ -3216,7 +3222,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	updates = Dict{Symbol, Any}()
 	wrapped_keys = Symbol[]
 	record = _fin_wrap_record(layout)
-	new_record = Dict{String, Tuple{String, String}}()
+	new_record = _FinWrapRecord()
 	holds = _fin_wrap_holds(layout)
 	new_holds = Dict{String, Tuple{String, Float64}}()
 	title_band = _text_title_band(ctx.p)
@@ -3290,9 +3296,21 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			new_holds[String(key)] = hold
 		end
 		push!(seen, text)
-		wrapped == plain || (push!(wrapped_keys, key); new_record[String(key)] = (plain, wrapped))
-		wrapped == text && continue
 		title = _cmn_mapping_get(axis, :title)
+		standoff = title isa AbstractString ? nothing : _cmn_mapping_get(title, :standoff)
+		# A standoff of `_FIN_WRAP_STANDOFF` on a title our wrap shows is the
+		# one the wrap wrote, unless the record says it was there before
+		# (the user's) or it is the title gap's (D24, src/sci/axes.jl). The
+		# user's stays when the title is joined again (it was removed as the
+		# wrap's).
+		value = _fin_isfinite_real(standoff) && standoff == _FIN_WRAP_STANDOFF
+		ours = rec !== nothing && !rec[3] && value &&
+			get(_axes_title_gap_record(layout), String(key), (NaN, NaN))[1] != standoff
+		if wrapped != plain
+			push!(wrapped_keys, key)
+			new_record[String(key)] = (plain, wrapped, value && !ours)
+		end
+		wrapped == text && continue
 		if title isa AbstractString
 			updates[Symbol(key, :_title)] = Dict{Symbol, Any}(:text => wrapped)
 			wrapped == plain || (updates[Symbol(key, :_title_standoff)] = _FIN_WRAP_STANDOFF)
@@ -3302,12 +3320,9 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		# plotly.js 2.35.2 (axes.js drawTitle) moves a left or top title out
 		# by its extra lines only when `title.standoff` is set; without it
 		# they run into the tick labels. Ours goes with our breaks.
-		standoff = _cmn_mapping_get(title, :standoff)
 		if wrapped != plain
 			standoff === nothing && (updates[Symbol(key, :_title_standoff)] = _FIN_WRAP_STANDOFF)
-		elseif _fin_isfinite_real(standoff) && standoff == _FIN_WRAP_STANDOFF &&
-				get(_axes_title_gap_record(layout), String(key), (NaN, NaN))[1] != standoff
-			# D24: a standoff of the title gap (src/sci/axes.jl) is not ours.
+		elseif ours
 			updates[Symbol(key, :_title_standoff)] = nothing
 		end
 	end
@@ -6233,28 +6248,55 @@ function _room_requests!(plan, ::Val{:grid_titles})
 	return nothing
 end
 
+# Where `_room_place!` last put each grid title: `layout.meta`
+# `_FIN_GRID_TITLE_KEY`, "x" => [y, yshift], "y" => [x, xshift] (paper, px).
+# `subplots` documents the titles' names, so a user may move one (`relayout!`
+# of its annotation): a title no longer where it was put is the user's and
+# stays where they put it (a `yshift` of theirs was reset on every
+# finalize); its entry is kept, so it stays theirs.
+const _FIN_GRID_TITLE_KEY = Symbol("plotlysupply:grid_titles")
+
 function _room_place!(plan, ::Val{:grid_titles})
 	any(r -> r.owner === :grid_titles, plan.requests) || return nothing
+	raw = _fin_meta_get(plan.layout, _FIN_GRID_TITLE_KEY)
+	record = Dict{String, Vector{Float64}}()
+	if raw isa AbstractDict
+		for (k, v) in raw
+			(v isa AbstractVector && length(v) == 2 && all(_fin_isfinite_real, v)) || continue
+			record[String(k)] = Float64.(v)
+		end
+	end
+	new_record = Dict{String, Vector{Float64}}()
 	annotations = _room_annotations!(plan)
 	for (i, item) in enumerate(annotations)
 		letter = _fin_grid_title_letter(item)
 		letter === nothing && continue
+		rec = get(record, letter, nothing)
+		rec === nothing || (new_record[letter] = rec)
 		slot = _room_slot(plan, :grid_titles, letter)
 		slot === nothing && continue
+		at, ref, anchor, shift_key, side = letter == "x" ? (:y, :yref, :yanchor, :yshift, "top") :
+			(:x, :xref, :xanchor, :xshift, "right")
+		if rec !== nothing
+			pos, moved = _cmn_mapping_get(item, at), _cmn_mapping_get(item, shift_key, 0)
+			placed = _fin_isfinite_real(pos) && _fin_isfinite_real(moved) && abs(pos - rec[1]) <= 1e-9 &&
+				abs(moved - rec[2]) <= 0.005 && _fin_string(_cmn_mapping_get(item, ref)) == "paper" &&
+				_fin_string(_cmn_mapping_get(item, anchor)) == side
+			placed || continue
+		end
 		fields = _symbol_dict(item)
 		shift = -round(slot.offset; digits = 2)
-		if letter == "x"
-			fields[:y] = slot.edge
-			fields[:yref] = "paper"
-			fields[:yanchor] = "top"
-			fields[:yshift] = shift
-		else
-			fields[:x] = slot.edge
-			fields[:xref] = "paper"
-			fields[:xanchor] = "right"
-			fields[:xshift] = shift
-		end
+		fields[at] = slot.edge
+		fields[ref] = "paper"
+		fields[anchor] = side
+		fields[shift_key] = shift
+		new_record[letter] = Float64[slot.edge, shift]
 		isequal(_symbol_dict(item), fields) || (annotations[i] = _cbar_attr(fields))
+	end
+	if new_record != record
+		_fin_meta_set!(plan.layout, _FIN_GRID_TITLE_KEY,
+			isempty(new_record) ? nothing : Dict{Any, Any}(Symbol(k) => v for (k, v) in new_record))
+		plan.wrote = true
 	end
 	return nothing
 end

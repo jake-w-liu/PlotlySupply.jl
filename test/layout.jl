@@ -212,6 +212,20 @@ end
     @test yt[:xanchor] == "right" && yt[:xshift] < -20
     @test xt[:yanchor] == "top" && xt[:yshift] < -15
     @test _margin(g, :l) > -yt[:xshift] && _margin(g, :b) > -xt[:yshift]
+    # They are named so that a user can move them: a title the user moved
+    # stays where they put it (a `yshift` of theirs was reset on every
+    # finalize), one they did not move follows the figure.
+    anns = collect(Any, _lay(g)[:annotations])
+    i = findfirst(==("plotlysupply:x_title"), _names(g))
+    moved = _lf(anns[i]) isa AbstractDict ? copy(_lf(anns[i])) : Dict{Symbol, Any}(_lf(anns[i]))
+    moved[:yshift] = -60
+    anns[i] = attr(; moved...)
+    relayout!(g; annotations = anns)
+    figsize!(g, 520, 380)
+    ylabel!(g, "y (units)"; row = 1, col = 1)
+    @test _annotation(g, "plotlysupply:x_title")[:yshift] == -60
+    @test _annotation(g, "plotlysupply:y_title")[:xshift] < yt[:xshift] - 10
+    @test _settled(g)
 end
 
 # ---------------------------------------------------------------------------
@@ -1492,6 +1506,22 @@ end
         @test occursin("<br>", _title_text(_ax(row, k)))
     end
     @test _title_text(_ax(plot_scatter(xx, xx; xlabel = "x (m)"), :xaxis)) == "x (m)"
+    # Joined again, a title gives up only the standoff its wrap wrote: the
+    # user's own standoff of 10 px (the wrap's value) was removed with it.
+    words = join(fill("word", 30), " ")
+    standoff(f) = get(_lf(_ax(f, :xaxis)[:title]), :standoff, nothing)
+    own = plot_scatter(1:10, collect(1.0:10.0))
+    relayout!(own; xaxis_title = attr(text = words, standoff = 10))
+    figsize!(own, 300, 300)
+    @test occursin("<br>", _title_text(_ax(own, :xaxis))) && standoff(own) == 10
+    figsize!(own, 4000, 300)
+    @test _title_text(_ax(own, :xaxis)) == words && standoff(own) == 10
+    wrap = plot_scatter(1:10, collect(1.0:10.0); xlabel = words)
+    figsize!(wrap, 300, 300)
+    @test occursin("<br>", _title_text(_ax(wrap, :xaxis))) && standoff(wrap) == 10
+    figsize!(wrap, 4000, 300)
+    @test _title_text(_ax(wrap, :xaxis)) == words && standoff(wrap) === nothing
+    @test _settled(own) && _settled(wrap)
 
     # A y title in the gap between cells takes room from both columns alike;
     # figsize! re-solves that room for the new size.
