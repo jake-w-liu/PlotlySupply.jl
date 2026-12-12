@@ -492,6 +492,36 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		kd = plot_scatter(x, [x, 2x]; legend = ["same", "same"], color = ["black", "black"])
 		set_legend!(kd; dedupe = false)
 		@test shown(kd.data[2])
+		# merges are made again from the traces present: an entry whose listed
+		# trace was deleted or renamed is listed again ...
+		md = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "a", "b"], color = "red")
+		set_legend!(md)
+		deletetraces!(md, 1)
+		set_legend!(md)
+		@test all(shown, md.data) && !any(t -> haskey(t.fields, :legendgroup), md.data)
+		mr = plot_scatter(x, [x, 2x]; legend = ["a", "a"], color = "red")
+		set_legend!(mr)
+		restyle!(mr, 1; name = "renamed")
+		set_legend!(mr)
+		@test all(shown, mr.data) && !any(t -> haskey(t.fields, :legendgroup), mr.data)
+		ms = plot_scatter(x, [x, 2x]; legend = ["a", "a"], color = "red")
+		set_legend!(ms)
+		restyle!(ms, 1; line_color = "blue")
+		set_legend!(ms)
+		@test all(shown, ms.data) && !any(t -> haskey(t.fields, :legendgroup), ms.data)
+		# ... and every merge has its own group, whatever indices insertions
+		# or deletions gave the traces of earlier merges
+		mg = plot_scatter(x, [x, 2x, 3x, 4x]; legend = ["a", "a", "b", "b"], color = ["red", "red", "blue", "blue"])
+		set_legend!(mg)
+		deletetraces!(mg, 1, 2)
+		plot_scatter!(mg, x, [5x, 6x]; legend = ["c", "c"], color = "green")
+		set_legend!(mg)
+		merged = [t.fields[:legendgroup] for t in mg.data]
+		@test merged[1] == merged[2] && merged[3] == merged[4] && merged[1] != merged[3]
+		@test [shown(t) for t in mg.data] == [true, false, true, false]
+		settled = data_json(mg)
+		set_legend!(mg)
+		@test data_json(mg) == settled
 		# a style sizes the legend title like the legend; a user size is kept
 		f = with_style(:nature) do
 			g = plot_scatter(x, [x, 2x]; legend = ["alpha", "beta"])
@@ -663,6 +693,17 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		set_legend!(sm; legend_target = :cell, position = :topleft)
 		@test sm.per_subplot_legends && count(shown, pl(sm).data) == 6
 		@test length(unique(t.fields[:legend] for t in pl(sm).data)) == 3
+		# a merge made after traces were inserted before the merged ones gets
+		# its own group (a click on "c" does not hide "a")
+		fm = subplots(1, 2; sync = false, per_subplot_legends = false)
+		plot_scatter!(fm, x, x; legend = "a", color = "red", row = 1, col = 1)
+		plot_scatter!(fm, x, 2x; legend = "a", color = "red", row = 1, col = 2)
+		set_legend!(fm)
+		addtraces!(fm, 1, PB.scatter(x = x, y = 3x, name = "c", line_color = "green"),
+			PB.scatter(x = x, y = 4x, name = "c", line_color = "green"); row = 1, col = 1)
+		set_legend!(fm)
+		fg = [t.fields[:legendgroup] for t in pl(fm).data]
+		@test fg[1] == fg[2] && fg[3] == fg[4] && fg[1] != fg[3] && count(shown, pl(fm).data) == 2
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]
 		s3 = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))

@@ -2195,25 +2195,100 @@ function _legend_style_signature(p::Plot, index::Int, trace::GenericTrace)
 	return Tuple(sig)
 end
 
-# Trace indices (1-based) sharing one legend entry, per legend id; only groups
-# with more than one trace are returned, members in trace order.
-function _legend_dedupe_groups(p::Plot; legend_ids = nothing)
-	groups = Dict{Any, Vector{Int}}()
-	order = Any[]
-	for (index, trace) in enumerate(p.data)
-		trace isa GenericTrace || continue
-		_trace_has_slice_legend(trace) && continue
-		(_trace_has_legend_label(trace) && _trace_will_showlegend(trace)) || continue
-		legend_id = _legend_trace_legend_id(trace)
-		legend_ids === nothing || legend_id in legend_ids || continue
-		key = (legend_id, _legend_style_signature(p, index, trace))
-		members = get!(groups, key) do
-			push!(order, key)
-			Int[]
-		end
-		push!(members, index)
+# Whether `group` is a legend group `_legend_dedupe!` generated (user legend
+# groups are never renamed).
+_legend_is_dedupe_group(group) =
+	group isa AbstractString && startswith(group, _LEGEND_DEDUPE_GROUP_PREFIX)
+
+# Name of the merge group of the entry trace `index` lists in legend
+# `legend_id`: `plotlysupply:dedupe:<legend>:<index>` (the name a legend column
+# links that entry back to, `_legend_clear_column_groups!`), or, when traces
+# outside the merge use that name already (indices shift with insertions and
+# deletions), the first free `…:<index>.<k>`.
+function _legend_dedupe_group_name(legend_id::AbstractString, index::Int, used::Set{String})
+	name = string(_LEGEND_DEDUPE_GROUP_PREFIX, legend_id, ":", index)
+	name in used || return name
+	k = 1
+	while string(name, ".", k) in used
+		k += 1
 	end
-	return [groups[key] for key in order if length(groups[key]) > 1]
+	return string(name, ".", k)
+end
+
+"""
+	_legend_dedupe_plan(p; legend_ids = nothing) -> Vector{Tuple{Int, Any, Any}}
+
+What `_legend_dedupe!` writes to the traces of the legends `legend_ids` (every
+legend when `nothing`): `(index, legendgroup, showlegend)` for each trace whose
+fields change, `nothing` removing the key. Pure.
+
+Merges are made from the traces as they are now: the groups an earlier pass
+generated (`_legend_is_dedupe_group`) and the `showlegend = false` of their
+members are set aside first, so a member whose listed entry was deleted,
+renamed or restyled is listed again (or by the next identical trace), and
+traces that look alike only now are merged. Each merge gets a group name no
+other trace uses (`_legend_dedupe_group_name`), whatever indices later
+insertions or deletions gave the traces of earlier merges.
+"""
+function _legend_dedupe_plan(p::Plot; legend_ids = nothing)
+	data = p.data
+	n = length(data)
+	# Group and `showlegend` of each trace once earlier merges are set aside
+	# (`nothing`: no key); every other trace keeps its fields.
+	groups = Vector{Any}(nothing, n)
+	shows = Vector{Any}(nothing, n)
+	scope = falses(n)
+	used = Set{String}()
+	for (index, trace) in enumerate(data)
+		trace isa GenericTrace || continue
+		group = get(trace.fields, :legendgroup, nothing)
+		show = get(trace.fields, :showlegend, nothing)
+		scope[index] = legend_ids === nothing || _legend_trace_legend_id(trace) in legend_ids
+		if scope[index] && _legend_is_dedupe_group(group)
+			group = nothing
+			show === false && (show = nothing)
+		end
+		groups[index] = group
+		shows[index] = show
+		group isa AbstractString && push!(used, String(group))
+	end
+	# Entries that look identical (`_legend_style_signature`), per legend, in
+	# trace order: listed traces with a label, as `_trace_will_showlegend`
+	# reads them once earlier merges are set aside.
+	members_of = Dict{Any, Vector{Int}}()
+	order = Any[]
+	for (index, trace) in enumerate(data)
+		(scope[index] && trace isa GenericTrace) || continue
+		_trace_has_slice_legend(trace) && continue
+		_trace_has_legend_label(trace) || continue
+		(shows[index] === nothing || shows[index] == true) || continue
+		key = (_legend_trace_legend_id(trace), _legend_style_signature(p, index, trace))
+		push!(get!(() -> (push!(order, key); Int[]), members_of, key), index)
+	end
+	for key in order
+		members = members_of[key]
+		length(members) > 1 || continue
+		lead = members[1]
+		group = groups[lead]
+		in_column = _legend_is_column_group(group)
+		if !(group isa AbstractString) || isempty(group) || in_column
+			group = _legend_dedupe_group_name(key[1], lead, used)
+			push!(used, group)
+		end
+		for (k, index) in enumerate(members)
+			(k == 1 && in_column) && continue
+			groups[index] = group
+			k > 1 && (shows[index] = false)
+		end
+	end
+	plan = Tuple{Int, Any, Any}[]
+	for (index, trace) in enumerate(data)
+		(scope[index] && trace isa GenericTrace) || continue
+		isequal(get(trace.fields, :legendgroup, nothing), groups[index]) &&
+			isequal(get(trace.fields, :showlegend, nothing), shows[index]) && continue
+		push!(plan, (index, groups[index], shows[index]))
+	end
+	return plan
 end
 
 """
@@ -2224,29 +2299,21 @@ Merge legend entries that look identical (same name and style, see
 `legendgroup` (the first member's own group, else a generated one) so a click
 toggles them together, and only the first keeps `showlegend`. A first member
 that sits in a legend column (`_legend_apply_columns!`) keeps its column group
-and the hidden members get a generated group. When a legend had no user
-legend groups, its `traceorder` is pinned to "normal" so the new groups do
-not switch plotly to grouped spacing. Returns whether anything changed.
+and the hidden members get a generated group. Merges of earlier passes are
+made again from the traces present (`_legend_dedupe_plan`). When a legend had
+no user legend groups, its `traceorder` is pinned to "normal" so the new
+groups do not switch plotly to grouped spacing. Returns whether anything
+changed.
 """
 function _legend_dedupe!(p::Plot; legend_ids = nothing)
-	groups = _legend_dedupe_groups(p; legend_ids = legend_ids)
-	isempty(groups) && return false
+	plan = _legend_dedupe_plan(p; legend_ids = legend_ids)
+	isempty(plan) && return false
 	touched = Set{String}()
-	for members in groups
-		first_trace = p.data[members[1]]
-		legend_id = _legend_trace_legend_id(first_trace)
-		group = get(first_trace.fields, :legendgroup, "")
-		in_column = _legend_is_column_group(group)
-		if !(group isa AbstractString) || isempty(group) || in_column
-			group = _LEGEND_DEDUPE_GROUP_PREFIX * legend_id * ":" * string(members[1])
-		end
-		for (k, index) in enumerate(members)
-			(k == 1 && in_column) && continue
-			trace = p.data[index]
-			trace.fields[:legendgroup] = group
-			k > 1 && (trace.fields[:showlegend] = false)
-		end
-		push!(touched, legend_id)
+	for (index, group, show) in plan
+		fields = p.data[index].fields
+		group === nothing ? delete!(fields, :legendgroup) : (fields[:legendgroup] = group)
+		show === nothing ? delete!(fields, :showlegend) : (fields[:showlegend] = show)
+		_legend_is_dedupe_group(group) && push!(touched, _legend_trace_legend_id(p.data[index]))
 	end
 	for legend_id in touched
 		user_groups = any(p.data) do trace
@@ -2897,8 +2964,9 @@ current position.
 - `dedupe::Bool = true`: entries with the same name and identical style
   (same line/marker/fill, same colour) in one legend are merged: they join one
   `legendgroup` (clicking toggles all of them) and only the first is listed.
-  Applies to the traces present when `set_legend!` runs; `false` leaves entries
-  as they are.
+  Applies to the traces present when `set_legend!` runs: entries merged by an
+  earlier call are merged again from them (a merged entry whose listed trace
+  was deleted is listed by the next one). `false` leaves entries as they are.
 
 # SubplotFigure
 - `row`, `col`: place only that cell's legend (per-subplot legends must be on,
@@ -2973,7 +3041,7 @@ function set_legend!(
 	# legend groups on the traces.
 	needs_trace_edits =
 		any(_legend_hides_unnamed, p.data) ||
-		(options.dedupe && !isempty(_legend_dedupe_groups(p))) ||
+		(options.dedupe && !isempty(_legend_dedupe_plan(p))) ||
 		options.ncols > 0 || _legend_column_layout(p, "legend") !== nothing
 	return _transactional_high_level_plot_mutation!(
 		needs_trace_edits ? _set_legend_traces_impl! : _set_legend_impl!,
