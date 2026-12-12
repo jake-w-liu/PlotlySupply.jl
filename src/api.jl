@@ -14098,7 +14098,11 @@ function _stem_impl!(
 		else
 			# A constructor's figure carries PlotlyBase's own template until
 			# `_apply_default_template!` runs: the active style's one decides.
-			ink = constructor ? _template_ink(_style_template()) : _style_ink(fig)
+			# A SubplotFigure call builds its traces in a scratch figure
+			# without a template: the target figure's template decides.
+			context = _SCAT_SUBPLOT_CONTEXT[]
+			ink = constructor ? _template_ink(_style_template()) :
+				_style_ink(context === nothing ? fig : _plot_obj(context.figure))
 			# The 1.x spelling on light templates.
 			ink == _DEFAULT_AXIS_LINECOLOR ? "black" : ink
 		end

@@ -299,6 +299,21 @@ end
     for bad in ((; baseline = Inf), (; marker_symbol = "nope"), (; linewidth = -1))
         @test _pt_err(() -> plot_stem(1:3, y; bad...)) isa ArgumentError
     end
+    # Stems take the ink of the figure's template, also in a SubplotFigure
+    # cell (whose traces are built in a scratch figure without a template).
+    stem_ink(p) = [_pt_line_color(t) for t in p.data if get(t.fields, :hoverinfo, nothing) == "skip"]
+    dark = plot_scatter(1:3, y)
+    set_template!(dark, :plotly_dark)
+    plot_stem!(dark, 1:3, y)
+    ink = PlotlySupply._style_ink(dark)
+    @test ink == "#f2f5fa" && stem_ink(dark) == [ink]
+    sf = subplots(1, 2; sync = false)
+    set_template!(sf, :plotly_dark)
+    plot_stem!(sf, 1:3, y; row = 1, col = 2)
+    @test stem_ink(sf.plot) == [ink]
+    light = subplots(1, 1; sync = false)
+    plot_stem!(light, 1:3, y)
+    @test stem_ink(light.plot) == ["black"]
 end
 
 @testset "plot_area" begin
