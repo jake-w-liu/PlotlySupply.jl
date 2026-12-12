@@ -611,6 +611,24 @@ end
 	@test savefig(fig; format = "png") == reference
 end
 
+@testset "savefig: math colorbar titles beside a bar or below a placed bar stay on the page" begin
+	# A math title at the right end of a horizontal bar (it was drawn off the
+	# right page edge) and below a bottom bar placed at y = -0.3 (it was cut
+	# at the page bottom): each title's annotation box lies on the page.
+	U = [sin(a) * cos(b) for a in range(0, 3; length = 20), b in range(0, 3; length = 20)]
+	beside = with_style(() -> plot_contour(U), :ieee)
+	colorbar!(beside; side = :bottom, title = "\$|E|^2\$ normalised intensity", title_side = :right)
+	below = plot_heatmap(U)
+	colorbar!(below; side = :bottom, y = -0.3, title = "\$|E|\$", title_side = :bottom)
+	for fig in (beside, below)
+		svg = String(savefig(fig; format = "svg"))
+		W, H = parse.(Float64, match(r"<svg class=\"main-svg\"[^>]* width=\"([0-9.]+)\" height=\"([0-9.]+)\"", svg).captures)
+		box = match(r"<g class=\"annotation\".*?<g class=\"cursor-pointer\" transform=\"translate\(([-0-9.]+),([-0-9.]+)\)\"><rect class=\"bg\" height=\"([0-9.]+)\"[^>]* width=\"([0-9.]+)\""s, svg)
+		x, y, h, w = parse.(Float64, box.captures)
+		@test x >= 0 && y >= 0 && x + w <= W && y + h <= H
+	end
+end
+
 @testset "savefig: each colorbar of a plot area draws its own math title" begin
 	# Two bars in one plot area (a heatmap and its contour lines) with math
 	# titles: each title is drawn at the left edge of its own bar.

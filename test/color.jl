@@ -377,6 +377,35 @@ end
 	@test collect(keys(titles(plot_heatmap(U; colorbar_title = "\$u\$")))) == ["x:top"]
 end
 
+@testset "math titles beside a horizontal bar or of a bar placed by the user get room" begin
+	# A math title at the end of a horizontal bar is upright: it reaches its
+	# text width past the bar, not its height (a :ieee contour's 124 px title
+	# was given 24 px of margin and drawn off the page). A bar placed with
+	# `x`/`y` is the user's: plotly pushes the margins for the bar but not for
+	# its title, which was cut at the page bottom.
+	U = [sin(a) * cos(b) for a in range(0, 3; length = 20), b in range(0, 3; length = 20)]
+	note(f) = only(a for a in _c_sd.(get(_c_layout(f), :annotations, Any[]))
+		if startswith(string(get(a, :name, "")), "plotlysupply:colorbar_title:"))
+	margin(f) = _c_sd(_c_layout(f)[:margin])
+	font(f) = _C._fin_font_size(_C._plot_obj(f).layout)
+	fig = with_style(() -> plot_contour(U), :ieee)
+	colorbar!(fig; side = :bottom, title = "\$|E|^2\$ normalised intensity", title_side = :right)
+	a = note(fig)
+	# (measured in the figure's own style, as the finalizer measures it)
+	width = _C._with_figure_style(() -> _C._text_extent(a[:text], font(fig))[1], _C._plot_obj(fig))
+	@test a[:x] == 1 && margin(fig)[:r] >= a[:xshift] + width
+	before = _c_json(fig)
+	@test !_C._finalize_figure!(fig) && _c_json(fig) == before
+	g = plot_heatmap(U)
+	colorbar!(g; side = :bottom, y = -0.3, title = "\$|E|\$", title_side = :bottom)
+	a, m = note(g), margin(g)
+	Hp = something(get(_c_layout(g), :height, nothing), 500) - m[:t] - m[:b]
+	# the title's top lies -y * Hp - yshift px below the plot area; one row more
+	@test m[:b] >= -a[:y] * Hp - a[:yshift] + 1.6 * font(g)
+	before = _c_json(g)
+	@test !_C._finalize_figure!(g) && _c_json(g) == before
+end
+
 @testset "shared_colorbar!" begin
 	sf, values = _c_heatmap_grid(1, 3; scale = 5.0)
 	@test shared_colorbar!(sf; title = "I", colorscale = "viridis") === sf

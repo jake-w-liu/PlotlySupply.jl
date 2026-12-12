@@ -2674,14 +2674,28 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# the cells whose x domain changes here.
 	annotations = _fin_title_annotations(p, plan.moved, plan.annotations)
 	annotations = _fin_follow_panel_titles(layout, layout_updates, annotations)
-	# A math title beside the bar (`title_side = :right`) is an annotation,
-	# which plotly does not count in the margins: grow `margin.r` to fit it.
-	needed = _fin_title_margin(layout, annotations === nothing ? get(layout.fields, :annotations, nothing) : annotations,
-		W, plan.margins)
-	if needed !== nothing
-		_room_note_margin!(plan, :r, needed)
-		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), :r)
-		(_fin_isfinite_real(current) && current >= needed) || (layout_updates[:margin_r] = needed)
+	# A math colorbar title is an annotation, which plotly does not count in
+	# the margins: grow them to fit a title beside its bar
+	# (`title_side = :right`), and every title of a bar the room engine does
+	# not place (the user's `x`/`y`; plotly pushes the margins for the bar
+	# alone).
+	free = Set{String}()
+	for items in values(plan.bars[1]), item in items
+		item.title === nothing && continue
+		(haskey(plan.bar_items, _room_bar_key(item)) ||
+			(item.coloraxis === nothing && item.index in plan.skip_bars)) && continue
+		push!(free, item.title)
+	end
+	needs = _fin_title_margins(layout, annotations === nothing ? get(layout.fields, :annotations, nothing) : annotations,
+		plan, free)
+	for (letter, needed) in needs
+		_room_note_margin!(plan, letter, needed)
+		key = Symbol(:margin_, letter)
+		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
+		queued = get(layout_updates, key, nothing)
+		have = max(_fin_isfinite_real(current) ? Float64(current) : getfield(_FIN_PLOTLY_MARGIN, letter),
+			_fin_isfinite_real(queued) ? Float64(queued) : 0.0)
+		needed > have && (layout_updates[key] = needed)
 	end
 	# The last x tick label at the right paper edge: a margin need like the
 	# decorations' (kept when a raise is given back).
@@ -6407,26 +6421,57 @@ function _fin_follow_panel_titles(layout::Layout, layout_updates::Dict{Symbol, A
 	return changed ? result : annotations
 end
 
-# Right margin (px) that fits every right-side math colorbar title, or
-# `nothing` when there is none. The title is a -90 deg annotation `xshift` px
-# right of its paper `x`, `_fin_math_title_depth` px wide.
-function _fin_title_margin(layout::Layout, annotations, W::Float64, margins)
-	(annotations isa AbstractVector && !isempty(annotations)) || return nothing
+# Margins (px) the math colorbar titles of `annotations` need, by side
+# (`:l`, `:r`, `:t`, `:b`; a side no title reaches past is left out). A title
+# is an annotation `xshift`/`yshift` px from its paper `x`/`y`
+# (`_cbar_title_annotation`): one at -90 deg (beside a vertical bar) is
+# `_fin_math_title_depth` px wide and as tall as its text is wide, an
+# upright one the reverse, its text width plus the annotation frame. A title
+# beside its bar (`:right`) needs room on the right: by its width when it is
+# upright, at the end of a horizontal bar, which spans its cell (a :ieee
+# contour's 124 px title was given the 24 px of its height and drawn off the
+# page). A title whose key is in `free` (its bar is the user's to place)
+# needs room on every side it reaches past: a :bottom title under a bottom
+# bar at y = -0.3 was cut at the page bottom.
+function _fin_title_margins(layout::Layout, annotations, plan, free)
+	needs = Dict{Symbol, Float64}()
+	(annotations isa AbstractVector && !isempty(annotations)) || return needs
 	font = _fin_font_size(layout)
-	Wp = max(W - margins.l - margins.r, 1.0)
-	needed = nothing
+	need!(letter, px) = px > 0 && (needs[letter] = max(get(needs, letter, 0.0), ceil(px)))
+	prefix = _CBAR_TITLE_ANNOTATION_PREFIX
 	for item in annotations
 		name = _cmn_item_name(item)
-		(name isa AbstractString && startswith(name, _CBAR_TITLE_ANNOTATION_PREFIX) &&
-			endswith(name, ":right")) || continue
-		x = _cmn_mapping_get(item, :x)
-		shift = _cmn_mapping_get(item, :xshift, 0)
-		(_fin_isfinite_real(x) && _fin_isfinite_real(shift)) || continue
-		edge = (Float64(x) - 1) * Wp + Float64(shift) + _fin_math_title_depth(item, font) + 4
-		needed = max(something(needed, 0.0), ceil(edge))
+		(name isa AbstractString && startswith(name, prefix)) || continue
+		rest = String(name)[(ncodeunits(prefix) + 1):end]
+		cut = findlast(':', rest)
+		cut === nothing && continue
+		key = rest[1:prevind(rest, cut)]
+		beside = rest[(cut + 1):end] == "right"
+		(beside || key in free) || continue
+		x, y = _cmn_mapping_get(item, :x), _cmn_mapping_get(item, :y)
+		dx, dy = _cmn_mapping_get(item, :xshift, 0), _cmn_mapping_get(item, :yshift, 0)
+		all(_fin_isfinite_real, (x, y, dx, dy)) || continue
+		x, y, dx, dy = Float64(x), Float64(y), Float64(dx), Float64(dy)
+		text = _cmn_mapping_get(item, :text)
+		wide = text isa AbstractString ?
+			_text_extent(text, _fin_mapping_font_size(item, :font, font))[1] + _TEXT_ANNOTATION_FRAME : 0.0
+		depth = _fin_math_title_depth(item, font)
+		angle = _cmn_mapping_get(item, :textangle)
+		rotated = _fin_isfinite_real(angle) && abs(abs(Float64(angle)) - 90) < 1e-9
+		w, h = rotated ? (depth, wide) : (wide, depth)
+		# The box's reach right of `x` and above `y` from its anchors.
+		xanchor = something(_fin_string(_cmn_mapping_get(item, :xanchor)), "center")
+		yanchor = something(_fin_string(_cmn_mapping_get(item, :yanchor)), "middle")
+		right = xanchor == "left" ? w : xanchor == "right" ? 0.0 : w / 2
+		above = yanchor == "bottom" ? h : yanchor == "top" ? 0.0 : h / 2
+		# Px past each edge of the plot region, and a 4 px gap.
+		need!(:r, (x - 1) * plan.Wp + dx + right + 4)
+		key in free || continue
+		need!(:l, -x * plan.Wp - dx + (w - right) + 4)
+		need!(:t, (y - 1) * plan.Hp + dy + above + 4)
+		need!(:b, -y * plan.Hp - dy + (h - above) + 4)
 	end
-	(needed === nothing || needed <= 0) && return nothing
-	return needed
+	return needs
 end
 
 """
