@@ -296,6 +296,30 @@ end
 	end
 end
 
+# Ghostscript keeps scratch files in TEMP/TMP/TMPDIR (`_te*.tmp` on Windows)
+# and removes them when it exits; a run stopped at its timeout leaves them.
+# It writes them in the capture's private directory, which savefig removes.
+@testset "a stopped Ghostscript leaves no scratch files in the temporary directory" begin
+	if _ex_has_gs()
+		x = collect(range(0, 1; length = 200_000))
+		# Ghostscript takes about 13 s (eps2write) and 21 s (pdfwrite) on this page.
+		page = savefig(plot_scatter(x, sin.(4000 .* x); mode = "markers"); format = "pdf")
+		mktempdir() do dir
+			usertemp = mkpath(joinpath(dir, "temp"))
+			for (ext, convert) in (("eps", PlotlySupply._pdf_to_eps), ("pdf", PlotlySupply._pdf_outline_text))
+				capture = mkpath(joinpath(dir, "capture-" * ext))
+				source = joinpath(capture, "page.pdf")
+				write(source, page)
+				err = withenv("TMP" => usertemp, "TEMP" => usertemp, "TMPDIR" => usertemp) do
+					_ex_err(() -> convert(source, joinpath(capture, "output." * ext); timeout_s = 1.0))
+				end
+				@test err isa ErrorException && occursin("Ghostscript did not finish", err.msg)
+				@test isempty(readdir(usertemp))
+			end
+		end
+	end
+end
+
 @testset "savefig: the MathJax font reaches exports" begin
 	previous = get_default_mathtext()
 	try
