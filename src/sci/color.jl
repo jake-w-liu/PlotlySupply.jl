@@ -311,10 +311,13 @@ validated when the map is used.
 
 # Choosing a map for print
 "Greyscale-safe" means the CIELAB lightness L* changes monotonically from one
-end to the other, so the order of values survives a black-and-white print;
-"uniform" means the map was designed so that equal steps in value look like
-equal steps in colour (matplotlib's perceptually uniform maps; measured here
-as nearly constant L* steps). Both properties are checked by the test suite.
+end to the other, so the order of values survives a black-and-white print
+(the 8-bit colours keep that order up to rounding: a step may go back by at
+most 0.05 L*, far below a visible difference); "uniform" means the map was
+designed so that equal steps in value look like equal steps in colour
+(matplotlib's perceptually uniform maps; measured here as nearly constant L*
+steps: between 11 evenly spaced samples the largest step is at most twice the
+smallest). The test suite checks both properties of every map in the table.
 
 | class | maps | uniform | greyscale-safe |
 |:--|:--|:--|:--|
@@ -335,8 +338,13 @@ not monotonic, so they invent bands and do not survive greyscale.
 """
 const COLORMAPS = Dict{String,Vector{String}}()
 
-# Print properties of the built-in maps. `uniform` identifies matplotlib's
-# perceptually uniform maps. `greyscale` means CIELAB L* is strictly monotonic.
+# Print properties of the built-in maps, as the table of the COLORMAPS
+# docstring states them (test/color.jl checks the table, and the properties
+# on the colours). `uniform` identifies matplotlib's perceptually uniform
+# maps. `greyscale` means CIELAB L* is monotonic up to the 8-bit rounding of
+# the published (float) data: the rounding turns four steps of viridis back
+# by at most 0.032 L* and leaves three steps of cividis flat, so the test
+# allows a step back of at most 0.05 L* rather than strict monotonicity.
 const _COLORMAP_PRINT_CLASSES = Dict{String, NamedTuple{(:class, :uniform, :greyscale), Tuple{Symbol, Bool, Bool}}}(
 	(name => (class = :sequential, uniform = true, greyscale = true)
 		for name in ("viridis", "plasma", "inferno", "magma", "cividis"))...,

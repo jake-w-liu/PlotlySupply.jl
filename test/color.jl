@@ -246,6 +246,54 @@ end
 	end
 end
 
+@testset "the print properties the COLORMAPS docstring states hold" begin
+	# The docstring's table lists every built-in map with its class and
+	# whether it is uniform and greyscale-safe, as `_COLORMAP_PRINT_CLASSES`.
+	doc = join(string.(only(values(Base.Docs.meta(_C)[Base.Docs.Binding(_C, :COLORMAPS)].docs)).text))
+	documented = Dict{String, Any}()
+	for row in eachmatch(r"(?m)^\| (\w+) \| `([^`]+)` \| (yes|no)\b[^|]*\| (yes|no)\b[^|]*\|\s*$", doc), name in split(row[2])
+		documented[name] = (class = Symbol(row[1]), uniform = row[3] == "yes", greyscale = row[4] == "yes")
+	end
+	@test documented == _C._COLORMAP_PRINT_CLASSES && Set(keys(documented)) == Set(keys(_C.COLORMAPS))
+	# CIELAB L* (D65) of "#RRGGBB", computed here from the sRGB definition.
+	lin(u) = u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055)^2.4
+	function lstar(hex)
+		r, g, b = (lin(parse(Int, hex[i:(i + 1)]; base = 16) / 255) for i in 2:2:6)
+		Y = 0.2126r + 0.7152g + 0.0722b
+		return Y > 216 / 24389 ? 116cbrt(Y) - 16 : Y * 24389 / 27
+	end
+	# The largest change of L* against the direction from the first colour to the last.
+	function reversal(L)
+		up = L[end] >= L[1]
+		extreme, worst = L[1], 0.0
+		for l in L
+			extreme = up ? max(extreme, l) : min(extreme, l)
+			worst = max(worst, up ? extreme - l : l - extreme)
+		end
+		return worst
+	end
+	for (name, cls) in _C._COLORMAP_PRINT_CLASSES
+		L = lstar.(_C.COLORMAPS[name])
+		if cls.greyscale
+			# L* runs one way across a wide range. The 8-bit colours keep the
+			# published data's order up to rounding, which turns four steps of
+			# viridis by at most 0.032 L* (cividis has flat steps), far below a
+			# visible lightness difference: 0.05 L* is allowed.
+			@test reversal(L) <= 0.05 && abs(L[end] - L[1]) >= 50
+		else
+			# Both ends dark, back to the start or a rainbow: L* turns back by
+			# at least 38 L* in every such map.
+			@test reversal(L) >= 30
+		end
+		if cls.uniform
+			# Nearly constant L* steps: between 11 evenly spaced samples the
+			# largest step is at most twice the smallest (at most 1.9 here).
+			steps = abs.(diff(lstar.(colormap_colors(name, 11))))
+			@test maximum(steps) <= 2 * minimum(steps)
+		end
+	end
+end
+
 @testset "colour norms: crange, cmid, log, levels" begin
 	z = [0.0 1.0; 2.0 3.0]
 	f = plot_heatmap(z; crange = (0, 2))
