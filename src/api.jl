@@ -4950,9 +4950,9 @@ function _verb_layout_items(verb::Symbol, who::AbstractString, args, kwargs)
 		elseif verb === :add_vline!
 			PlotlyBase.vline(args[1])
 		elseif verb === :add_hrect!
-			PlotlyBase.rect(0, 1, args[1], args[2])
+			Any[PlotlyBase.rect(0, 1, lo, hi) for (lo, hi) in _verb_rect_bounds(args, names, who)]
 		else
-			PlotlyBase.rect(args[1], args[2], 0, 1)
+			Any[PlotlyBase.rect(lo, hi, 0, 1) for (lo, hi) in _verb_rect_bounds(args, names, who)]
 		end
 	end
 	raw = base isa AbstractVector ? base : (base,)
@@ -4961,6 +4961,29 @@ function _verb_layout_items(verb::Symbol, who::AbstractString, args, kwargs)
 		_merge_plotly_attributes!(item.fields, deepcopy(style))
 	end
 	return key, direction, collect(Any, raw)
+end
+
+# The (start, end) pairs of the bands of add_hrect!/add_vrect!: one band for
+# two values, one per entry for two vectors of one length, or one per entry
+# of a vector paired with a value every band shares. PlotlyBase's `rect`
+# recycles the shorter of two vectors (`[0.1, 0.5]` and `[0.2]` gave the
+# bands 0.1-0.2 and 0.5-0.2), walks the characters of a string paired with a
+# vector and fails on a date paired with one, so the pairs are formed here;
+# vectors of different lengths are an ArgumentError.
+function _verb_rect_bounds(args, names, who::AbstractString)
+	lo, hi = args[1], args[2]
+	if lo isa AbstractVector && hi isa AbstractVector
+		length(lo) == length(hi) || throw(ArgumentError(
+			"$(who): `$(names[1])` has $(length(lo)) values but `$(names[2])` has " *
+			"$(length(hi)); give one of each per band, or one value for every band.",
+		))
+		return collect(zip(lo, hi))
+	elseif lo isa AbstractVector
+		return [(value, hi) for value in lo]
+	elseif hi isa AbstractVector
+		return [(lo, value) for value in hi]
+	end
+	return [(lo, hi)]
 end
 
 _verb_domain_ref(current, axis::AbstractString) =

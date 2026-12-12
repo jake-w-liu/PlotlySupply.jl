@@ -865,6 +865,23 @@ end
         @test _mu_fields(s[:line])[:color] == "red" && s[:opacity] == 0.5
         @test PlotlySupply._finalize_figure!(fig) === false
     end
+    # Band edges: vectors of one length pair up, a value is shared by every
+    # band, vectors of different lengths are rejected (not recycled).
+    bands(fig) = [(s[:y0], s[:y1], s[:x0], s[:x1]) for s in map(_mu_fields, PlotlySupply._plot_obj(fig).layout.fields[:shapes])]
+    for fig in (plot_scatter(1:3, [1.0, 2.0, 3.0]), subplots(1, 1; sync = false))
+        @test _mu_atomic(fig, () -> add_hrect!(fig, [0.1, 0.5], [0.2]), "add_hrect!: `y0` has 2 values but `y1` has 1")
+        @test _mu_atomic(fig, () -> add_vrect!(fig, [1, 2, 3], [1.5, 2.5]), "add_vrect!: `x0` has 3 values but `x1` has 2")
+        add_hrect!(fig, [0.1, 0.5], [0.2, 0.9])
+        add_hrect!(fig, [0.1, 0.5], 0.95)
+        add_vrect!(fig, 1, [1.5, 2.5])
+        @test bands(fig) == [(0.1, 0.2, 0, 1), (0.5, 0.9, 0, 1), (0.1, 0.95, 0, 1), (0.5, 0.95, 0, 1), (0, 1, 1, 1.5), (0, 1, 1, 2.5)]
+    end
+    days = [PlotlySupply.Dates.Date(2020, 1, 1), PlotlySupply.Dates.Date(2020, 2, 1)]
+    dated_bands = plot_scatter(days, [1.0, 2.0])
+    add_vrect!(dated_bands, days, "2020-03-01")
+    add_vrect!(dated_bands, days, PlotlySupply.Dates.Date(2020, 3, 1))
+    @test [(b[3], b[4]) for b in bands(dated_bands)] == [(days[1], "2020-03-01"), (days[2], "2020-03-01"),
+        (days[1], PlotlySupply.Dates.Date(2020, 3, 1)), (days[2], PlotlySupply.Dates.Date(2020, 3, 1))]
     dates = PlotlySupply.Dates.Date(2007, 1, 1):PlotlySupply.Dates.Month(1):PlotlySupply.Dates.Date(2010, 12, 1)
     pr = plot_scatter(collect(dates), rand(length(dates)))
     for kw in ((fillcolor = "nocolor",), (opacity = 2,), (line_bogus = 1,))
