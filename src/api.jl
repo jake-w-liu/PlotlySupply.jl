@@ -4171,10 +4171,11 @@ function subplots(
 		"subplots: `legend_borderwidth` must be a finite number ≥ 0; got " *
 		"$(repr(legend_borderwidth)).",
 	))
-	# A count past Int (typemax(Int128)) is rejected, not an InexactError
-	# (errors-inputs-r2-03).
+	# A count outside Int (typemax(Int128), -typemax(Int128)) is rejected
+	# before the conversion, not an InexactError (errors-inputs-r2-03).
 	for (name, value) in (("rows", rows), ("cols", cols))
-		value isa Integer && value > typemax(Int) && throw(ArgumentError(
+		value < 1 && throw(ArgumentError("subplots: `$(name)` must be positive; got $(value)."))
+		value > typemax(Int) && throw(ArgumentError(
 			"subplots: `$(name)` = $(value) exceeds $(typemax(Int)).",
 		))
 	end

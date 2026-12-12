@@ -96,6 +96,15 @@ const _HZ = [sin(a) * cos(b) for a in _HX, b in _HY]
     for f in bad
         @test _err(f) isa ArgumentError
     end
+    # Counts outside Int are checked before the conversion to Int.
+    for (call, needle) in ((() -> subplots(-Int128(2)^70, 1; sync = false), "subplots: `rows` must be positive"),
+            (() -> subplots(1, -Int128(2)^70; sync = false), "subplots: `cols` must be positive"),
+            (() -> subplots(typemin(Int), 1; sync = false), "subplots: `rows` must be positive"),
+            (() -> subplots(Int128(2)^70, 1; sync = false), "subplots: `rows` = 1180591620717411303424 exceeds"))
+        e = _err(call)
+        @test e isa ArgumentError && startswith(e.msg, needle)
+    end
+    @test size(subplots(UInt8(2), Int128(1); sync = false).plot.layout.subplots.grid_ref) == (2, 1)
     e = _err(() -> subplots(1, 3; sync = false, horizontal_spacing = 1.5))
     @test e isa ArgumentError && occursin("horizontal_spacing", e.msg)
 
