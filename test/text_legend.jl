@@ -85,6 +85,12 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 			# several lines become an array
 			"(a) Mixed strain\n\$-u_2(0,1)=0.17\$" => "\$\\begin{array}{c}{\\text{(a) Mixed strain}}\\\\{-u_2(0,1)=0.17}\\end{array}\$",
 			"\$x\$\n\$[0,1]\$" => "\$\\begin{array}{c}{x}\\\\{[0,1]}\\end{array}\$",
+			# a <br> tag inside the math breaks the line too (a tag named br or br/)
+			"\$a<br>b\$" => "\$\\begin{array}{c}{a}\\\\{b}\\end{array}\$",
+			"x \$a<br/>b\$" => "\$\\begin{array}{c}{\\text{x }a}\\\\{b}\\end{array}\$",
+			"\$a<BR />b\$ c" => "\$\\begin{array}{c}{a}\\\\{b\\text{ c}}\\end{array}\$",
+			# other < and > stay math
+			"\$a<b, c>d\$" => "\$a<b, c>d\$",
 		]
 		for (input, want) in cases
 			@test mathtext(input) == want
@@ -98,7 +104,8 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test mathtext("plain"; size = "\\large") == "plain"
 		@test mathtext(mathtext("Time \$t\$"; size = "\\large"); size = "\\large") == "\$\\large{\\text{Time }t}\$"
 		# converting a converted label again changes nothing
-		for s in ("(a) Mesh, \$\\lambda\$", "cost \\\$5 and \\\$10", "a < b, \$x\$", "&amp;lt; \$x\$", "\$x\$\n\$[0,1]\$")
+		for s in ("(a) Mesh, \$\\lambda\$", "cost \\\$5 and \\\$10", "a < b, \$x\$", "&amp;lt; \$x\$", "\$x\$\n\$[0,1]\$",
+				"\$a<br>b\$")
 			once = mathtext(s)
 			@test mathtext(once) == once
 		end

@@ -564,10 +564,16 @@ end
 
 const _MathtextItem = Union{_MathtextChar, _MathtextAtom, _MathtextMath}
 
+# A line break inside a math segment: a newline, or a `<br>` tag as the text
+# parts take it (`_mathtext_text_items!`: a tag named `br` or `br/`, any case,
+# so `<br>`, `<br/>`, `<br />` and `</br>`). Left in the math, `<br>` reached
+# MathJax as `a \lt br \gt b` on one row (L19).
+const _MATHTEXT_MATH_BREAK = r"\r\n|\r|\n|</?br/?(?: [^<>]*)?>"i
+
 function _mathtext_compose(segments, label::String, column::Char, size::String)
 	if length(segments) == 1
 		kind, content = segments[1]
-		if !occursin(r"[\r\n]", content)
+		if !occursin(_MATHTEXT_MATH_BREAK, content)
 			rewritten = _mathtext_rewrite_math(content, label)
 			delimiter = kind === :display ? "\$\$" : "\$"
 			body = rewritten.tex
@@ -582,7 +588,7 @@ function _mathtext_compose(segments, label::String, column::Char, size::String)
 		if kind === :text
 			_mathtext_text_items!(lines, content, label)
 		else
-			pieces = split(content, r"\r\n|\r|\n")
+			pieces = split(content, _MATHTEXT_MATH_BREAK)
 			for (index, piece) in enumerate(pieces)
 				index > 1 && push!(lines, _MathtextItem[])
 				rewritten = _mathtext_rewrite_math(String(piece), label)
