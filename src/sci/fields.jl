@@ -533,6 +533,50 @@ function _stream_velocity(g::_StreamGrid, gi::Float64, gj::Float64)
 	return (wi / magnitude, wj / magnitude, speed)
 end
 
+# Whether the field is defined at index point (gi, gj) inside the grid: the
+# cell `_stream_velocity` reads there has finite corners (no NaN or missing).
+function _stream_defined(g::_StreamGrid, gi::Float64, gj::Float64)
+	i0, _ = _stream_cell(g.X, g.uniform_x, g.sx, gi)
+	j0, _ = _stream_cell(g.Y, g.uniform_y, g.sy, gj)
+	@inbounds for b in 1:2, a in 1:2
+		(isfinite(g.U[i0 + a, j0 + b]) && isfinite(g.V[i0 + a, j0 + b])) || return false
+	end
+	return true
+end
+
+# Fractions of the move from index coordinate `a` to `b` along one axis
+# (nodes `A` in axis units, see `_StreamGrid`) at which it crosses a grid
+# line, appended to `cuts`.
+function _stream_line_crossings!(cuts::Vector{Float64}, A::Vector{Float64}, uniform::Bool, s::Float64, a::Float64, b::Float64)
+	a == b && return cuts
+	lo, hi = minmax(a, b)
+	first_node, last_node = if uniform
+		max(1, floor(Int, lo) + 1), min(length(A), ceil(Int, hi) + 1)
+	else
+		max(1, searchsortedfirst(A, A[1] + lo / s) - 1), min(length(A), searchsortedlast(A, A[1] + hi / s) + 1)
+	end
+	for k in first_node:last_node
+		c = uniform ? Float64(k - 1) : (A[k] - A[1]) * s
+		lo < c < hi && push!(cuts, (c - a) / (b - a))
+	end
+	return cuts
+end
+
+# Whether the field is defined along the whole segment from index point
+# (gi, gj) to (ni, nj): each piece between the grid lines it crosses lies in
+# a cell with finite corners.
+function _stream_segment_defined(g::_StreamGrid, gi::Float64, gj::Float64, ni::Float64, nj::Float64)
+	cuts = [0.0, 1.0]
+	_stream_line_crossings!(cuts, g.X, g.uniform_x, g.sx, gi, ni)
+	_stream_line_crossings!(cuts, g.Y, g.uniform_y, g.sy, gj, nj)
+	sort!(cuts)
+	for k in 1:(length(cuts) - 1)
+		t = (cuts[k] + cuts[k + 1]) / 2
+		_stream_defined(g, gi + t * (ni - gi), gj + t * (nj - gj)) || return false
+	end
+	return true
+end
+
 # Largest t in [0, h] with (gi, gj) + t (di, dj) inside the grid.
 function _stream_edge_step(gi, gj, di, dj, h, nx1, ny1)
 	t = h
@@ -643,12 +687,19 @@ function _stream_integrate!(
 			_stream_velocity(g, gi + h * sign * k3[1], gj + h * sign * k3[2])
 		final = false
 		if k4 === nothing
-			# The step leaves the grid or meets a gap: close to the edge,
-			# finish with an Euler step onto the boundary; otherwise stop.
+			# A stage failed. A line leaving the grid (that stage lies outside
+			# it) ends on the boundary with an Euler step, as matplotlib's
+			# streamplot ends it, unless that step would run through a gap; at
+			# a gap or a stagnation point inside the grid it stops here.
+			si, sj = k2 === nothing ? (gi + h / 2 * d1i, gj + h / 2 * d1j) :
+				k3 === nothing ? (gi + h / 2 * sign * k2[1], gj + h / 2 * sign * k2[2]) :
+				(gi + h * sign * k3[1], gj + h * sign * k3[2])
+			(0.0 <= si <= nx1 && 0.0 <= sj <= ny1) && break
 			t = _stream_edge_step(gi, gj, d1i, d1j, h, nx1, ny1)
 			(t < h && t > 0) || break
 			ni = clamp(gi + t * d1i, 0.0, Float64(nx1))
 			nj = clamp(gj + t * d1j, 0.0, Float64(ny1))
+			_stream_segment_defined(g, gi, gj, ni, nj) || break
 			final = true
 		else
 			ni = gi + h / 6 * sign * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
@@ -662,6 +713,7 @@ function _stream_integrate!(
 				t > 0 || break
 				ni = clamp(gi + t * d1i, 0.0, Float64(nx1))
 				nj = clamp(gj + t * d1j, 0.0, Float64(ny1))
+				_stream_segment_defined(g, gi, gj, ni, nj) || break
 				final = true
 			end
 		end

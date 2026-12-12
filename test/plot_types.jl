@@ -1035,6 +1035,24 @@ end
     @test bar(lg, :cmin) ≈ log10(0.05) && bar(lg, :cmax) ≈ log10(sqrt(2)) && length(colours(lg)) == 1
 end
 
+@testset "plot_streamlines: a streamline stops at a gap beside the grid edge" begin
+    # No flow in the two cells beside the edge x = 10 that share the node
+    # (10, 5) (NaN there): a line running into them ends before them, also
+    # when its last step would have ended on the edge.
+    g = collect(0.0:10.0)
+    U, V = ones(11, 11), ones(11, 11)
+    U[11, 6] = V[11, 6] = NaN
+    in_gap(p) = p[1] > 9 + 1e-9 && 4 < p[2] < 6
+    crosses_gap(l) = any(k -> any(s -> in_gap(l[k] .+ s .* (l[k + 1] .- l[k])), range(0, 1; length = 101)), 1:(length(l) - 1))
+    for x0 in (5.9, 5.95)
+        line = only(_pt_polylines(plot_streamlines(g, g, U, V; seeds = [(x0, 0.0)], direction = :forward, arrows = false)))
+        @test !crosses_gap(line) && line[end][1] > 9.7
+    end
+    # A line that leaves the grid through cells with flow ends on the edge.
+    line = only(_pt_polylines(plot_streamlines(g, g, U, V; seeds = [(8.0, 0.0)], direction = :forward, arrows = false)))
+    @test line[end][1] ≈ 10 && line[end][2] ≈ 2
+end
+
 @testset "plot_streamlines: the occupancy grid sets the spacing on any field grid" begin
     # A uniform flow is represented exactly on every grid, so its streamlines
     # and the occupancy cells they cross do not depend on the grid: a 2 x 2
