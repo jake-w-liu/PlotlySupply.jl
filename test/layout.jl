@@ -747,6 +747,31 @@ end
     end
 end
 
+@testset "A small figure keeps the plot its colorbars need" begin
+    # plotly.js draws a colorbar `len` of the plot height less its pads and a
+    # title above or below it (its height + 5 px), and fails the whole draw
+    # for a bar left without length ("Something went wrong with axis
+    # scaling"): the default margins (60 + 50 px) left a 300 x 120 px heatmap
+    # a 10 px plot, too short for the title "c", and a 300 x 110 px one none.
+    z = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    for H in (100, 110, 120, 130), title in ("c", "", "two<br>lines")
+        f = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], z; colorbar_title = title)
+        figsize!(f, 300, H)
+        @test !isempty(savefig(f; format = "svg"))
+        @test _settled(f)
+    end
+    # A figure tall enough keeps its margins, and one made tall again gets
+    # back the margins lowered for it.
+    tall = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], z; colorbar_title = "c")
+    figsize!(tall, 300, 200)
+    @test (_margin(tall, :t), _margin(tall, :b)) == (60, 50)
+    figsize!(tall, 300, 120)
+    @test _margin(tall, :t) + _margin(tall, :b) < 110
+    figsize!(tall, 300, 200)
+    @test (_margin(tall, :t), _margin(tall, :b)) == (60, 50)
+    @test _settled(tall)
+end
+
 @testset "A hairline equal-aspect field over a bottom colorbar settles" begin
     # A field 15000 times as wide as tall (its box under a px) with a long
     # bar title below it: the free height was searched with the bottom margin

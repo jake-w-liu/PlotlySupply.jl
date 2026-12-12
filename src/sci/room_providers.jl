@@ -1861,7 +1861,8 @@ function _lt_place_figure_annotations!(plan)
 	any(item -> _figure_annotation_spec(item) !== nothing, existing) || return nothing
 	_room_margin_updates!(plan)
 	margins = Dict{Symbol, Any}(k => v for (k, v) in plan.updates if k in (:margin_l, :margin_r, :margin_t, :margin_b))
-	_fin_cap_margin_sum!(plan.layout, margins, plan.W, plan.H; owned = _room_owned_margins(plan.layout))
+	_fin_cap_margin_sum!(plan.layout, margins, plan.W, plan.H; owned = _room_owned_margins(plan.layout),
+		need = _fin_bar_plot_needs(plan.bars[1], plan.layout))
 	final(letter) = begin
 		queued = get(margins, Symbol(:margin_, letter), nothing)
 		have = Float64(getfield(plan.margins, letter))

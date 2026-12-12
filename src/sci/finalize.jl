@@ -2874,6 +2874,108 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	return wrote, restart && (margin_changed || wrapped)
 end
 
+# plotly.js 2.35.2 (colorbar/draw.js) draws a colorbar `len` (a fraction) of
+# the plot height (a vertical bar) or width less twice its pad, and takes
+# from that length a title above or below a vertical bar (its height + 5 px)
+# or right of a horizontal one (its width + half its font size); a bar left
+# with no length fails the whole draw ("Something went wrong with axis
+# scaling", `Axes.setScale`). The px `(width, height)` of plot the bars of
+# `bars_by_area` (`_fin_collect_bars`) need for that at their full length (the
+# engine lengthens a bar of its own up to the plot, `_room_min_bar_len`), 0
+# without a bar whose length follows the plot.
+function _fin_bar_plot_needs(bars_by_area, layout::Layout)
+	need_w = need_h = 0.0
+	font = _fin_font_size(layout)
+	for items in values(bars_by_area), item in items
+		bar = item.bar
+		_cbar_string(bar, :lenmode, "fraction") == "fraction" || continue
+		vertical = _fin_bar_vertical(bar)
+		text = _cbar_title_text(bar)
+		title = get(bar, :title, nothing)
+		size = _fin_mapping_font_size(title, :font, round(1.2 * _fin_mapping_font_size(bar, :tickfont, font)))
+		side = something(_fin_string(_cmn_mapping_get(title, :side)), vertical ? "top" : "right")
+		titled = text !== nothing && !isempty(text)
+		if vertical
+			along = titled && side in ("top", "bottom") ? _room_text_height(text, size) + 5 : 0.0
+			need_h = max(need_h, along + 2 * _cbar_real(bar, :ypad, 10.0) + 1)
+		else
+			along = titled && side == "right" ? _text_extent(text, size)[1] + size / 2 : 0.0
+			need_w = max(need_w, along + 2 * _cbar_real(bar, :xpad, 10.0) + 1)
+		end
+	end
+	return (need_w, need_h)
+end
+
+# The margins of a figure `width` x `height` px whose explicit margins leave
+# the plot shorter (narrower) than its colorbars need (`_fin_bar_plot_needs`)
+# are lowered in proportion until they leave that: plotly.js could not draw
+# the figure otherwise (a 300 x 120 px heatmap with a colorbar title under
+# the default 60 + 50 px margins left a 10 px plot, and `savefig` failed).
+# This is the one case where a margin of the user's or the style's is
+# lowered, and it is written back once the plot holds the bars with it
+# (`_FIN_BAR_MARGIN_KEY`); a side left to plotly is not written. A raise of
+# the room engine is the engine's to give up (`_fin_cap_margin_sum!` keeps
+# the bars' plot too): the rule reads the margin it was raised from, and
+# lowers that only when it is too large itself (lowering the raise took it
+# from the engine, which then kept a 2 px plot). Queues the margin writes in
+# `updates`; returns whether the record changed.
+function _fin_bar_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, bars_by_area, width::Float64, height::Float64)
+	layout = p.layout
+	record = _fin_bar_margin_record(layout)
+	need_w, need_h = _fin_bar_plot_needs(bars_by_area, layout)
+	(need_w > 0 || need_h > 0 || !isempty(record)) || return false
+	margin = get(layout.fields, :margin, nothing)
+	base = _fin_margins_base(layout)
+	raised = _room_owned_margins(layout)
+	new = Dict{Symbol, NTuple{2, Float64}}()
+	# A side as set: a write of this run, the margin a raise of the room
+	# engine still held starts from, or the margin before a lowering of this
+	# rule that it still holds.
+	as_set(letter) = begin
+		queued = get(updates, Symbol(:margin_, letter), nothing)
+		_fin_isfinite_real(queued) && return Float64(queued)
+		haskey(raised, letter) && return raised[letter]
+		have = getfield(base, letter)
+		rec = get(record, letter, nothing)
+		rec !== nothing && abs(have - rec[2]) <= 0.5 ? rec[1] : have
+	end
+	for (a, b, extent, need) in ((:l, :r, width, need_w), (:t, :b, height, need_h))
+		va, vb = as_set(a), as_set(b)
+		room = max(extent - need, 0.0)
+		lower = need > 0 && va + vb > room
+		for (letter, v) in ((a, va), (b, vb))
+			key = Symbol(:margin_, letter)
+			(_fin_isfinite_real(_cmn_mapping_get(margin, letter)) || haskey(updates, key)) || continue
+			(lower || !haskey(raised, letter) || haskey(updates, key)) || continue
+			want = lower ? floor(v * room / (va + vb)) : v
+			lower && (new[letter] = (v, want))
+			queued = get(updates, key, nothing)
+			have = _fin_isfinite_real(queued) ? Float64(queued) : getfield(base, letter)
+			abs(want - have) > 0.5 && (updates[key] = _style_number(want))
+		end
+	end
+	new == record && return false
+	return _fin_meta_set!(layout, _FIN_BAR_MARGIN_KEY,
+		isempty(new) ? nothing : Dict{Any, Any}(letter => Float64[v[1], v[2]] for (letter, v) in new))
+end
+
+# The record of `_fin_bar_margin_updates!` in `layout.meta`: side letter =>
+# [the margin as set, the margin as lowered].
+const _FIN_BAR_MARGIN_KEY = Symbol("plotlysupply:barmargin")
+
+function _fin_bar_margin_record(layout::Layout)
+	raw = _fin_meta_get(layout, _FIN_BAR_MARGIN_KEY)
+	out = Dict{Symbol, NTuple{2, Float64}}()
+	raw isa AbstractDict || return out
+	for (k, v) in raw
+		letter = Symbol(k)
+		letter in (:l, :r, :t, :b) || continue
+		(v isa AbstractVector && length(v) == 2 && all(_fin_isfinite_real, v)) || continue
+		out[letter] = (Float64(v[1]), Float64(v[2]))
+	end
+	return out
+end
+
 # The plot size (px) explicit margins leave at least: plotly.js 2.35.2's own
 # automargin keeps `layout.minreducedwidth`/`minreducedheight` (default
 # 64 px) for the plot, but takes an explicit margin as given, and margins
@@ -2884,12 +2986,14 @@ end
 const _FIN_MIN_PLOT_PX = 64.0
 
 # Lowers the margins on opposite sides, if queued or owned by the engine, that
-# leave the plot less than `_FIN_MIN_PLOT_PX` of the figure's `W` x `H` px:
-# the queued ones, in proportion, to whole px (a side left to plotly, unset,
-# counts with plotly's default). What they were raised for no longer fits beside
-# the plot: it is drawn over it rather than the export failing.
+# leave the plot less than `_FIN_MIN_PLOT_PX` of the figure's `W` x `H` px, or
+# less than the colorbars need (`need`, `(width, height)` px,
+# `_fin_bar_plot_needs`): the queued ones, in proportion, to whole px (a side
+# left to plotly, unset, counts with plotly's default). What they were raised
+# for no longer fits beside the plot: it is drawn over it rather than the
+# export failing.
 function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::Float64, H::Float64;
-		owned = nothing)
+		owned = nothing, need = (0.0, 0.0))
 	margin = get(layout.fields, :margin, nothing)
 	base = _fin_margins_base(layout)
 	for (a, b, extent, floor_key) in ((:l, :r, W, :minreducedwidth), (:t, :b, H, :minreducedheight))
@@ -2920,6 +3024,8 @@ function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::
 				qb = adjust_b ? vb - bb : 0.0
 			end
 		end
+		least_px = a === :l ? need[1] : need[2]
+		least_px > 0 && (limit = min(limit, extent - least_px))
 		excess = va + vb - limit
 		excess > 0 || continue
 		qa + qb > 0 || continue
@@ -3518,7 +3624,7 @@ function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Wp::Fl
 	# lines in a 46 px wide cell asked for a 142 px bottom margin under a
 	# 95 px top one at 255 px, and plotly.js failed to draw the export).
 	W, H = _fin_figure_size(ctx, layout)
-	_fin_cap_margin_sum!(layout, updates, W, H)
+	_fin_cap_margin_sum!(layout, updates, W, H; need = _fin_bar_plot_needs(_fin_collect_bars(ctx.p, ctx.insets)[1], layout))
 	return _fin_relayout!(ctx, updates)
 end
 
@@ -5743,7 +5849,7 @@ function _room_settle_margins!(plan::_RoomPlan)
 	# A resize can make two margins that were already raised consume the
 	# whole page. Cap them together with this pass's changes before recording
 	# what was actually written, so later passes can still give back the room.
-	_fin_cap_margin_sum!(layout, plan.updates, plan.W, plan.H; owned)
+	_fin_cap_margin_sum!(layout, plan.updates, plan.W, plan.H; owned, need = _fin_bar_plot_needs(plan.bars[1], layout))
 	new = Dict{Symbol, NTuple{2, Float64}}()
 	for letter in (:l, :r, :t, :b)
 		key = Symbol(:margin_, letter)
@@ -6987,10 +7093,11 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	_fin_sticky_updates!(updates, p, accs)
 	_fin_domain_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
 	_fin_trace_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
+	bar_margins = _fin_bar_margin_updates!(updates, p, _fin_collect_bars(p, ctx.insets)[1], _fin_figure_size(ctx, p.layout)...)
 	# Log-axis tick labels and long axis titles at this figure size
 	# (W7/Z70/W5, src/sci/axes.jl).
 	_axes_finalize_updates!(updates, p, _fin_figure_size(ctx, p.layout), accs)
-	wrote = _fin_relayout!(ctx, updates)
+	wrote = _fin_relayout!(ctx, updates) || bar_margins
 	# sm2-07: the axis fits above were planned on the layout before this
 	# pass's writes; the sticky clip of a field axis (M2) changes the range a
 	# log axis spans (a streamline field on 1..4 under scatter data up to
