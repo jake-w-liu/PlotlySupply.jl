@@ -357,9 +357,31 @@ _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, o
 	)
 
 # The line of a draw script that loads MathJax (once per window) before a
-# figure with math is drawn (`_mathjax_lazy_loader_script`).
+# figure with math is drawn (`_mathjax_lazy_loader_script`). A load that
+# failed is recorded in the page for `_EXPORT_MATHJAX_RESULT_JS`.
 _export_mathjax_js(prepared::_PreparedRendererExport) =
-	prepared.math ? "    await window.__plotlysupplyLoadMathJax();\n" : ""
+	prepared.math ?
+	"    if (!(await window.__plotlysupplyLoadMathJax())) window.__plotlysupplyMathJaxFailed = true;\n" : ""
+
+# Whether MathJax was loaded for every draw of the export just captured (and
+# the record cleared for the next one).
+const _EXPORT_MATHJAX_RESULT_JS = "(function () { const failed = window.__plotlysupplyMathJaxFailed === true; " *
+	"window.__plotlysupplyMathJaxFailed = false; return !failed; })()"
+
+# Set while exports cannot load MathJax: the warning is given once per such
+# run of failures, and an export that typesets its math again ends the run.
+const _EXPORT_MATHJAX_FAILING = Threads.Atomic{Bool}(false)
+
+function _note_export_mathjax(typeset::Bool)
+	if typeset
+		_EXPORT_MATHJAX_FAILING[] = false
+	elseif !Threads.atomic_xchg!(_EXPORT_MATHJAX_FAILING, true)
+		@warn "savefig: MathJax could not be loaded from $(_MATHJAX_CDN_URL), so the math " *
+			"(`\$...\$`) of the figure is drawn as TeX source. Math labels need access to that " *
+			"CDN; the next export with math loads MathJax again."
+	end
+	return nothing
+end
 
 struct _PreparedDocumentExport
 	plot::Plot
@@ -2193,6 +2215,8 @@ function _capture_renderer_outputs(
 		urls[fmt] = _capture_image_data_url(ec, win, divid, prepared, fmt)
 	end
 	captures = Pair{String,_CapturedPDF}[]
+	# Whether MathJax typeset the figure's math (`nothing`: it has none).
+	typeset = nothing
 	try
 		for fmt in pdf_formats
 			job_id = _next_pdf_job_id_locked!(state)
@@ -2209,11 +2233,12 @@ function _capture_renderer_outputs(
 			)
 			push!(captures, fmt => captured)
 		end
+		prepared.math && (typeset = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS) === true)
 	catch
 		_discard_captured_pdfs(captures)
 		rethrow()
 	end
-	return (urls, captures)
+	return (urls, captures, typeset)
 end
 
 # Remove the private directories of captures that will not be consumed.
@@ -2255,7 +2280,7 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	urls, captures = _with_export_window(
+	urls, captures, typeset = _with_export_window(
 		state;
 		ec = ec,
 		timeout_s = options.timeout,
@@ -2302,6 +2327,7 @@ function _export_outputs(
 			rethrow()
 		end
 	end
+	typeset === nothing || _note_export_mathjax(typeset)
 
 	for (index, (fmt, captured)) in enumerate(captures)
 		try

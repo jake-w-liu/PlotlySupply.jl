@@ -11427,7 +11427,10 @@ end
 # firewall drops the packets (exp-07). The promise settles once MathJax has
 # finished starting up (its configuration above applied), or at once with
 # `false` when the script cannot be loaded; the figure is then drawn without
-# typeset math, as with the synchronous loader offline.
+# typeset math, as with the synchronous loader offline. A failed load is
+# forgotten (its <script> removed), so the next figure with math loads
+# MathJax again: one failed load used to leave every later export of the
+# window without math.
 function _mathjax_lazy_loader_script()
 	return """
   <script>
@@ -11437,16 +11440,21 @@ function _mathjax_lazy_loader_script()
         if (pending) return pending;
         pending = new Promise(function (resolve) {
           var script = document.createElement('script');
+          var failed = function () {
+            if (script.parentNode) script.parentNode.removeChild(script);
+            pending = null;
+            resolve(false);
+          };
           script.src = $(_json_js(_MATHJAX_CDN_URL));
           script.onload = function () {
             var hub = window.MathJax && window.MathJax.Hub;
             if (hub && hub.Register) {
               hub.Register.StartupHook('End', function () { resolve(true); });
             } else {
-              resolve(false);
+              failed();
             }
           };
-          script.onerror = function () { resolve(false); };
+          script.onerror = failed;
           document.head.appendChild(script);
         });
         return pending;

@@ -84,3 +84,38 @@ end
 	@test !occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = "plain"); format = "svg")))
 	@test occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = raw"$\alpha_1$"); format = "svg")))
 end
+
+# An export whose MathJax cannot be loaded draws its math as TeX source and
+# warns once until an export typesets again; the next figure with math loads
+# MathJax again instead of reusing the failed load for the rest of the session.
+@testset "the export window loads MathJax again after a failed load" begin
+	PS = PlotlySupply
+	typeset(svg) = occursin("MathJax_SVG_glyphs", svg)
+	math = plot_scatter(1:3, [1.0, 3.0, 2.0]; title = raw"$\alpha^2 + \beta$ MATHTITLE")
+	fresh_window() = lock(() -> PS._retire_export_window_locked!(PS._EXPORT_STATE; throw_errors = false),
+		PS._EXPORT_STATE.lock)
+	fresh_window()
+	savefig(plot_scatter(1:3, 1:3; title = "PLAIN"); format = "svg")     # MathJax not loaded yet
+	ec, app = PS._electroncall(), PS._EXPORT_STATE.app
+	cdn(blocked) = PS._ec_run(ec, app, "(function () { const r = require('electron').session.defaultSession.webRequest; " *
+		(blocked ? "r.onBeforeRequest({urls: ['*://cdnjs.cloudflare.com/*']}, function (d, cb) { cb({cancel: true}); });" :
+			"r.onBeforeRequest(null);") * " return 'ok'; })()")
+	try
+		cdn(true)
+		svg = @test_logs (:warn, r"MathJax could not be loaded") String(savefig(math; format = "svg"))
+		@test typeset(svg) === false && occursin("MATHTITLE", svg)
+		svg = @test_logs String(savefig(math; format = "svg"))          # the same failure: no new warning
+		@test typeset(svg) === false
+		cdn(false)
+		for _ in 1:2
+			@test typeset(@test_logs String(savefig(math; format = "svg"))) === true
+		end
+		# A failure after a success warns again.
+		fresh_window()
+		cdn(true)
+		@test_logs (:warn, r"MathJax could not be loaded") savefig(math; format = "svg")
+	finally
+		cdn(false)
+	end
+	@test typeset(String(savefig(math; format = "svg"))) === true
+end
