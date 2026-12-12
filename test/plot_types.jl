@@ -1245,6 +1245,8 @@ _pt_q1, _pt_q2 = ([0, 1, 1, 0], [0, 0, 1, 1]), ([1, 2, 2, 1], [0, 0, 1, 1])
             (() -> plot_polygons(_PT_QX, _PT_QY, [1 2 7 4], [1.0]), "refers to node 7, outside 1:6"),
             (() -> plot_polygons(_PT_QX, _PT_QY, [0 1 4 3], [1.0]), "1-based"),
             (() -> plot_polygons(_PT_QX, _PT_QY, [1 2], [1.0]), "at least 3 nodes"),
+            (() -> plot_polygons(Float64[], Float64[], zeros(Int, 0, 0)), "plot_polygons: `cells` is a 0x0 matrix"),
+            (() -> plot_polygons(_PT_QX, _PT_QY, zeros(Int, 0, 0), Float64[]), "plot_polygons: `cells` is a 0x0 matrix"),
             (() -> plot_polygons(_PT_QX, _PT_QY[1:5], _PT_QUADS), "`x` has 6 nodes but `y` has 5"),
             (() -> plot_polygons(_PT_QX, _PT_QY, _PT_QUADS, [1.0]), "`values` has 1 entries for 2 cells"),
             (() -> plot_polygons([[0.0, 1.0, 0.0]], [[0.0, 0.0]]), "polygon 1 has 3 x and 2 y"),
@@ -1257,6 +1259,9 @@ _pt_q1, _pt_q2 = ([0, 1, 1, 0], [0, 0, 1, 1]), ([1, 2, 2, 1], [0, 0, 1, 1])
             (() -> plot_polygons(_PT_QX, _PT_QY, _PT_QUADS; show = 1), "`show` must be true or false"))
         @test occursin(needle, _pt_msg(call))
     end
+    # A 0 x 0 cells matrix is rejected before the figure changes.
+    f0 = plot_polygons(_PT_QX, _PT_QY, _PT_QUADS, [0.2, 0.9])
+    @test _pt_rejects(() -> plot_polygons!(f0, _PT_QX, _PT_QY, zeros(Int, 0, 0)), f0)
 end
 
 @testset "plot_pcolormesh" begin

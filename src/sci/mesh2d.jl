@@ -277,6 +277,12 @@ function _mesh2d_connectivity(
 				"$(who): `$(name)` must be an N x $(arity) matrix of node indices; got size $(size(cells))$(hint).",
 			))
 		end
+		# A 0 x 0 matrix has no node columns to read (an empty vector, or a
+		# 0 x k matrix, gives no cells).
+		ncells == 0 && k == 0 && throw(ArgumentError(
+			"$(who): `$(name)` is a 0x0 matrix; give an N x k matrix of node indices (k >= 3), " *
+			"or an empty vector for no cells.",
+		))
 		ncells == 0 || k >= 3 || throw(ArgumentError(
 			"$(who): every cell needs at least 3 nodes; `$(name)` has $(k) column(s).",
 		))
