@@ -133,6 +133,11 @@ for updater in (
 		with::PlotlyBase.PlotlyAttribute = attr();
 		kwargs...,
 	)
+		# The caller's typed axis mappings are widened first
+		# (`_widen_typed_entries!`).
+		prefix = $(Dict(:update_xaxes! => "xaxis", :update_yaxes! => "yaxis", :update_polars! => "polar"))
+		haskey(prefix, $(QuoteNode(updater))) &&
+			_widen_typed_entries!(staged.plot.layout, prefix[$(QuoteNode(updater))])
 		PlotlyBase.$updater(
 			staged.plot.layout,
 			with;

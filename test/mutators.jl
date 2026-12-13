@@ -586,6 +586,18 @@ end
     relayout!(w, Dict(:xaxis => Dict{Any, Any}("title" => join(fill("long", 40), " "))))
     PlotlySupply._finalize_figure!(w)
     @test count("\"title\"", PlotlySupply.PlotlyBase.JSON.json(w.layout.fields[:xaxis])) == 1
+    # The keyword setters and the layout updaters widen them too (a raw
+    # MethodError from PlotlyBase's setter, 2.0.1 too).
+    for call in (f -> relayout!(f; xaxis_range = [0, 5]), f -> update_xaxes!(f; title_text = "t"),
+            f -> update_xaxes!(f; title_font_size = 9))
+        k = plot_scatter(1:3, [1.0, 2.0, 3.0])
+        relayout!(k, Dict(:xaxis => Dict(:showgrid => true, :title => Dict(:text => "x"))))
+        @test _mu_error(() -> call(k)) === nothing && k.layout[:xaxis][:showgrid] === true
+    end
+    pol = plot_scatterpolar([0, 90, 180], [1, 2, 3])
+    relayout!(pol, Dict(:polar => Dict(:radialaxis => Dict(:range => [0, 5]))))
+    @test _mu_error(() -> plot_scatterpolar!(pol, [45, 135], [2, 4])) === nothing
+    @test _mu_error(() -> update_polars!(pol; radialaxis_title_text = "r")) === nothing
 end
 
 @testset "trace list verbs" begin

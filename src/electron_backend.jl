@@ -2376,6 +2376,34 @@ function _setter_widened_container(child::AbstractDict)
 	return widened
 end
 
+# The caller's typed mappings on the paths PlotlyBase's setter writes are
+# widened first, as `_set_plotly_property_path!` widens them: after
+# `relayout!(fig, Dict(:xaxis => Dict(:showgrid => true)))`, the keyword
+# form `relayout!(fig; xaxis_range = [0, 5])` and `update_xaxes!(fig;
+# title_text = "t")` raised a MethodError deep in PlotlyBase's setter (2.0.1
+# too). A mapping is widened when its keys are no Symbols or its values not
+# `Any`, unless it is the last on a single written path and takes the value as
+# it is (`_setter_takes`: an Int margin mapping stores `margin_t = 90` as
+# before).
+function _widen_setter_paths!(fields::AbstractDict, paths, value)
+	single = length(paths) == 1 && !(value isa PlotlyBase._LikeAssociative)
+	for path in paths
+		container = fields
+		for depth in 1:(length(path) - 1)
+			child = get(container, path[depth], nothing)
+			if child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child))) &&
+					!(single && depth == length(path) - 1 && _setter_takes(child, path[end], value))
+				child = _setter_widened_container(child)
+				container[path[depth]] = child
+			end
+			next = _setter_container_fields(child)
+			next === nothing && break
+			container = next
+		end
+	end
+	return nothing
+end
+
 # PlotlyBase's `setindex!` writes an underscore key (`marker_color`) into each
 # intermediate it names; one that holds a plain value (`marker = 7`) made it
 # raise a MethodError from deep inside. That is a user error (invariant 4),
@@ -2416,6 +2444,7 @@ function _apply_plotlybase_setter!(
 		return target
 	end
 	paths = _setter_write_paths(key, value)
+	_widen_setter_paths!(fields, paths, value)
 	for written in paths
 		_promote_scalar_titles_on_path!(fields, written)
 		_check_setter_path_containers(fields, written, key, verb)
@@ -6143,18 +6172,60 @@ function _do_update!(p::Plot, update = Dict(); layout::AbstractLayout = p.layout
 end
 
 function _do_update_xaxes!(p::Plot, args...; kwargs...)
+	_widen_typed_entries!(p.layout, "xaxis")
 	update_xaxes!(p.layout, args...; kwargs...)
 	return p
 end
 
 function _do_update_yaxes!(p::Plot, args...; kwargs...)
+	_widen_typed_entries!(p.layout, "yaxis")
 	update_yaxes!(p.layout, args...; kwargs...)
 	return p
 end
 
 function _do_update_polars!(p::Plot, args...; kwargs...)
+	_widen_typed_entries!(p.layout, "polar")
 	update_polars!(p.layout, args...; kwargs...)
 	return p
+end
+
+# The caller's typed mappings in the layout entries an updater merges into
+# (`update_xaxes!` writes into every x axis) are widened first, as the
+# setters widen them (`_widen_setter_paths!`): `update_xaxes!(fig;
+# title_text = "t")` after `relayout!(fig, Dict(:xaxis => Dict(:showgrid =>
+# true)))` raised a MethodError in PlotlyBase (2.0.1 too). Entries are
+# replaced by widened copies, never changed in place.
+function _widen_typed_entries!(layout::Layout, prefix::AbstractString)
+	fields = layout.fields
+	for key in collect(keys(fields))
+		startswith(String(key), prefix) || continue
+		value = fields[key]
+		widened = _widen_typed_mapping(value)
+		widened === value || (fields[key] = widened)
+	end
+	return layout
+end
+
+_widen_typed_mapping(x) = x
+
+function _widen_typed_mapping(x::PlotlyBase.PlotlyAttribute)
+	fields = _widen_typed_mapping(x.fields)
+	return fields === x.fields ? x : PlotlyBase.attr(; fields...)
+end
+
+function _widen_typed_mapping(x::AbstractDict)
+	narrow = valtype(x) !== Any || !(Symbol <: keytype(x))
+	changed = Pair{Any, Any}[]
+	for (k, v) in x
+		w = _widen_typed_mapping(v)
+		w === v || push!(changed, k => w)
+	end
+	(narrow || !isempty(changed)) || return x
+	out = narrow ? _setter_widened_container(x) : copy(x)
+	for (k, w) in changed
+		out[narrow && keytype(out) === Symbol ? Symbol(k) : k] = w
+	end
+	return out
 end
 
 # ── Transactional renderer mutation helpers ────────────────────────
