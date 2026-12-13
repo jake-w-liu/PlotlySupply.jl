@@ -197,8 +197,10 @@ function _ref_name_option(s, who::AbstractString, name::AbstractString)::String
 	return String(s)
 end
 
-# Font size in px; 0 keeps the layout default.
-_ref_fontsize(v, who::AbstractString)::Float64 = _ref_nonnegative(v, who, "fontsize")
+# Font size in px; 0 keeps the layout default, any other size is at least
+# plotly's 1 px (`_require_min_font_size`).
+_ref_fontsize(v, who::AbstractString)::Float64 =
+	_require_min_font_size(_ref_nonnegative(v, who, "fontsize"), who, "fontsize"; zero = "the figure font")
 
 # A pair of finite reals given as a 2-tuple or a 2-element vector.
 function _ref_pair(v, who::AbstractString, name::AbstractString)::NTuple{2, Float64}

@@ -5014,6 +5014,7 @@ function annotate!(
 		_s3_finite_real(z, who, "z"),
 	)
 	_require_size_option(fontsize, who, "fontsize")
+	_require_min_font_size(fontsize, who, "fontsize"; zero = "the figure font")
 	text_color = _s3_color(color, who, "color")
 	layout = _cmn_layout(fig)
 	# plotly.js places scene annotations in axis range units, which are log10
@@ -5902,7 +5903,8 @@ function _s3_scatter3d_trace(
 	dash_value = _s3_dash(dash, who)
 	position = textposition isa Symbol ? String(textposition) : String(textposition)
 	isempty(position) || _s3_choice(position, _S3_TEXTPOSITIONS, who, "textposition")
-	text_size = _s3_nonnegative(textsize, who, "textsize")
+	text_size = _require_min_font_size(_s3_nonnegative(textsize, who, "textsize"), who, "textsize";
+		zero = "plotly's default")
 
 	# Translucent scatter3d lines and markers break other 3-D traces in the
 	# scene, so `opacity` and colours with an alpha channel are blended over

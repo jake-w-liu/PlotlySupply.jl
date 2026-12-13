@@ -2108,7 +2108,7 @@ function _legend_options(
 	isinteger(n) || throw(ArgumentError("$(who): `ncols` must be a whole number; got $(repr(ncols))."))
 	# (`Int(n)` below: a count past Int is rejected, errors-inputs-r2-03.)
 	n <= typemax(Int) || throw(ArgumentError("$(who): `ncols` = $(repr(ncols)) exceeds $(typemax(Int))."))
-	fs = _text_real(fontsize, who, "fontsize")
+	fs = _require_min_font_size(_text_real(fontsize, who, "fontsize"), who, "fontsize"; zero = "unchanged")
 	iw = _text_real(itemwidth, who, "itemwidth")
 	(iw == 0 || iw >= _LEGEND_MIN_ITEMWIDTH) || throw(ArgumentError(
 		"$(who): `itemwidth` must be 0 (unchanged) or at least $(_LEGEND_MIN_ITEMWIDTH) px " *
@@ -3586,7 +3586,7 @@ end
 function _text_title_args(align, fontsize, offset, bold)
 	return (
 		_text_align(align, "title!"),
-		_text_real(fontsize, "title!", "fontsize"),
+		_require_min_font_size(_text_real(fontsize, "title!", "fontsize"), "title!", "fontsize"; zero = "unchanged"),
 		_text_pair(offset, "title!", "offset"),
 		_text_bool(bold, "title!", "bold"),
 	)
@@ -3874,7 +3874,7 @@ function _text_panel_label_args(labels, format, position, fontsize, who, outside
 	position isa Symbol && position in _TEXT_LABEL_POSITIONS || throw(ArgumentError(
 		"$(who): `position` must be one of $(join(repr.(_TEXT_LABEL_POSITIONS), ", ")); got $(repr(position)).",
 	))
-	fs = _text_real(fontsize, who, "fontsize")
+	fs = _require_min_font_size(_text_real(fontsize, who, "fontsize"), who, "fontsize"; zero = "plotly's default")
 	(labels isa Symbol || labels isa AbstractVector) || throw(ArgumentError(
 		"$(who): `labels` must be :abc, :ABC, :roman or a vector of strings; got $(typeof(labels)).",
 	))

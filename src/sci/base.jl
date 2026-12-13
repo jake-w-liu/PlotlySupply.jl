@@ -230,17 +230,28 @@ const _FONTSIZE_ROLE_FIELDS = (:title_fontsize, :label_fontsize, :tick_fontsize,
 # plotly.js's smallest font size: it draws a smaller `font.size` at its default.
 const _PLOTLY_MIN_FONT_PX = 1.0
 
+# A font size keyword (a non-negative number its caller has checked) is 0,
+# which does what `zero` says, or at least plotly's 1 px: plotly.js draws a
+# smaller `font.size` (every font has `min: 1`) at its 12 px default, so
+# `annotate!(...; fontsize = 0.5)` was drawn at 12 px. `scale` converts the
+# keyword's `unit` to px (`annotate!(...; units = :pt)`); the px size written
+# is what is checked.
+function _require_min_font_size(value, who::AbstractString, name::AbstractString;
+		zero::AbstractString, scale::Real = 1.0, unit::AbstractString = "px")
+	(value == 0 || value * scale >= _PLOTLY_MIN_FONT_PX) ||
+		throw(ArgumentError(
+			"$(who): `$(name)` must be 0 ($(zero)) or at least " *
+			"$(_style_number(_PLOTLY_MIN_FONT_PX / scale)) $(unit) (plotly's smallest font); got $(repr(value)).",
+		))
+	return value
+end
+
 # The figure-wide `fontsize` keyword in px: 0 keeps the sizes of the style
 # (or template); any other size must be at least plotly's 1 px, whatever the
 # style (the check used to depend on the style and name its role sizes).
 function _require_fontsize_option(value, who::AbstractString, name::AbstractString)
 	_require_size_option(value, who, name)
-	(value == 0 || value >= _PLOTLY_MIN_FONT_PX) ||
-		throw(ArgumentError(
-			"$(who): `$(name)` must be 0 (keep the style's size) or at least " *
-			"$(_style_number(_PLOTLY_MIN_FONT_PX)) px (plotly's smallest font); got $(repr(value)).",
-		))
-	return value
+	return _require_min_font_size(value, who, name; zero = "keep the style's size")
 end
 
 function _apply_figure_fontsize!(fig, who::AbstractString, fontsize)

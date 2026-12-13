@@ -891,6 +891,49 @@ end
 	@test _a_rejects(() -> plot_scatter!(pub, 1:3, 1:3; fontsize = 0.5), pub, "plot_scatter!: `fontsize` must be 0")
 end
 
+@testset "every font size keyword is 0 or at least plotly's 1 px" begin
+	# plotly.js draws a font smaller than 1 px at its 12 px default; these
+	# keywords wrote a size of 0.5 as given (annotate! of 0.5 px was drawn
+	# at 12 px), and a per-cell `fontsize` passed a check of its own.
+	scatter() = plot_scatter(1:3, 1:3; legend = "a")
+	grid() = (sf = subplots(1, 2; sync = false); plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1); sf)
+	scene() = plot_scatter3d([1, 2], [1, 2], [1, 2])
+	labels = ["a", "b", "c"]
+	cases = (
+		("annotate!: `fontsize` must be 0 (the figure font) or at least 1 px", scatter,
+			(f, s) -> annotate!(f, 2, 2, "a"; fontsize = s)),
+		("annotate!: `fontsize` must be 0 (the figure font) or at least 0.75 pt", scatter,
+			(f, s) -> annotate!(f, 2, 2, "a"; fontsize = 0.75 * s, units = :pt)),
+		("annotate!: `fontsize` must be 0 (the figure font) or at least 1 px", scene,
+			(f, s) -> annotate!(f, 1, 1, 1, "a"; fontsize = s)),
+		("hline!: `fontsize` must be 0 (the figure font) or at least 1 px", scatter,
+			(f, s) -> hline!(f, 2; label = "a", fontsize = s)),
+		("arrow!: `fontsize` must be 0 (the figure font) or at least 1 px", scatter,
+			(f, s) -> arrow!(f, 1, 1, 2, 2; text = "a", fontsize = s)),
+		("set_legend!: `fontsize` must be 0 (unchanged) or at least 1 px", scatter,
+			(f, s) -> set_legend!(f; fontsize = s)),
+		("title!: `fontsize` must be 0 (unchanged) or at least 1 px", scatter,
+			(f, s) -> title!(f, "T"; fontsize = s)),
+		("panel_labels!: `fontsize` must be 0 (plotly's default) or at least 1 px", grid,
+			(f, s) -> panel_labels!(f; fontsize = s)),
+		("plot_scatter!: `textsize` must be 0 (plotly's default) or at least 1 px", scatter,
+			(f, s) -> plot_scatter!(f, 1:3, 3:-1:1; mode = "text", text = labels, textsize = s)),
+		("plot_heatmap!: `textsize` must be 0 (plotly's default) or at least 1 px", scatter,
+			(f, s) -> plot_heatmap!(f, [1.0 2; 3 4]; text = ["a" "b"; "c" "d"], textsize = s)),
+		("plot_scatter3d!: `textsize` must be 0 (plotly's default) or at least 1 px", scene,
+			(f, s) -> plot_scatter3d!(f, [1, 2, 3], [1, 2, 3], [1, 2, 3]; mode = "text", text = labels, textsize = s)),
+		("plot_scatter!: `fontsize` must be 0 (keep the style's size) or at least 1 px", grid,
+			(f, s) -> plot_scatter!(f, 1:3, 1:3; row = 1, col = 2, fontsize = s)),
+	)
+	for (needle, make, call) in cases
+		fig = make()
+		@test _a_rejects(() -> call(fig, 0.5), fig, needle)
+		# 1 px (0.75 pt) and 0 are taken.
+		@test _a_err(() -> call(make(), 1)) === nothing
+		@test _a_err(() -> call(make(), 0)) === nothing
+	end
+end
+
 @testset "figsize! with a journal sizes a grid like a plot" begin
 	# The default height is the aspect of the style the figure carries, for a
 	# SubplotFigure as for a Plot. The grid's check read the style active

@@ -7444,7 +7444,8 @@ function _subplot_delegate_mutator_impl!(
 		get(kw, :width, 0) != 0 && push!(dropped, :width)
 		get(kw, :height, 0) != 0 && push!(dropped, :height)
 		if haskey(kw, :fontsize)
-			_require_size_option(kw[:fontsize], who, "fontsize")
+			# Checked as the figure-wide keyword is (`_require_fontsize_option`).
+			_require_fontsize_option(kw[:fontsize], who, "fontsize")
 			if kw[:fontsize] != 0
 				push!(dropped, :fontsize)
 				call_kwargs = merge(kw, (fontsize = 0,))
@@ -13102,7 +13103,8 @@ function _scatter_impl!(
 	)
 	texts = _scat_series_text(text, nested, lengths, who)
 	position = _scat_choice(textposition, _SCAT_TEXT_POSITIONS, who, "textposition")
-	text_size = _scat_nonnegative(textsize, who, "textsize")
+	text_size = _require_min_font_size(_scat_nonnegative(textsize, who, "textsize"), who, "textsize";
+		zero = "plotly's default")
 	marks = _scat_series_markevery(markevery, nested, lengths, who)
 	x_errors = _scat_series_errors(error_x, lengths, who, "error_x")
 	y_errors = _scat_series_errors(error_y, lengths, who, "error_y")
@@ -16664,7 +16666,8 @@ function _heatmap_text_fields(
 	who::AbstractString,
 )
 	fields = Dict{Symbol, Any}()
-	_field2d_nonnegative(textsize, who, "textsize")
+	_require_min_font_size(_field2d_nonnegative(textsize, who, "textsize"), who, "textsize";
+		zero = "plotly's default")
 	if text !== nothing
 		(text isa AbstractArray && ndims(text) == 2) || throw(ArgumentError(
 			"$(who): `text` must be a matrix of cell labels indexed " *
@@ -25017,7 +25020,9 @@ function _extended_annotate!(
 	x_system = xcoords === nothing ? coordinate_system : _annotation_coords(xcoords, who, "xcoords")
 	y_system = ycoords === nothing ? coordinate_system : _annotation_coords(ycoords, who, "ycoords")
 	scale = _annotation_units(units, who)
+	unit = String(Symbol(units))
 	_require_size_option(fontsize, who, "fontsize")
+	_require_min_font_size(fontsize, who, "fontsize"; zero = "the figure font", scale, unit)
 	font_px = fontsize * scale
 	if font_size !== nothing
 		Base.depwarn(
@@ -25025,6 +25030,7 @@ function _extended_annotate!(
 			:annotate!,
 		)
 		_require_size_option(font_size, who, "font_size")
+		_require_min_font_size(font_size, who, "font_size"; zero = "the figure font", scale, unit)
 		(fontsize > 0 && font_size != fontsize) && throw(ArgumentError(
 			"$(who): `font_size` (deprecated) and `fontsize` disagree " *
 			"($(repr(font_size)) vs $(repr(fontsize))); pass only `fontsize`.",
@@ -25400,7 +25406,8 @@ Position:
   `:data`).
 
 Text and box:
-- `fontsize::Real = 0`: text size in `units` (`0` = figure font).
+- `fontsize::Real = 0`: text size in `units` (`0` = figure font; any other
+  size is at least 1 px, plotly's smallest font).
 - `font_size`: deprecated alias of `fontsize`.
 - `color = ""`: text colour (string, Symbol, grey level such as `"0.35"`, or a
   Colors.jl colour; `""` = plotly default), also used for the arrow unless
