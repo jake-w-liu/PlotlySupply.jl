@@ -8664,8 +8664,10 @@ function _field2d_subplot!(
 		yr = _field2d_checked_range(get(forwarded, :yrange, nothing), who, "yrange")
 		forwarded = Base.structdiff(forwarded, NamedTuple{(:xrange, :yrange)})
 	end
+	# The mutator reads the colour axes it shares from the live figure
+	# (`_field2d_axis_plots`).
 	if !equalar && xr === nothing && yr === nothing
-		return Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+		return Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => sf) do
 			_subplot_delegate_mutator!(
 				sf,
 				mutator,
@@ -8683,7 +8685,7 @@ function _field2d_subplot!(
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
 	) do staged
-		Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+		Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => staged) do
 			_subplot_delegate_mutator_impl!(
 				staged,
 				mutator,
@@ -9026,6 +9028,9 @@ function plot_indicator!(
 	who = "plot_indicator!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# An indicator is drawn on a domain, not over the axes of a Cartesian,
+	# polar or 3-D plot (errors-inputs-r2-08), as for `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _indicator_trace(
 		who,
 		value;
@@ -15166,11 +15171,11 @@ function _scat_polar_limit_value(polar, limit, who::AbstractString)
 	return Any[b === nothing ? nothing : log10(Float64(b)) for b in limit]
 end
 
-# Remove the one-sided limit of the radial axis (a new range of any kind
-# replaces it).
+# Remove the range and the one-sided limit of the radial axis (a new range of
+# either kind replaces both).
 function _scat_polar_clear_limit!(fig)
 	radial = _cmn_mapping_get(_scat_polar_layout(fig), :radialaxis)
-	_cmn_mapping_delete!(radial, (:autorangeoptions,))
+	_cmn_mapping_delete!(radial, (:autorangeoptions, :range))
 	return nothing
 end
 
@@ -15340,9 +15345,12 @@ function _scatterpolar_impl!(
 	_scat_apply_style!(fig, (length(data) - n + 1):length(data); explicit = _scat_mode_explicit(mode))
 	_apply_figure_title!(fig, title)
 	if radial !== nothing
-		# A full range replaces an earlier one-sided limit.
+		# A full range replaces an earlier one-sided limit and, as on the
+		# Cartesian axes, is written with `autorange = false`: plotly.js
+		# autoranges an axis that keeps the limit's `autorange = true` beside
+		# a range.
 		_scat_polar_clear_limit!(fig)
-		relayout!(fig; polar_radialaxis_range = radial)
+		relayout!(fig; polar_radialaxis_range = radial, polar_radialaxis_autorange = false)
 	elseif radial_limit !== nothing
 		_scat_polar_clear_limit!(fig)
 		relayout!(fig; polar_radialaxis_autorange = true)
@@ -15823,6 +15831,10 @@ function _field2d_color(
 		customdata = norm.customdata,
 		fields = fields,
 		coloraxis = axis_id,
+		# The colorbar ticks are the automatic decades of the log norm, set
+		# over the whole axis when it is shared (`_field2d_apply_coloraxis!`).
+		log_ticks = _normalize_colornorm(colornorm, who) === :log && levels === nothing &&
+			colorbar_ticks === nothing,
 	)
 end
 
@@ -15853,7 +15865,194 @@ function _field2d_apply_coloraxis!(fig, color)
 		color.fields;
 		nested = (:colorbar,),
 	)
+	color.log_ticks && _field2d_coloraxis_log_ticks!(fig, color.coloraxis)
 	return nothing
+end
+
+# ── Shared colour axes of the 2-D field and histogram calls ─────────────────
+#
+# A call bound to a colour axis shares it with every trace already bound to
+# it. Inside a SubplotFigure call the traces are built on the delegate's
+# empty scratch figure, so the axis' other members, limits and scale are read
+# from the live figure as well: `_field2d_subplot!` publishes it here while
+# the delegate (which holds the figure's lock) runs, and the 2-D histogram's
+# delegate in `_STATS_SUBPLOT_CELL`.
+const _FIELD2D_LIVE_FIGURE = Base.ScopedValues.ScopedValue{Any}(nothing)
+
+# The plots whose colour axes a call shares: the figure it writes to, then
+# the live SubplotFigure plot when it runs in a delegate.
+function _field2d_axis_plots(fig)
+	own = _plot_obj(fig)
+	live = _FIELD2D_LIVE_FIGURE[]
+	if live === nothing
+		cell = _STATS_SUBPLOT_CELL[]
+		cell === nothing || (live = cell.figure)
+	end
+	live === nothing && return (own,)
+	live = _cmn_plot(live)
+	return live === own ? (own,) : (own, live)
+end
+
+# Explicit colour limits `cmin < cmax` of colour axis `id` (colour units): on
+# the figure the call writes to (this call's), else on the live figure;
+# `nothing` when plotly.js ranges the axis itself.
+function _field2d_axis_limits(fig, id::AbstractString)
+	for p in _field2d_axis_plots(fig)
+		axis = _symbol_dict(get(p.layout.fields, Symbol(id), nothing))
+		lo = _cbar_real(axis, :cmin, nothing)
+		hi = _cbar_real(axis, :cmax, nothing)
+		(lo !== nothing && hi !== nothing && lo < hi) && return (lo, hi)
+	end
+	return nothing
+end
+
+# The range plotly.js gives colour axis `id` without explicit limits: the
+# finite extent of the colour values of every trace bound to it (a colorbar
+# carrier's values are its limits), and whether some member's values are
+# computed by plotly.js (2-D histogram counts), which leaves the extent
+# unknown. `extent` is `nothing` without finite values.
+function _field2d_axis_extent(fig, id::AbstractString)
+	lo, hi = Inf, -Inf
+	unknown = false
+	for p in _field2d_axis_plots(fig), (index, trace) in enumerate(p.data)
+		slot = _cbar_slot(trace, index)
+		(slot === nothing || slot.coloraxis != id) && continue
+		values = _cbar_slot_values(trace, slot)
+		if values === nothing
+			unknown = true
+			continue
+		end
+		part = _cbar_extrema(values)
+		part === nothing && continue
+		lo, hi = min(lo, part[1]), max(hi, part[2])
+	end
+	return (extent = lo <= hi ? (lo, hi) : nothing, unknown = unknown)
+end
+
+# The automatic colorbar ticks of a log colour norm on a shared colour axis:
+# decade ticks (`_log_colorbar_ticks`) over the axis' explicit limits, else
+# over the extent of all its members, this call's included. Each call
+# computes its ticks over its own data, and the last call's replaced those of
+# the axis: a narrow last field left two ticks ("10", "16") on a bar of six
+# decades. Ticks given by a call (`colorbar_ticks`) are not touched.
+function _field2d_coloraxis_log_ticks!(fig, id::AbstractString)
+	range = _field2d_axis_limits(fig, id)
+	range === nothing && (range = _field2d_axis_extent(fig, id).extent)
+	range === nothing && return nothing
+	tickvals, ticktext = _log_colorbar_ticks(Float64(range[1]), Float64(range[2]))
+	_cmn_merge_layout_key!(
+		fig,
+		Symbol(id),
+		Dict{Symbol, Any}(:colorbar => Dict{Symbol, Any}(
+			:tickmode => "array",
+			:tickvals => tickvals,
+			:ticktext => ticktext,
+		));
+		nested = (:colorbar,),
+	)
+	return nothing
+end
+
+# A real value `key` of colour axis `id` (this call's figure first, then the
+# live one), or `nothing`.
+function _field2d_axis_real(fig, id::AbstractString, key::Symbol)
+	for p in _field2d_axis_plots(fig)
+		value = _cbar_real(_symbol_dict(get(p.layout.fields, Symbol(id), nothing)), key, nothing)
+		value === nothing || return value
+	end
+	return nothing
+end
+
+# The colour scale stored on colour axis `id` and its `reversescale`, or
+# `nothing` when the axis sets none.
+function _field2d_axis_scale(fig, id::AbstractString)
+	for p in _field2d_axis_plots(fig)
+		axis = _symbol_dict(get(p.layout.fields, Symbol(id), nothing))
+		scale = get(axis, :colorscale, nothing)
+		_is_unset_colorscale(scale) && continue
+		return (scale, get(axis, :reversescale, false) === true)
+	end
+	return nothing
+end
+
+# The colour scale plotly.js gives a colour axis that sets none
+# (`autocolorscale`, plotly.js 2.35.2 colorscale/calc.js): the layout's
+# `colorscale.diverging` for limits across zero, `.sequential` from zero up,
+# else `.sequentialminus`. It is read from the layout, else from its
+# template (in a SubplotFigure call the live figure's), else from the
+# template a new figure gets (a constructor applies it after building its
+# traces); the template's heatmap scale when none defines it.
+function _field2d_axis_auto_scale(fig, limits)
+	lo, hi = limits
+	kind = lo * hi < 0 ? :diverging : lo >= 0 ? :sequential : :sequentialminus
+	who = "_field2d_axis_auto_scale"
+	templates = Any[]
+	for p in _field2d_axis_plots(fig)
+		scale = _cmn_mapping_get(get(p.layout.fields, :colorscale, nothing), kind)
+		_is_unset_colorscale(scale) || return _colorscale_stops(scale; who = who)
+		push!(templates, _figure_template(p.layout))
+	end
+	push!(templates, _style_template())
+	for template in templates
+		template isa PlotlyBase.Template || continue
+		scale = _cmn_mapping_get(get(_template_layout_fields(template), :colorscale, nothing), kind)
+		_is_unset_colorscale(scale) || return _colorscale_stops(scale; who = who)
+	end
+	return _template_colorscale(nothing)
+end
+
+# The colour limits (colour units) and scale a contour shares with colour
+# axis `id` without being bound to it (`_contour_add!`): the `explicit`
+# limits (its `crange`); else the axis' explicit limits; else the range
+# plotly.js would give the axis (`_field2d_axis_extent`) joined with `own`,
+# the contour's own range, centred on `cmid` (the call's, else the axis')
+# and widened by ±0.5 when constant, as plotly.js ranges a colour axis. The
+# scale is the call's `colorscale`, else the axis', else the one plotly.js
+# picks for the limits; `stops` are its expanded stops (reversed under
+# `reversescale`) for sampling line colours. `nothing` without any finite
+# colour value. An ArgumentError when a member's values are computed by
+# plotly.js (2-D histogram counts) and nothing fixes the limits.
+function _field2d_shared_axis(fig, id::AbstractString, explicit, own, cmid, call_scale, who::AbstractString)
+	limits = explicit === nothing ? _field2d_axis_limits(fig, id) : explicit
+	if limits === nothing
+		members = _field2d_axis_extent(fig, id)
+		members.unknown && throw(ArgumentError(
+			"$(who): colour axis $(repr(id)) holds a trace whose colour values plotly.js " *
+			"computes (a 2-D histogram), so the colour limits this contour would share " *
+			"with it are unknown; pass `crange = (cmin, cmax)`.",
+		))
+		extent = members.extent
+		if own !== nothing
+			extent = extent === nothing ? own : (min(extent[1], own[1]), max(extent[2], own[2]))
+		end
+		extent === nothing && return nothing
+		lo, hi = Float64(extent[1]), Float64(extent[2])
+		mid = cmid === nothing ? _field2d_axis_real(fig, id, :cmid) : Float64(cmid)
+		if mid !== nothing
+			half = max(hi - mid, mid - lo)
+			lo, hi = mid - half, mid + half
+		end
+		if lo == hi
+			lo, hi = lo - 0.5, hi + 0.5
+		end
+		limits = (lo, hi)
+	end
+	scale, reversescale = call_scale, false
+	if _is_unset_colorscale(scale)
+		stored = _field2d_axis_scale(fig, id)
+		if stored === nothing
+			scale = _field2d_axis_auto_scale(fig, limits)
+		else
+			scale, reversescale = stored
+		end
+	end
+	stops = _colorscale_stops(scale; who = who)
+	return (
+		limits = (Float64(limits[1]), Float64(limits[2])),
+		scale = scale,
+		reversescale = reversescale,
+		stops = reversescale ? _reverse_stops(stops) : stops,
+	)
 end
 
 function _field2d_origin(origin, who::AbstractString; allow_unset::Bool)
@@ -16691,7 +16890,8 @@ Colour (spec C21):
 - `colorbar_ticks = nothing` (tick values in data units),
   `colorbar_ticklabels = nothing` (same length as `colorbar_ticks`).
 - `coloraxis = nothing`: `:shared` (or `"coloraxis2"`, ...) binds the trace to
-  a shared `layout.coloraxis`, which then receives the colour settings.
+  a shared `layout.coloraxis`, which then receives the colour settings (the
+  decade ticks of `colornorm = :log` then span the whole axis).
 
 Cells and text (spec F27):
 - `text = nothing`: matrix of per-cell labels, same size and `[ix, iy]`
@@ -17109,13 +17309,18 @@ function _contour_add!(
 		linecolor_set = !isempty(line_color),
 		log_levels = log_norm,
 	)
+	# The colour axis the contour shares with other traces (validated here;
+	# single-colour lines never join one, see `carried` below).
+	shared_axis = coloraxis === nothing || spec.coloring == "none" ? nothing :
+		_normalize_coloraxis(coloraxis, who)
 	# numerics-02: plotly.js colours the lines of a native contour trace over
 	# contours.start..end, whatever zmin/zmax say, so an explicit colour range
 	# or midpoint on evenly spaced line levels would leave the lines and the
-	# colorbar disagreeing. Such levels take the per-level path, whose colours
-	# come from crange/cmid (as non-uniform levels).
+	# colorbar disagreeing, as would the limits of a shared colour axis. Such
+	# levels take the per-level path, whose colours come from crange/cmid or
+	# the shared axis (as non-uniform levels).
 	if spec.kind === :uniform && spec.coloring == "lines" &&
-		(cmid !== nothing || !_is_auto_range(crange) || !_is_auto_range(zrange))
+		(cmid !== nothing || !_is_auto_range(crange) || !_is_auto_range(zrange) || shared_axis !== nothing)
 		spec = merge(spec, (kind = :per_level,))
 	end
 	single_colour = spec.coloring == "none"
@@ -17149,6 +17354,25 @@ function _contour_add!(
 	# `plot_heatmap(levels)` do (`_contour_uniform_fill_scale`).
 	uniform_fill = spec.kind === :uniform && spec.coloring in ("", "fill")
 	carried = bands || line_levels || uniform_fill
+	# Single-colour lines have no colour scale: plotly.js sets up none for a
+	# contour with coloring = "none", so such a contour never joins a colour
+	# axis. Bound to a shared axis they wrote their `showscale = false` there,
+	# which hid the bar of the axis' other members; they leave the axis alone
+	# (an invalid axis id is still refused).
+	single_colour && coloraxis !== nothing && _normalize_coloraxis(coloraxis, who)
+	# plotly.js 2.35.2 binds a contour coloured by its levels (filled bands,
+	# level-coloured lines) to a colour axis only beside other such contours:
+	# next to a heatmap it reports the axis "linked to incompatible
+	# colorscales" and drops it from every member, which then draw two bars,
+	# each over its own range. A contour whose levels plotly.js picks is
+	# therefore drawn with the axis' colour scale and limits (`zmin`/`zmax`,
+	# as `shared_colorbar!` gives a contour) beside an invisible carrier bound
+	# to the axis (`banded`); its bands take the axis' colours at their
+	# centres to within the half level step by which plotly.js's levels miss
+	# the limits. Lines drawn one trace per level take their level's colour
+	# on the axis. The axis then keeps these limits as explicit ones.
+	banded = shared_axis !== nothing && spec.kind in (:auto, :count) &&
+		spec.coloring in ("", "fill", "lines")
 	color = _field2d_color(
 		Z,
 		who;
@@ -17163,11 +17387,34 @@ function _contour_add!(
 		colorbar_title_side = title_side,
 		colorbar_ticks = carried ? nothing : colorbar_ticks,
 		colorbar_ticklabels = carried ? nothing : colorbar_ticklabels,
-		coloraxis = carried ? nothing : coloraxis,
+		coloraxis = carried || single_colour ? nothing : coloraxis,
 	)
 	user_crange = _checked_range(zrange, who, "zrange") === nothing ? crange : zrange
 	user_ticklabels = colorbar_ticklabels === nothing ? nothing :
 		_field2d_labels(colorbar_ticklabels, who, "colorbar_ticklabels")
+	# The limits and scale shared with the colour axis (colour units): the
+	# call's `crange`, the axis' limits, or the range of the axis' members
+	# joined with the contour's own (its data, or the span of the levels of
+	# line contours drawn one trace per level).
+	shared = nothing
+	if banded || (line_levels && shared_axis !== nothing)
+		own = if line_levels && length(spec.values) >= 2
+			(spec.values[1], spec.values[end])
+		else
+			_cbar_extrema(color.values)
+		end
+		lo = get(color.fields, banded ? :cmin : :zmin, nothing)
+		hi = get(color.fields, banded ? :cmax : :zmax, nothing)
+		shared = _field2d_shared_axis(
+			fig,
+			shared_axis,
+			lo isa Real && hi isa Real ? (Float64(lo), Float64(hi)) : nothing,
+			own,
+			cmid,
+			get(color.fields, :colorscale, nothing),
+			who,
+		)
+	end
 	band_norm = nothing
 	if bands || uniform_fill
 		# Filled bands between the levels: the band colours and the stepped
@@ -17197,6 +17444,7 @@ function _contour_add!(
 			colorscale = colorscale,
 			colorbar_ticks = colorbar_ticks,
 			colorbar_ticklabels = user_ticklabels,
+			shared = shared,
 		)
 		level_colours = line_norm.colours
 		carrier_norm = line_norm
@@ -17228,6 +17476,20 @@ function _contour_add!(
 	end
 	base = Dict{Symbol, Any}(:x => x, :y => y, :z => transpose(color.values))
 	_field2d_color_trace_fields!(base, color)
+	if banded
+		# The axis' scale and limits in place of the axis (none without any
+		# finite colour value: nothing is drawn then, and the axis is left).
+		delete!(base, :coloraxis)
+		base[:showscale] = false
+		if shared === nothing
+			color = merge(color, (coloraxis = nothing,))
+		else
+			base[:colorscale] = shared.scale
+			shared.reversescale && (base[:reversescale] = true)
+			base[:zauto] = false
+			base[:zmin], base[:zmax] = shared.limits
+		end
+	end
 	# Filled contours draw the field: tight/loose `meta`. Line contours are
 	# overlays and carry no field `meta` (a native contour trace already
 	# counts as tight); `tight = false` still opts them out (CONTRACT.md §1).
@@ -17387,7 +17649,7 @@ function _contour_add!(
 				),
 			)
 			axis_fields = Dict{Symbol, Any}(
-				:colorscale => carrier_norm.stops,
+				:colorscale => shared === nothing ? carrier_norm.stops : shared.scale,
 				:cmin => carrier_norm.cmin,
 				:cmax => carrier_norm.cmax,
 			)
@@ -17400,6 +17662,25 @@ function _contour_add!(
 				nested = (:colorbar,),
 			)
 		end
+	end
+	if banded && shared !== nothing
+		# The carrier joins the axis to the contour's cell; the axis takes the
+		# shared scale and limits, with the call's colorbar settings.
+		push!(
+			traces,
+			_colorbar_carrier_trace(;
+				cmin = shared.limits[1],
+				cmax = shared.limits[2],
+				coloraxis = shared_axis,
+				log = log_norm,
+				who = who,
+			),
+		)
+		axis_fields = copy(color.fields)
+		axis_fields[:colorscale] = shared.scale
+		axis_fields[:cmin], axis_fields[:cmax] = shared.limits
+		delete!(axis_fields, :cmid)
+		color = merge(color, (fields = axis_fields,))
 	end
 
 	ykey, yref = _stats_target_y!(fig, secondary_y, who)
@@ -17476,9 +17757,11 @@ end
 # the colorbar that explains them. matplotlib's line contours normalise
 # between the lowest and the highest level; an explicit `crange` (with a
 # `cmid` two-slope remap) wins, `cmid` alone centres the levels' span on it,
-# and a single level spans the data. Level values and limits are in plotted
-# units (log10 under colornorm = :log). Colorbar ticks sit at the levels
-# (`_contour_tick_subset`) unless `colorbar_ticks` are given.
+# and a single level spans the data. On a shared colour axis the limits and
+# the colour stops are those of the axis (`shared`, `_field2d_shared_axis`).
+# Level values and limits are in plotted units (log10 under colornorm =
+# :log). Colorbar ticks sit at the levels (`_contour_tick_subset`) unless
+# `colorbar_ticks` are given.
 function _contour_line_norm(
 	spec,
 	values,
@@ -17489,6 +17772,7 @@ function _contour_line_norm(
 	colorscale,
 	colorbar_ticks,
 	colorbar_ticklabels,
+	shared = nothing,
 )
 	log_norm = _normalize_colornorm(colornorm, who) === :log
 	norm = _apply_color_norm(
@@ -17502,7 +17786,9 @@ function _contour_line_norm(
 		who = who,
 	)
 	levels = spec.values
-	if norm.cmin !== nothing && norm.cmax !== nothing
+	if shared !== nothing
+		lower, upper = shared.limits
+	elseif norm.cmin !== nothing && norm.cmax !== nothing
 		lower, upper = Float64(norm.cmin), Float64(norm.cmax)
 	else
 		if length(levels) >= 2
@@ -17520,7 +17806,7 @@ function _contour_line_norm(
 			lower, upper = lower - 0.5, upper + 0.5
 		end
 	end
-	stops = _concrete_norm_stops(norm.stops, nothing, who)
+	stops = shared === nothing ? _concrete_norm_stops(norm.stops, nothing, who) : shared.stops
 	colours = _sample_colorscale(
 		stops,
 		[clamp((level - lower) / (upper - lower), 0.0, 1.0) for level in levels],
@@ -17596,6 +17882,15 @@ Colour: `colorscale`, `crange` (alias `zrange`), `cmid`, `colornorm`,
 `showscale`, `colorbar_title`, `colorbar_title_side = :top`,
 `colorbar_ticks`, `colorbar_ticklabels`, `coloraxis` as for
 [`plot_heatmap`](@ref) (`showscale = true` with single-colour lines throws).
+Single-colour lines draw no colours, so they are not bound to a `coloraxis`
+and leave it unchanged. plotly.js cannot give contour and heatmap colours one
+colour axis, so filled contours and colour-mapped lines join a shared
+`coloraxis` through an invisible trace bound to it (`coloring = "heatmap"`
+contours are bound to it directly): filled contours at given `levels` give
+the axis their stepped scale and limits; the others take the axis' colour
+scale and limits (`crange`, else the axis' limits, else the range of its
+traces and of the contour), which the axis keeps. Colour-mapped lines at
+given `levels` are then drawn one trace per level.
 
 Axes and figure: `xlabel`, `ylabel`, `title`, `xrange`, `yrange`, `xscale`,
 `yscale`, `xticks`, `xticklabels`, `xtickformat`, `yticks`, `yticklabels`,
@@ -23633,7 +23928,17 @@ function _stats_histogram2d!(
 	push!(_plot_data(fig), only(_stats_bind_y!(GenericTrace[trace], yref)))
 	_stats_apply_style!(fig, 1)
 	isempty(layout_fields) || relayout!(fig; layout_fields...)
+	# The automatic decade ticks of a log norm on a shared colour axis span
+	# the whole axis, as for the 2-D fields.
+	(coloraxis !== nothing && norm === :log && o.levels === nothing && o.colorbar_ticks === nothing) &&
+		_field2d_coloraxis_log_ticks!(fig, coloraxis)
 	_stats_apply_options!(fig, who, options; mutator = mutator, ykey = ykey)
+	# X1: a math colorbar title (on the trace's bar or on its colour axis) is
+	# drawn as an annotation next to the bar, as for the 2-D fields: plotly.js
+	# typesets it rotated over the bar. Inside a SubplotFigure call the
+	# delegate converts it once the bar is placed in the cell.
+	added = length(_plot_data(fig))
+	_colorbar_math_titles!(fig, added:added; coloraxes = coloraxis === nothing ? () : (coloraxis,))
 	return nothing
 end
 
@@ -25414,6 +25719,9 @@ function plot_sankey!(
 	who = "plot_sankey!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# A Sankey diagram is drawn on a domain (errors-inputs-r2-08), as for
+	# `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _sankey_trace(who, source, target, value; label = label, node_color = node_color, link_color = link_color)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
@@ -25641,6 +25949,9 @@ function plot_parcoords!(
 	who = "plot_parcoords!"
 	_extended_reject_unknown(who, kwargs)
 	_extended_mutator_guard(who, show, row, col)
+	# Parallel coordinates are drawn on a domain (errors-inputs-r2-08), as for
+	# `plot_pie!`.
+	_check_plot_subplot_kind(fig, :domain, who)
 	trace = _parcoords_trace(who, dimensions; line_color = line_color, colorscale = colorscale)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)

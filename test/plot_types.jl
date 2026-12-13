@@ -353,6 +353,26 @@ end
     # One-sided radial limit.
     @test _lookup(plot_scatterpolar([0, 90, 180], [1.0, 2, 3]; rrange = (0, nothing)).layout,
         :polar, :radialaxis, :autorangeoptions, :minallowed) == 0
+    # A new radial range replaces the earlier one of either kind. A two-sided
+    # range is written with `autorange = false`: plotly.js autoranges an axis
+    # that keeps `autorange = true` beside a range (it drew 0-3 for [0, 5]
+    # after a one-sided limit). A one-sided limit drops an earlier range on a
+    # Plot. Both also in a SubplotFigure cell, whose polar layout the
+    # delegate merges (keys it leaves there are not read by plotly.js).
+    @test _lookup(f.layout, :polar, :radialaxis, :autorange) === false
+    θ = [0.0, 90, 180]
+    cell = subplots(1, 1; sync = false, specs = fill(Spec(kind = "polar"), 1, 1))
+    plot_scatterpolar!(cell, θ, [1.0, 2, 3]; rrange = (0, nothing), row = 1, col = 1)
+    for (fig, kw) in ((plot_scatterpolar(θ, [1.0, 2, 3]; rrange = (0, nothing)), NamedTuple()), (cell, (row = 1, col = 1)))
+        plot_scatterpolar!(fig, θ, [2.0, 4, 6]; rrange = [0, 10], kw...)
+        radial = _lookup(_pt_plot(fig).layout, :polar, :radialaxis)
+        @test _lookup(radial, :range) == [0, 10] && _lookup(radial, :autorange) === false
+        fig isa SubplotFigure || @test !_pt_has(radial, :autorangeoptions)
+        plot_scatterpolar!(fig, θ, [2.0, 4, 6]; rrange = (nothing, 8), kw...)
+        radial = _lookup(_pt_plot(fig).layout, :polar, :radialaxis)
+        @test _lookup(radial, :autorange) === true && _lookup(radial, :autorangeoptions, :maxallowed) == 8
+        fig isa SubplotFigure || @test !_pt_has(radial, :range)
+    end
     for bad in ((; thetaunit = "grad"), (; direction = "left"), (; rotation = NaN), (; fill = "tozeroy"),
             (; line_shape = "hv"), (; trange = (10, 10)), (; rlabel_angle = NaN), (; rrange = [1]))
         @test _pt_err(() -> plot_scatterpolar([0, 90], [1, 2]; bad...)) isa ArgumentError
@@ -587,6 +607,19 @@ end
     @test lin[:colorscale] isa AbstractVector
     shared = plot_histogram2d(x, y; coloraxis = :shared, crange = (1, 9))
     @test shared.data[1][:coloraxis] == "coloraxis" && _lookup(shared.layout, :coloraxis, :cmax) == 9
+    # A math colour-bar title is drawn as an annotation, as for plot_heatmap
+    # (plotly.js typesets it rotated over the bar): on the trace's bar, after
+    # binning in Julia, on a shared colour axis and when appended.
+    appended = plot_scatter(1:3, 1:3)
+    plot_histogram2d!(appended, x, y; colorbar_title = L"\rho")
+    for (fig, keys) in ((plot_histogram2d(x, y; colorbar_title = L"\rho"), (:data, :colorbar)),
+            (plot_histogram2d(x, y; colorbar_title = L"\rho", colornorm = :log), (:data, :colorbar)),
+            (plot_histogram2d(x, y; colorbar_title = L"\rho", coloraxis = :shared), (:coloraxis, :colorbar)),
+            (appended, (:data, :colorbar)))
+        bar_owner = keys[1] === :data ? fig.data[end] : _lookup(fig.layout, keys[1])
+        @test any(a -> _lookup(a, :text) == "\$\\rho\$", _lookup(fig.layout, :annotations))
+        @test !_pt_has(bar_owner, keys[2], :title)
+    end
 
     # On a log axis the counts are binned in Julia, in decades.
     lg = plot_histogram2d(x, y; xscale = "log", xrange = (1, 100))
@@ -727,6 +760,35 @@ end
     sh = plot_heatmap(x, y, U; coloraxis = :shared, crange = (0, 500))
     plot_heatmap!(sh, x, y, 2 .* U; coloraxis = :shared)
     @test all(t[:coloraxis] == "coloraxis" for t in sh.data) && _lookup(sh.layout, :coloraxis, :cmax) == 500
+    # A log colour axis shared by several calls keeps decade ticks over its
+    # whole range (each call wrote ticks over its own data, so a narrow last
+    # call left "10", "16" on a bar of six decades): in either order, in
+    # SubplotFigure cells, for a 2-D histogram binned in Julia and within
+    # explicit limits; ticks a call gives stay.
+    wide = [10.0^(ix + iy) for ix in 0:3, iy in 0:3]       # 1 .. 1e6
+    narrow = [10.0 + ix + iy for ix in 0:3, iy in 0:3]     # 10 .. 16
+    decades(top) = (collect(0.0:top), [k == 0 ? "1" : k == 1 ? "10" : "10<sup>$(k)</sup>" for k in 0:top])
+    log_bar(fig) = (b = (_pt_plot(fig).layout, :coloraxis, :colorbar);
+        (collect(Float64, _lookup(b..., :tickvals)), collect(_lookup(b..., :ticktext))))
+    for (first_z, second_z) in ((wide, narrow), (narrow, wide))
+        f = plot_heatmap(0:3, 0:3, first_z; colornorm = :log, coloraxis = :shared)
+        plot_heatmap!(f, 5:8, 0:3, second_z; colornorm = :log, coloraxis = :shared)
+        @test log_bar(f) == decades(6)
+        cells = subplots(1, 2; sync = false)
+        plot_heatmap!(cells, 0:3, 0:3, first_z; row = 1, col = 1, colornorm = :log, coloraxis = :shared)
+        plot_heatmap!(cells, 0:3, 0:3, second_z; row = 1, col = 2, colornorm = :log, coloraxis = :shared)
+        @test log_bar(cells) == decades(6)
+    end
+    counts = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_histogram2d!(counts, collect(range(10, 11; length = 200)), collect(range(0, 1; length = 200));
+        colornorm = :log, coloraxis = :shared)
+    @test log_bar(counts) == decades(6)
+    limited = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared, crange = (1, 1e4))
+    plot_heatmap!(limited, 5:8, 0:3, narrow; colornorm = :log, coloraxis = :shared)
+    @test log_bar(limited) == decades(4)
+    own = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_heatmap!(own, 5:8, 0:3, narrow; colornorm = :log, coloraxis = :shared, colorbar_ticks = [10, 15])
+    @test log_bar(own)[1] == log10.([10, 15])
 
     T = ["ix$(ix)iy$(iy)" for ix in 1:4, iy in 1:3]
     tt = _pt_wire(plot_heatmap(x, y, U; text = T, textsize = 9).data[1])
@@ -831,6 +893,97 @@ end
     hm = plot_heatmap(x, y, U)
     @test plot_contour!(hm, x, y, U; levels = [150.0], linecolor = "white") === nothing
     @test hm.data[2][:showscale] == false && _pt_line_color(hm.data[2]) == "white"
+end
+
+@testset "plot_contour: shared colour axes" begin
+    x, y, U = _PT_X, _PT_Y, _PT_U
+    # A single-colour overlay has no colour scale: it is not bound to a shared
+    # colour axis and leaves the axis alone (it wrote `showscale = false`
+    # there, which hid the shared bar).
+    for fig in (plot_heatmap(x, y, U; coloraxis = :shared, colorscale = "viridis"), subplots(1, 1; sync = false))
+        kw = fig isa SubplotFigure ? (row = 1, col = 1) : NamedTuple()
+        fig isa SubplotFigure && plot_heatmap!(fig, x, y, U; coloraxis = :shared, colorscale = "viridis", kw...)
+        scale = _lookup(_pt_plot(fig).layout, :coloraxis, :colorscale)
+        plot_contour!(fig, x, y, U; levels = [150.0], linecolor = "white", coloraxis = :shared, kw...)
+        overlay = _pt_plot(fig).data[end]
+        @test !_pt_has(_pt_plot(fig).layout, :coloraxis, :showscale)
+        @test _lookup(_pt_plot(fig).layout, :coloraxis, :colorscale) == scale
+        @test !haskey(overlay.fields, :coloraxis) && overlay[:showscale] == false && _pt_line_color(overlay) == "white"
+    end
+
+    # plotly.js 2.35.2 cannot bind a contour coloured by its levels (filled
+    # bands, level-coloured lines) to a colour axis other trace types share:
+    # it reported the axis "linked to incompatible colorscales" and dropped it
+    # from every member, which then drew two bars, each trace over its own
+    # range. Such a contour takes the axis' colour scale and limits
+    # (`zmin`/`zmax`) instead, and an invisible carrier joins the axis. The
+    # limits are those of the axis, else the extent of its members and of the
+    # contour, as the axis shows them.
+    xa = collect(range(0, 1; length = 21)); xb = collect(range(2, 3; length = 21)); yb = collect(range(0, 1; length = 11))
+    H = [a for a in xa, b in yb]                  # 0 .. 1
+    C = [10 * (a - 2) for a in xb, b in yb]       # 0 .. 10
+    function shared_contour(kw; subplot = false)
+        fig = subplot ? subplots(1, 2; sync = false) : plot_heatmap(xa, yb, H; coloraxis = :shared)
+        subplot && plot_heatmap!(fig, xa, yb, H; coloraxis = :shared, row = 1, col = 1)
+        plot_contour!(fig, xb, yb, C; coloraxis = :shared, (subplot ? (row = 1, col = 2) : NamedTuple())..., kw...)
+        return fig
+    end
+    for kw in ((;), (coloring = "fill",), (coloring = "lines",), (ncontours = 5,)), subplot in (false, true)
+        p = _pt_plot(shared_contour(kw; subplot))
+        contour_trace = only(t for t in p.data if t[:type] == "contour")
+        carrier = only(t for t in p.data if t[:type] == "scatter")
+        axis(key) = _lookup(p.layout, :coloraxis, key)
+        @test p.data[1][:coloraxis] == "coloraxis" && !haskey(contour_trace.fields, :coloraxis)
+        @test _lookup(carrier, :marker, :coloraxis) == "coloraxis"
+        @test (axis(:cmin), axis(:cmax)) == (0.0, 10.0)
+        @test (contour_trace[:zmin], contour_trace[:zmax], contour_trace[:zauto]) == (0.0, 10.0, false)
+        @test contour_trace[:colorscale] == axis(:colorscale) && contour_trace[:showscale] === false
+    end
+    # The heatmap keeps its look: an axis without a scale gets the one plotly
+    # chooses for its limits (the template's sequential scale for 0 .. 10,
+    # its diverging scale across zero).
+    template_scale(kind) = PlotlySupply._colorscale_stops(
+        PlotlySupply._template_layout_fields(_pt_plot(plot_heatmap(H)).layout.fields[:template])[:colorscale][kind];
+        who = "test")
+    @test _lookup(shared_contour((;)).layout, :coloraxis, :colorscale) == template_scale(:sequential)
+    mixed = plot_heatmap(xa, yb, H .- 0.5; coloraxis = :shared)
+    plot_contour!(mixed, xb, yb, C; coloraxis = :shared)
+    @test _lookup(mixed.layout, :coloraxis, :colorscale) == template_scale(:diverging)
+    # Lines at uniform levels are drawn one trace per level, in the colour of
+    # their level on the axis (plotly.js spreads the colours of its own line
+    # contours over the levels, not over the axis' limits).
+    lined = plot_heatmap(xa, yb, H; coloraxis = :shared, colorscale = "viridis")
+    plot_contour!(lined, xb, yb, C ./ 10; levels = 0.2:0.2:0.8, coloring = "lines", coloraxis = :shared)
+    lines = _pt_traces(lined, "contour")
+    viridis = PlotlySupply._colorscale_stops("viridis"; who = "test")
+    @test length(lines) == 4 && all(t -> !haskey(t.fields, :coloraxis), lines)
+    @test [_pt_line_color(t) for t in lines] == PlotlySupply._sample_colorscale(viridis, collect(0.2:0.2:0.8))
+    @test (_lookup(lined.layout, :coloraxis, :cmin), _lookup(lined.layout, :coloraxis, :cmax)) == (0.0, 1.0)
+    # A contour drawn first fixes the limits a later heatmap is drawn with.
+    later = plot_contour(xb, yb, C; coloraxis = :shared)
+    plot_heatmap!(later, xa, yb, H; coloraxis = :shared)
+    @test (_lookup(later.layout, :coloraxis, :cmin), _lookup(later.layout, :coloraxis, :cmax)) == (0.0, 10.0)
+    @test !haskey(only(_pt_traces(later, "contour")).fields, :coloraxis)
+    # colornorm = :log: limits in decades, decade ticks over them.
+    lg = plot_heatmap(xa, yb, 10 .^ (2 .* H); coloraxis = :shared, colornorm = :log)
+    plot_contour!(lg, xb, yb, 10 .^ (C ./ 2.5); coloraxis = :shared, colornorm = :log)
+    @test (_lookup(lg.layout, :coloraxis, :cmin), _lookup(lg.layout, :coloraxis, :cmax)) == (0.0, 4.0)
+    @test _lookup(lg.layout, :coloraxis, :colorbar, :ticktext) == ["1", "10", "10<sup>2</sup>", "10<sup>3</sup>", "10<sup>4</sup>"]
+    # 2-D histogram counts are computed by plotly.js, so the limits of an axis
+    # they share are unknown: `crange` is asked for.
+    hc = plot_histogram2d(collect(range(0, 1; length = 50)), collect(range(0, 1; length = 50)); coloraxis = :shared)
+    @test _pt_rejects(() -> plot_contour!(hc, xb, yb, C; coloraxis = :shared), hc)
+    @test occursin("crange", _pt_msg(() -> plot_contour!(hc, xb, yb, C; coloraxis = :shared)))
+    plot_contour!(hc, xb, yb, C; coloraxis = :shared, crange = (0, 20))
+    @test _lookup(hc.layout, :coloraxis, :cmax) == 20
+
+    # Rendered: one bar, the shared axis'.
+    bars(fig) = [m.captures[1] for m in eachmatch(r"class=\"([^\"]*colorbar)\"", String(savefig(fig; format = "svg")))]
+    @test bars(shared_contour((;))) == ["cbcoloraxis colorbar"]
+    @test bars(shared_contour((coloring = "lines",); subplot = true)) == ["cbcoloraxis colorbar"]
+    overlay = plot_heatmap(x, y, U; coloraxis = :shared)
+    plot_contour!(overlay, x, y, U; levels = [150.0], linecolor = "white", coloraxis = :shared)
+    @test bars(overlay) == ["cbcoloraxis colorbar"]
 end
 
 @testset "plot_quiver" begin
@@ -1433,9 +1586,23 @@ end
     pie = plot_pie([1.0, 2, 3])
     for (call, fig) in ((() -> plot_scatter!(s, x, y), s), (() -> plot_scatter!(pol, x, y), pol),
             (() -> plot_heatmap!(pie, x, x, Z), pie), (() -> plot_scatterpolar!(cart, [0.0, 90], [1.0, 2]), cart),
-            (() -> plot_pie!(cart, [1.0, 2]), cart), (() -> plot_sunburst!(cart, ["a", "b"], ["", "a"]), cart))
+            (() -> plot_pie!(cart, [1.0, 2]), cart), (() -> plot_sunburst!(cart, ["a", "b"], ["", "a"]), cart),
+            (() -> plot_sankey!(cart, [0], [1], [1.0]), cart), (() -> plot_sankey!(pol, [0], [1], [1.0]), pol),
+            (() -> plot_parcoords!(cart, ["a" => [1, 2], "b" => [2, 1]]), cart), (() -> plot_indicator!(cart, 42), cart))
         @test _pt_rejects(call, fig)
     end
+    for (who, call) in (("plot_sankey!", () -> plot_sankey!(cart, [0], [1], [1.0])),
+            ("plot_parcoords!", () -> plot_parcoords!(cart, ["a" => [1, 2], "b" => [2, 1]])),
+            ("plot_indicator!", () -> plot_indicator!(cart, 42)))
+        @test startswith(_pt_msg(call), "$(who): this figure is a Cartesian (x/y) plot; a pie/domain trace cannot be added")
+    end
+    # The domain traces join a domain figure (or an empty one).
+    dom = plot_pie([1.0, 2])
+    plot_sankey!(dom, [0], [1], [1.0]); plot_parcoords!(dom, ["a" => [1, 2], "b" => [2, 1]]); plot_indicator!(dom, 42)
+    @test [t[:type] for t in dom.data] == ["pie", "sankey", "parcoords", "indicator"]
+    empty_fig = Plot()
+    plot_indicator!(empty_fig, 42)
+    @test only(empty_fig.data)[:type] == "indicator"
     sun = plot_sunburst(["a", "b"], ["", "a"])
     plot_treemap!(sun, ["c", "d"], ["", "c"])
     @test length(sun.data) == 2
