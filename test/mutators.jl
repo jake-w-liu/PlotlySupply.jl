@@ -541,6 +541,12 @@ end
     t = plot_scatter(1:10, collect(1.0:10.0))
     relayout!(t, Dict(:xaxis => Dict("title" => join(fill("long", 40), " "))))
     @test _mu_error(() -> PlotlySupply._finalize_figure!(t)) === nothing
+    # A mapping that holds the value as it converts it keeps its types (an
+    # Int margin mapping stores a raise of 90.0 px as 90, as in 2.0.1).
+    margin = Dict{Symbol, Int}(:t => 60)
+    fields = Dict{Symbol, Any}(:margin => margin)
+    PlotlySupply._set_plotly_property_path!(fields, [:margin, :t], 90.0)
+    @test fields[:margin] === margin && margin[:t] === 90
 end
 
 @testset "trace list verbs" begin

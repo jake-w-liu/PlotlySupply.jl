@@ -2294,18 +2294,31 @@ end
 # plotly.js's nestedProperty set: walk the path, creating (or replacing
 # non-object) intermediate containers, then assign the leaf wholesale. A scalar
 # title met on the way is promoted like PlotlyBase writes are. A mapping that
-# cannot hold every attribute under a Symbol key (`relayout!(fig, Dict(:xaxis
-# => Dict(:showgrid => true)))` stores the caller's Dict{Symbol,Bool} as the
-# axis; `Dict("showgrid" => true)` one keyed by Strings) is replaced by a copy
-# that can, its String keys made Symbols (so no "range" stays beside the
-# :range written): the finalizer's write of the axis range of an equal-aspect
-# field into it raised a MethodError, so every later finalize, export and
-# window call of the figure threw.
+# cannot take the write (`relayout!(fig, Dict(:xaxis => Dict(:showgrid =>
+# true)))` stores the caller's Dict{Symbol,Bool} as the axis; `Dict("showgrid"
+# => true)` one keyed by Strings) is replaced by a copy that can, its String
+# keys made Symbols (so no "range" stays beside the :range written): the
+# finalizer's write of the axis range of an equal-aspect field into it raised
+# a MethodError, so every later finalize, export and window call of the figure
+# threw. Only a write that fails widens: a mapping that holds the value as it
+# converts it keeps its types (an Int margin mapping stores a raise of 90.0 px
+# as 90, as before).
 function _set_plotly_property_path!(
 	fields::AbstractDict,
 	path::Vector{Symbol},
 	value,
 )
+	try
+		_write_plotly_property_path!(fields, path, value, false)
+	catch err
+		(err isa MethodError || err isa InexactError) || rethrow()
+		_write_plotly_property_path!(fields, path, value, true)
+	end
+	_drop_written_nothing!(fields, path)
+	return nothing
+end
+
+function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}, value, widen::Bool)
 	container = fields
 	for depth in 1:(length(path) - 1)
 		key = path[depth]
@@ -2318,14 +2331,13 @@ function _set_plotly_property_path!(
 		if next === nothing
 			next = Dict{Any,Any}()
 			container[key] = next
-		elseif child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child)))
+		elseif widen && child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child)))
 			next = _setter_widened_container(child)
 			container[key] = next
 		end
 		container = next
 	end
 	container[last(path)] = value
-	_drop_written_nothing!(fields, path)
 	return nothing
 end
 
