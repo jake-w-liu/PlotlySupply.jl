@@ -953,6 +953,11 @@ end
 	@test _a_rejects(() -> inset!(fig, (0.5, 0.5, 0.4, 0.4); fontsize = 0.5), fig,
 		"inset!: `fontsize` must be at least 1 px")
 	@test _a_err(() -> inset!(grid(), (0.5, 0.5, 0.4, 0.4); fontsize = 1)) === nothing
+	# Its default, one size step below the host's tick labels, too.
+	tiny = grid()
+	set_fonts!(tiny; tick = 1)
+	k = inset!(tiny, (0.5, 0.5, 0.4, 0.4))
+	@test _a_ax(tiny, Symbol("xaxis", k + 2), :tickfont, :size) >= 1
 end
 
 @testset "figsize! with a journal sizes a grid like a plot" begin

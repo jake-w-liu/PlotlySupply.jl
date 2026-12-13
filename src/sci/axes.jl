@@ -4135,8 +4135,10 @@ function _axes_inset!(
 			root_size,
 		),
 	)
+	# The default is at least plotly's 1 px too (a host's 1 px tick labels
+	# gave 0.8 px, which plotly draws at its 12 px default).
 	tick_size = fontsize === nothing ?
-		round(host_tick / _AXES_INSET_FONT_STEP; digits = 1) : Float64(fontsize)
+		max(round(host_tick / _AXES_INSET_FONT_STEP; digits = 1), _PLOTLY_MIN_FONT_PX) : Float64(fontsize)
 	index = max(
 		_axes_highest_axis_index(p, 'x'),
 		_axes_highest_axis_index(p, 'y'),
