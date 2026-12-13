@@ -557,6 +557,18 @@ end
     fields = Dict{Symbol, Any}(:xaxis => flags)
     PlotlySupply._set_plotly_property_path!(fields, [:xaxis, :nticks], 1)
     @test fields[:xaxis][:nticks] === 1 && fields[:xaxis][:showgrid] === true
+    # A mapping whose values are mappings converted a new one it was given
+    # into a copy, and the write went into the original, which nothing held
+    # (the bar-label room of an axis given as nested Dicts was lost, and the
+    # top label clipped).
+    fields = Dict{Symbol, Any}(:m => Dict(:title => Dict(:text => "x")))
+    PlotlySupply._set_plotly_property_path!(fields, [:m, :tickfont, :size], 10)
+    @test fields[:m][:tickfont][:size] == 10 && fields[:m][:title][:text] == "x"
+    bars = plot_bar(["a", "b"], [100.0, 80.0]; text = ["100", "80"], textposition = "outside")
+    relayout!(bars, Dict(:yaxis => Dict(:title => Dict(:text => "count"))))
+    PlotlySupply._finalize_figure!(bars)
+    @test only(bars.layout[:yaxis][:autorangeoptions][:include]) > 100 && bars.layout[:yaxis][:title][:text] == "count"
+    @test PlotlySupply._finalize_figure!(bars) === false
 end
 
 @testset "trace list verbs" begin

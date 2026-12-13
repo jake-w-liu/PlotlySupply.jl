@@ -2337,8 +2337,10 @@ function _setter_takes(container::AbstractDict, key::Symbol, value)
 	return converted == value
 end
 
-# Returns `false` (nothing written at the leaf) when the last mapping does not
-# take `value` and `widen` is off.
+# Returns `false` (nothing written at the leaf) when, with `widen` off, a
+# mapping on the path does not take what is written into it as it is: a
+# mapping whose values are mappings converted a new one it was given into a
+# copy, and the walk went on in the original, which nothing held.
 function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}, value, widen::Bool)
 	container = fields
 	for depth in 1:(length(path) - 1)
@@ -2346,11 +2348,13 @@ function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}
 		child = get(container, key, nothing)
 		if key === :title && _is_scalar_plotly_title(child)
 			child = Dict{Any,Any}(:text => child)
+			widen || _setter_takes(container, key, child) || return false
 			container[key] = child
 		end
 		next = _setter_container_fields(child)
 		if next === nothing
 			next = Dict{Any,Any}()
+			widen || _setter_takes(container, key, next) || return false
 			container[key] = next
 		elseif widen && child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child)))
 			next = _setter_widened_container(child)
