@@ -1630,6 +1630,20 @@ end
     @test log_bar(own)[1] == [1.0, 2.0]
     alone = plot_polygons(square..., [12.0]; colornorm = :log, coloraxis = :shared)
     @test log_bar(alone)[2] == ["12"]
+    # An axis with a member of a linear norm is not one log scale: the decade
+    # ticks over its whole range labelled the plain values of a 0..50
+    # heatmap "1", "10⁷", ..., "10⁴⁹". The log call keeps the ticks of its
+    # own values there, as in 2.0.1 (one colour axis maps every member
+    # through one norm; `shared_colorbar!` refuses such a mix).
+    linear = reshape(collect(range(0, 50; length = 16)), 4, 4)
+    for add! in ((f -> plot_polygons!(f, square..., [12.0]; colornorm = :log, coloraxis = :shared)),
+            (f -> plot_tripcolor!(f, _PT_TX .+ 5, _PT_TY, _PT_TRI, [12.0, 13.0, 14.0, 15.0]; colornorm = :log, coloraxis = :shared)),
+            (f -> plot_heatmap!(f, 5:8, 0:3, wide; colornorm = :log, coloraxis = :shared)))
+        f = plot_heatmap(0:3, 0:3, linear; coloraxis = :shared)
+        add!(f)
+        labels = log_bar(f)[2]
+        @test !isempty(labels) && all(l -> !occursin("<sup>", l) || parse(Int, match(r"<sup>(\d+)</sup>", l)[1]) <= 6, labels)
+    end
 end
 
 @testset "meshes: a SubplotFigure cell shares a colour axis with the other cells" begin

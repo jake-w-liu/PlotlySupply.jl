@@ -15988,6 +15988,9 @@ end
 # the axis: a narrow last field left two ticks ("10", "16") on a bar of six
 # decades. Ticks given by a call (`colorbar_ticks`) are not touched.
 function _field2d_coloraxis_log_ticks!(fig, id::AbstractString)
+	# An axis with a member of a linear norm is no log scale: the call keeps
+	# the ticks of its own values (`_colour_axis_other_norm`).
+	_colour_axis_other_norm(fig, id, true) && return nothing
 	range = _field2d_axis_limits(fig, id)
 	range === nothing && (range = _field2d_axis_extent(fig, id).extent)
 	range === nothing && return nothing

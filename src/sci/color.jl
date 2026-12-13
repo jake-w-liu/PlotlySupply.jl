@@ -1931,6 +1931,22 @@ end
 # coloraxis `id` of `p` that draw their own colours (a heatmap, a contour:
 # not carrier builds), so a carrier build joining the axis covers them;
 # `nothing` when none has numbers (plotly computes histogram counts).
+# Whether a member of colour axis `id`, on the plots a call shares it with
+# (`_field2d_axis_plots`), draws its colours through another norm than a
+# `log` one (log10 colour values) or a linear one: the decade ticks a log call
+# spans over the axis' whole range then label plain values of a linear
+# member ("10⁴⁹" on a 0..50 heatmap). Contours drawn beside the axis (their
+# carrier is the member) are skipped.
+function _colour_axis_other_norm(fig, id::AbstractString, log::Bool)
+	for p in _field2d_axis_plots(fig), (k, trace) in enumerate(p.data)
+		trace isa GenericTrace || continue
+		slot = _cbar_slot(trace, k)
+		(slot === nothing || slot.coloraxis != id) && continue
+		_colour_log_trace(trace, slot) == log || return true
+	end
+	return false
+end
+
 function _colour_axis_member_extent(p::Plot, id::AbstractString)
 	lo, hi = Inf, -Inf
 	for (k, trace) in enumerate(p.data)

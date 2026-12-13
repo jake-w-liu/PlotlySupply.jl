@@ -739,7 +739,9 @@ function _mesh2d_colour(
 		# axis gets, not this call's values: polygons of value 12 joining a
 		# shared 1..1e6 axis left the single tick "12" on a bar of six
 		# decades (the fields do the same, `_field2d_coloraxis_log_ticks!`).
-		if widened && norm_kind === :log && levels === nothing && colorbar_ticks === nothing
+		# Not over a member of a linear norm (`_colour_axis_other_norm`).
+		if widened && norm_kind === :log && levels === nothing && colorbar_ticks === nothing &&
+				!_colour_axis_other_norm(fig, axis_id, true)
 			tickvals, ticktext = _log_colorbar_ticks(cmin, cmax)
 			norm = merge(norm, (tickvals = tickvals, ticktext = ticktext))
 		end
