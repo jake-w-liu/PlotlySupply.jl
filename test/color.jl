@@ -481,6 +481,30 @@ end
 	@test _C._fin_field_kind(_C._plot_obj(l).data[1]) === :tight && _C._fin_field_kind(_C._plot_obj(l).data[2]) === :loose
 	# one bar: the name it always had
 	@test collect(keys(titles(plot_heatmap(U; colorbar_title = "\$u\$")))) == ["x:top"]
+	# A bar `figsize!` moves takes its title along, and the figure is the one
+	# built at that size: the finalize of `figsize!` moved the bar inside the
+	# live trace on the fast path, and the call staged in full started from
+	# the moved bar, so the title stayed (beside the x tick labels; over the
+	# heatmap's bar for the contour's).
+	xs2 = collect(1.0:13.0); ys2 = collect(1.0:27.0)
+	V = [2 + sin(a) * cos(b / 3) for a in xs2, b in ys2]
+	builds = (
+		(f -> colorbar!(f; side = :bottom, title = "\$|E|\$ (V/m)", title_side = :right), "x:right", :y, 1),
+		(f -> plot_contour!(f, xs2, ys2, V .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$ (rad)"), "x#2:top", :x, 2),
+	)
+	for (decorate!, name, at, n) in builds
+		late = plot_heatmap(xs2, ys2, V; xlabel = "x", ylabel = "y")
+		decorate!(late)
+		before = _c_json(late)
+		figsize!(late, 300, 250)
+		@test _c_json(late) != before && titles(late)[name][at] == _c_bar(late.data[n])[at]
+		early = plot_heatmap(xs2, ys2, V; xlabel = "x", ylabel = "y")
+		figsize!(early, 300, 250)
+		decorate!(early)
+		# (parsed: the two builds write their keys in different orders)
+		@test _C.PlotlyBase.JSON.parse(_c_json(late)) == _C.PlotlyBase.JSON.parse(_c_json(early))
+		@test !_C._finalize_figure!(late)
+	end
 end
 
 @testset "math titles beside a horizontal bar or of a bar placed by the user get room" begin

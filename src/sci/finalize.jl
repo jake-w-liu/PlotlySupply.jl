@@ -7547,6 +7547,19 @@ caller then stages the call in full). `size` is the export size (px) to fit
 for.
 """
 function _finalize_figure!(fig; live = nothing, size = nothing, strict::Bool = false)
+	# A finalize inside a mutator on the append-only fast path (`figsize!`'s
+	# own, the field mutators', `axis_equal!`'s) runs on the staged figure,
+	# whose traces are the live figure's: it is strict, as the call's own
+	# finalize is. Run as a plain finalize it moved a colorbar inside the
+	# live trace before the call committed; when the call was then staged in
+	# full (`_FinNeedsFullStaging`) it started from the moved bar, so the
+	# bar's math title, which follows a bar the run moves, stayed at the old
+	# place (after `figsize!`: beside the x tick labels, or over the other
+	# bar of the plot area).
+	if live === nothing && fig isa _HighLevelStagedPlotMutation
+		live = fig.source.data
+		strict = true
+	end
 	return _fin_run!(fig, live, size, false; strict = strict)
 end
 
