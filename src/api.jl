@@ -984,10 +984,25 @@ function _commit_subplot_metadata!(
 	return sf
 end
 
-function _transactional_subplot_mutation!(
+# A SubplotFigure call of a PlotlySupply mutator as one transaction: a grid
+# that carries no style takes the style of the `with_style` block around the
+# call, as a Plot's mutators do (`_with_figure_style`, `adopt`).
+_transactional_subplot_mutation!(mutator::Function, sf::SubplotFigure,
+	metadata_fields::Tuple{Vararg{Symbol}}, args...; kwargs...) =
+	_transactional_subplot_call!(mutator, sf, metadata_fields, true, args...; kwargs...)
+
+# The same for a PlotlyBase verb (`add_trace!`, `add_hline!`, the row/col forms
+# of `update_xaxes!`, `purge!`, ...): a raw verb takes no style, as on a Plot
+# (`relayout!`, `restyle!`).
+_transactional_subplot_verb!(mutator::Function, sf::SubplotFigure,
+	metadata_fields::Tuple{Vararg{Symbol}}, args...; kwargs...) =
+	_transactional_subplot_call!(mutator, sf, metadata_fields, false, args...; kwargs...)
+
+function _transactional_subplot_call!(
 	mutator::Function,
 	sf::SubplotFigure,
 	metadata_fields::Tuple{Vararg{Symbol}},
+	adopt::Bool,
 	args...;
 	kwargs...,
 )
@@ -1001,7 +1016,7 @@ function _transactional_subplot_mutation!(
 			staged = _staged_subplot_figure(sf, candidate)
 			staged_ref[] = staged
 			match_snapshot = _subplot_match_snapshot(_plot_obj(candidate), _subplot_inset_axis_keys(sf))
-			_with_figure_style(staged; adopt = true) do
+			_with_figure_style(staged; adopt = adopt) do
 				result[] =
 					mutator(staged, args...; kwargs...)
 				_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
@@ -1027,7 +1042,7 @@ function _transactional_subplot_mutation!(
 				mutation,
 				fig;
 				commit_callback = commit_callback,
-				adopt = true,
+				adopt = adopt,
 			)
 		end
 		return result[] === staged_ref[] ? sf : result[]
@@ -4609,7 +4624,7 @@ function _subplot_layout_object_update!(
 	# whole-figure call rejects it too.
 	_verb_reject_show(who, kwargs)
 	_warn_ignored_subplot_domain(who, with, kwargs)
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_layout_object_update_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -4862,7 +4877,7 @@ for (updater, vector_key) in (
 				$(who * ": `row` and `col` must be provided together."),
 			))
 			_subplot_layout_vector_check($who, kwargs)
-			return _transactional_subplot_mutation!(
+			return _transactional_subplot_verb!(
 				_subplot_layout_vector_update_impl!,
 				sf,
 				_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -5323,7 +5338,7 @@ for (verb, _, _, names) in _VERB_LAYOUT_ITEM_VERBS
 			kwargs...,
 		)
 			key, direction, items = _verb_layout_items($(QuoteNode(verb)), $who, args, kwargs)
-			return _transactional_subplot_mutation!(
+			return _transactional_subplot_verb!(
 				_verb_subplot_add_items_impl!,
 				sf,
 				_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -5428,7 +5443,7 @@ function PlotlyBase.add_recession_bands!(
 			"with `row`/`col`.",
 		))
 	end
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_verb_subplot_recession_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS;
@@ -5492,7 +5507,7 @@ function PlotlyBase.purge!(sf::SubplotFigure; kwargs...)
 		"purge!: unsupported keyword argument(s) " *
 		"$(join(("`$(k)`" for k in keys(kwargs)), ", ")); purge! takes only the figure.",
 	))
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_purge_impl!,
 		sf,
 		(_SUBPLOT_INSET_METADATA_FIELDS..., _SUBPLOT_LEGEND_MODE_METADATA_FIELDS...),
@@ -5658,7 +5673,7 @@ function PlotlyBase.add_trace!(
 	col::Union{Nothing, Integer} = nothing,
 	secondary_y::Bool = false,
 )
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_add_trace_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -5733,7 +5748,7 @@ function PlotlyBase.addtraces!(
 	secondary_y::Bool = false,
 )
 	isempty(traces) && return sf
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_addtraces_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -5753,7 +5768,7 @@ function PlotlyBase.addtraces!(
 	secondary_y::Bool = false,
 )
 	isempty(traces) && return sf
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_addtraces_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,
@@ -7798,7 +7813,7 @@ function _subplot_geographic_update!(
 	with::PlotlyBase.PlotlyAttribute;
 	kwargs...,
 )
-	return _transactional_subplot_mutation!(
+	return _transactional_subplot_verb!(
 		_subplot_geographic_update_impl!,
 		sf,
 		_SUBPLOT_SELECTION_METADATA_FIELDS,

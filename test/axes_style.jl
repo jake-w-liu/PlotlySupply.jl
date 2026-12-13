@@ -994,10 +994,20 @@ end
 	with_style(() -> (xlabel!(p, "x"); xlabel!(g, "x")), :ieee; aspect = 0.5)
 	figsize!(p, :nature); figsize!(g, :nature)
 	@test _a_layout(g)[:height] == _a_layout(p)[:height] == _a_layout(p)[:width] / 2
-	# A raw verb takes no style, on either figure.
+	# A raw verb takes no style, on either figure: also the PlotlyBase verbs a
+	# SubplotFigure runs as one transaction (they took the block's style once
+	# its mutators did, and the grid was then exported at 3.5 in).
 	p, g = plot_scatter(1:3, 1:3), grid()
 	with_style(() -> (relayout!(p; title = "t"); relayout!(g; title = "t")), :ieee)
 	@test recorded(p) === nothing && recorded(g) === nothing
+	trace() = PlotlySupply.PlotlyBase.scatter(x = 1:3, y = [3, 2, 1])
+	for verb in (f -> add_trace!(f, trace(); row = 1, col = 2), f -> addtraces!(f, trace()),
+			f -> add_hline!(f, 1.5; row = 1, col = 1), f -> add_shape!(f, PlotlySupply.PlotlyBase.rect(x0 = 1, x1 = 2, y0 = 1, y1 = 2); row = 1, col = 1),
+			f -> update_xaxes!(f; row = 1, col = 1, showgrid = false), f -> purge!(f))
+		g = grid()
+		with_style(() -> verb(g), :ieee)
+		@test recorded(g) === nothing
+	end
 end
 
 @testset "the active style on new figures" begin
