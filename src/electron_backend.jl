@@ -2292,7 +2292,12 @@ end
 
 # plotly.js's nestedProperty set: walk the path, creating (or replacing
 # non-object) intermediate containers, then assign the leaf wholesale. A scalar
-# title met on the way is promoted like PlotlyBase writes are.
+# title met on the way is promoted like PlotlyBase writes are. A mapping whose
+# values cannot be any attribute (`relayout!(fig, Dict(:xaxis =>
+# Dict(:showgrid => true)))` stores the caller's Dict{Symbol,Bool} as the
+# axis) is replaced by a copy that can hold them: the finalizer's write of the
+# axis range of an equal-aspect field into it raised a MethodError, so every
+# later finalize, export and window call of the figure threw.
 function _set_plotly_property_path!(
 	fields::AbstractDict,
 	path::Vector{Symbol},
@@ -2309,6 +2314,9 @@ function _set_plotly_property_path!(
 		next = _setter_container_fields(child)
 		if next === nothing
 			next = Dict{Any,Any}()
+			container[key] = next
+		elseif child isa AbstractDict && valtype(child) !== Any
+			next = Dict{keytype(child), Any}(child)
 			container[key] = next
 		end
 		container = next

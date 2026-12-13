@@ -516,6 +516,17 @@ end
     @test restyle!(e, Int[]; y = Float64[]) === e
     restyle!(e; y = (Float64[],))
     @test all(t -> isempty(t[:y]), e.data)
+    # An axis given as a typed Dict takes the attributes the finalizer writes
+    # (the range of an equal-aspect field): the write raised a MethodError
+    # (cannot convert a Vector to Bool), and every later finalize, export and
+    # live-window call of the figure threw.
+    x = collect(range(-2, 2; length = 21))
+    h = plot_heatmap(x, x, [exp(-(a^2 + b^2)) for a in x, b in x]; equalar = true)
+    relayout!(h, Dict(:xaxis => Dict(:showgrid => true)))
+    @test _mu_error(() -> PlotlySupply._finalize_figure!(h)) === nothing
+    @test h.layout[:xaxis][:showgrid] === true && h.layout[:xaxis][:range] == [-2.1, 2.1]
+    @test PlotlySupply._finalize_figure!(h) === false
+    @test _mu_error(() -> savefig(h; format = :json)) === nothing
 end
 
 @testset "trace list verbs" begin
