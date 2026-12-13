@@ -503,6 +503,141 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test !haskey(_t3ax(f, :xaxis), :nticks)
 	end
 
+	@testset "a pinned aspect follows the mode that pinned it" begin
+		# "auto" with an explicit range is pinned by plotly's "auto" rule, so
+		# spans more than 4:1 apart give a cube also when later data make them
+		# so, as the same data in one call do.
+		a = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 2))
+		@test _t3sc(a)[:aspectmode] == "manual" && _t3xyz(_t3sc(a)[:aspectratio]) ≈ [2.0, 1.0625, 1.0625] ./ 2
+		plot_scatter3d!(a, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		one_call = plot_scatter3d([0.0, 2.0, 0.0, 1.0], [0.0, 1.0, 0.0, 30.0], [0.0, 1.0, 0.0, 0.0]; xrange = (0, 2))
+		@test _t3xyz(_t3sc(one_call)[:aspectratio]) ≈ ones(3)
+		@test _t3xyz(_t3sc(a)[:aspectratio]) ≈ ones(3)
+		# A cube pinned by that rule is re-derived once the spans come within 4:1.
+		c = plot_scatter3d([0.0, 20.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 20))
+		@test _t3xyz(_t3sc(c)[:aspectratio]) ≈ ones(3)
+		plot_scatter3d!(c, [0.0, 1.0], [0.0, 10.0], [0.0, 10.0])
+		@test _t3xyz(_t3sc(c)[:aspectratio]) ≈ [20.0, 10.625, 10.625] ./ 20
+		# The "auto" aspect that view! pins, and a scene cell.
+		v = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; view = (30, -60))
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ [1.0, 0.5, 0.5]
+		plot_scatter3d!(v, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ ones(3)
+		sf = _t3sf(1)
+		plot_scatter3d!(sf, [0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; row = 1, col = 1, xrange = (0, 2))
+		plot_scatter3d!(sf, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0]; row = 1, col = 1)
+		@test _t3xyz(_t3sc(sf)[:aspectratio]) ≈ ones(3)
+		# An aspect the user sets replaces the pin, also a cube equal to it.
+		for set! in (f -> scene!(f; aspectratio = (1, 1, 1)), f -> plot_scatter3d!(f, [0.5], [0.5], [0.5]; aspectmode = "manual"))
+			u = plot_scatter3d([0.0, 20.0], [0.0, 1.0], [0.0, 1.0]; xrange = (0, 20))
+			set!(u)
+			plot_scatter3d!(u, [0.0, 1.0], [0.0, 10.0], [0.0, 10.0])
+			@test _t3sc(u)[:aspectmode] == "manual" && _t3xyz(_t3sc(u)[:aspectratio]) ≈ ones(3)
+		end
+		# "data" keeps equal units on the drawn spans.
+		d = plot_scatter3d([0.0, 2.0], [0.0, 1.0], [0.0, 1.0]; aspectmode = "data", xrange = (0, 2))
+		plot_scatter3d!(d, [0.0, 1.0], [0.0, 30.0], [0.0, 0.0])
+		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [2.0, 31.875, 1.0625] ./ 31.875
+	end
+
+	@testset "view! at any elevation" begin
+		# matplotlib's view_init(elev, azim) reduces elev to (-180, 180] and
+		# turns the up axis to -z beyond ±90 (_calc_view_axes), which gives the
+		# screen right (-sin a, cos a, 0) and screen up (-sin e cos a,
+		# -sin e sin a, cos e) for every elevation e and azimuth a.
+		f = plot_surface(0:4, 0:5, [a + b for a in 0:4, b in 0:5])
+		for elev in (-270, -200, -180, -135, -90.05, -90, -89.95, -45, 0, 45, 89.95, 90, 90.05, 120, 179.9, 180, 200, 270, 360, 450),
+				azim in (-60, 30)
+			view!(f; elev = elev, azim = azim, distance = 2)
+			@test _t3dir(f) ≈ _t3sph(elev, azim) atol = 1e-9
+			frame = PlotlySupply._s3_camera_frame(Tuple(_t3offset(f)), Tuple(_t3xyz(_t3cam(f)[:up])))
+			@test frame !== nothing && all(isapprox.(frame[2], (-sind(azim), cosd(azim), 0.0); atol = 1e-9)) &&
+				all(isapprox.(frame[3], (-sind(elev) * cosd(azim), -sind(elev) * sind(azim), cosd(elev)); atol = 1e-9))
+		end
+	end
+
+	@testset "view! pins the box plotly.js draws" begin
+		# plotly.js sizes an "auto"/"data" box by the unpadded data extents (1
+		# for an axis with one value) over their geometric mean per axis type,
+		# "auto" a cube beyond 4:1; pinning it for the camera keeps that box.
+		for (n, box) in ((4, [1.0, 1.0, 1 / 3]), (7, ones(3)))   # flat: extents (n - 1, n - 1, 1)
+			after = plot_surface(0:(n - 1), 0:(n - 1), zeros(n, n))
+			view!(after; elev = 30, azim = -60)
+			@test _t3sc(after)[:aspectmode] == "manual" && _t3xyz(_t3sc(after)[:aspectratio]) ≈ box
+			zoomed = plot_surface(0:(n - 1), 0:(n - 1), zeros(n, n))
+			view!(zoomed; projection = "orthographic", zoom = 2)
+			@test _t3xyz(_t3sc(zoomed)[:aspectratio]) ≈ 2 .* box
+		end
+		d = plot_scatter3d([0.0, 3.0], [0.0, 3.0], [0.0, 0.0]; aspectmode = "data")
+		view!(d)
+		@test _t3xyz(_t3sc(d)[:aspectratio]) ≈ [1.0, 1.0, 1 / 3]
+		# A log x axis (2 decades) beside linear y, z (extents 49, 19).
+		l = plot_scatter3d([1.0, 100.0], [1.0, 50.0], [1.0, 20.0])
+		relayout!(l; scene_xaxis_type = "log")
+		view!(l)
+		@test _t3xyz(_t3sc(l)[:aspectratio]) ≈ [sqrt(49 * 19) / 49, 1.0, 19 / 49]
+		# Later data re-derive that pin by the same rule, as when all data are
+		# there before view!.
+		v = plot_surface(0:3, 0:3, zeros(4, 4); view = (30, -60))
+		plot_scatter3d!(v, [0.0], [0.0], [1.5])
+		@test _t3xyz(_t3sc(v)[:aspectratio]) ≈ [1.0, 1.0, 0.5]
+		w = plot_surface(0:3, 0:3, zeros(4, 4))
+		plot_scatter3d!(w, [0.0], [0.0], [1.5])
+		view!(w)
+		@test _t3xyz(_t3sc(w)[:aspectratio]) ≈ [1.0, 1.0, 0.5]
+		# With an explicit range the drawn spans are pinned as before.
+		r = plot_surface(0:3, 0:3, zeros(4, 4); zrange = (-1, 1))
+		@test _t3xyz(_t3sc(r)[:aspectratio]) ≈ [3.1875, 3.1875, 2.0] ./ 3.1875
+	end
+
+	@testset "hidden traces take no part in the scene extent" begin
+		# plotly.js gl3d sizes the box and autoranges the axes by the traces
+		# with `visible = true` only (a pinhole camera, fovy = π/4, shows the
+		# box corners inside the viewport at |x|, |y| <= 1).
+		function corner_ndc(fig, box)
+			p, cam = fig isa SubplotFigure ? fig.plot : fig, _t3cam(fig)
+			eye, up = _t3xyz(cam[:eye]), haskey(cam, :up) ? _t3xyz(cam[:up]) : [0.0, 0.0, 1.0]
+			w, h = PlotlySupply._s3_viewport(p, PlotlySupply._s3_layout_target(p, :scene))
+			cross(a, b) = [a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]]
+			unit(a) = a ./ sqrt(sum(abs2, a))
+			f = unit(_t3center(fig) .- eye)
+			r = unit(cross(f, up))
+			u = cross(r, f)
+			worst = 0.0
+			for sx in (-0.5, 0.5), sy in (-0.5, 0.5), sz in (-0.5, 0.5)
+				q = [sx * box[1], sy * box[2], sz * box[3]] .- eye
+				depth = sum(q .* f)
+				worst = max(worst, abs(sum(q .* r)) / (depth * tan(pi / 8) * w / h), abs(sum(q .* u)) / (depth * tan(pi / 8)))
+			end
+			return worst
+		end
+		for hidden in ("legendonly", false)
+			p = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(p, [0.0, 3.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			restyle!(p, 2; visible = hidden)
+			title!(p, "T")   # a later call frames the scene again
+			@test PlotlySupply._s3_drawn_box(p, :scene) ≈ ones(3)
+			@test corner_ndc(p, ones(3)) < 1
+			view!(p)
+			@test _t3xyz(_t3sc(p)[:aspectratio]) ≈ ones(3)
+			# The open end of a one-sided range is the visible data's end.
+			o = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(o, [0.0, 1.0], [0.0, 1.0], [0.0, 2.0]; mode = "markers")
+			restyle!(o, 2; visible = hidden)
+			zrange!(o, (0, nothing))
+			@test _t3ax(o, :zaxis)[:range] ≈ [0, 1 + 1 / 32]
+			# Shown again, the trace counts.
+			q = plot_scatter3d([0.0, 1.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			plot_scatter3d!(q, [0.0, 3.0], [0.0, 1.0], [0.0, 1.0]; mode = "markers")
+			restyle!(q, 2; visible = hidden)
+			title!(q, "T")
+			restyle!(q, 2; visible = true)
+			title!(q, "T2")
+			box = PlotlySupply._s3_drawn_box(q, :scene)
+			@test box ≈ [3.0, 1.0, 1.0] ./ cbrt(3.0) && corner_ndc(q, box) < 1
+		end
+	end
+
 	@testset "scene keywords on the 3-D mutators" begin
 		adds = (f -> plot_surface!(f, [1.0 2; 3 4]), f -> plot_scatter3d!(f, 1:3, 1:3, 1:3),
 			f -> plot_quiver3d!(f, 1:3, 1:3, 1:3, ones(3), ones(3), ones(3)))

@@ -1033,6 +1033,24 @@ end
     @test _pt_err(() -> plot_quiver([0.0], [1.0], [1.0], [1.0]; xscale = "log")) isa ArgumentError
 end
 
+@testset "plot_quiver: colorby values are checked at their own index" begin
+    # Every colorby value is checked, also one at a zero vector (which draws
+    # nothing), and a bad one is named by its index in `colorby`, not among
+    # the drawn vectors.
+    x, y, v = [0.0, 1.0, 2.0, 3.0], zeros(4), zeros(4)
+    msg(u, cb) = _pt_msg(() -> plot_quiver(x, y, u, v; colorby = cb))
+    @test occursin("entry 3 is \"bad\"", msg([0.0, 1.0, 1.0, 1.0], Any[1.0, 2.0, "bad", 4.0]))
+    @test occursin("entry 2 is \"bad\"", msg([1.0, 0.0, 1.0, 1.0], Any[1.0, "bad", 3.0, 4.0]))
+    @test occursin("entry 4 is 1 + 2im", msg([0.0, 0.0, 1.0, 1.0], Any[1.0, 2.0, 3.0, 1 + 2im]))
+    @test occursin("entry 5 (colorby[2, 2]) is \"bad\"",
+        _pt_msg(() -> plot_quiver([0.0, 1.0, 2.0], [0.0, 1.0], ones(3, 2), zeros(3, 2); colorby = Any[1.0 4.0; 2.0 "bad"; 3.0 6.0])))
+    f = plot_quiver(x, y, ones(4), v)
+    @test _pt_rejects(() -> plot_quiver!(f, x, y, [1.0, 0.0, 1.0, 1.0], v; colorby = Any[1.0, true, 3.0, 4.0]), f)
+    # missing and nothing (and non-finite numbers) leave a vector uncoloured.
+    ok = plot_quiver(x, y, ones(4), v; colorby = Any[1.0, missing, nothing, NaN])
+    @test _lookup(only(t for t in ok.data if haskey(t.fields, :marker)), :marker, :cmin) == 0.5
+end
+
 @testset "plot_image" begin
     rgb = zeros(UInt8, 2, 3, 3)
     rgb[1, 1, 1] = 255                                       # top-left red
@@ -1157,10 +1175,11 @@ end
     Um = map(v -> isnan(v) ? missing : v, Un)
     @test _pt_polylines(plot_streamlines(sx, sy, Um, Vu)) == paths
     @test all(==(1.0), @view(Un[1:20, :])) && all(isnan, @view(Un[21:41, :]))
-    # Colour by speed: binned traces and a colour bar over the speeds.
+    # Colour by speed: binned traces and a colour bar over the field's speeds
+    # (hypot(U, V) at the grid nodes, 0 at the origin up to hypot(2, 1)).
     sp = plot_streamlines(sx, sy, Uv, Vv; colorby = :speed, colorscale = "Viridis", colorbar_title = "|v|")
     cm = _pt_wire(sp.data[end])["marker"]
-    @test cm["colorbar"]["title"]["text"] == "|v|" && 0 < cm["cmin"] < cm["cmax"] <= hypot(2, 1) + 1e-9
+    @test cm["colorbar"]["title"]["text"] == "|v|" && cm["cmin"] == 0 && cm["cmax"] ≈ hypot(2, 1)
     @test length(unique(_pt_line_color(t) for t in sp.data[1:(end - 1)])) > 1 && !any(t -> t[:showlegend], sp.data)
     zero_field = @test_logs (:warn, r"no streamline") plot_streamlines(sx, sy, Vu, Vu)
     @test isempty(zero_field.data[1][:x])
@@ -1182,6 +1201,56 @@ end
     end
     @test _pt_err(() -> plot_streamlines(reverse(sx), sy, Uu, Vu)) isa ArgumentError
     @test _pt_err(() -> plot_streamlines(sx, sy, Uu, zeros(41, 20))) isa ArgumentError
+end
+
+@testset "plot_streamlines: speed colours span the speeds of the field" begin
+    # The automatic colour limits of colorby = :speed are the range of
+    # hypot(U, V) over the grid nodes (matplotlib's norm over its colour grid),
+    # so a streamline of a rigid rotation, which keeps one speed, takes one
+    # colour.
+    g = collect(range(-1, 1; length = 41))
+    U, V = [-b for a in g, b in g], [a for a in g, b in g]
+    bar(fig, key) = _lookup(fig.data[end], :marker, key)
+    colours(fig) = unique(_pt_line_color(t) for t in fig.data[1:(end - 1)] if !isempty(t[:x]))
+    one = plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0)], colorby = :speed)
+    @test bar(one, :cmin) == 0 && bar(one, :cmax) ≈ sqrt(2)
+    @test length(colours(one)) == 1
+    @test length(colours(plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0), (0.9, 0.0)], colorby = :speed))) == 2
+    # Under a log norm: the decades of the positive node speeds (0.05 to √2).
+    lg = plot_streamlines(g, g, U, V; seeds = [(0.5, 0.0)], colorby = :speed, colornorm = :log)
+    @test bar(lg, :cmin) ≈ log10(0.05) && bar(lg, :cmax) ≈ log10(sqrt(2)) && length(colours(lg)) == 1
+end
+
+@testset "plot_streamlines: a streamline stops at a gap beside the grid edge" begin
+    # No flow in the two cells beside the edge x = 10 that share the node
+    # (10, 5) (NaN there): a line running into them ends before them, also
+    # when its last step would have ended on the edge.
+    g = collect(0.0:10.0)
+    U, V = ones(11, 11), ones(11, 11)
+    U[11, 6] = V[11, 6] = NaN
+    in_gap(p) = p[1] > 9 + 1e-9 && 4 < p[2] < 6
+    crosses_gap(l) = any(k -> any(s -> in_gap(l[k] .+ s .* (l[k + 1] .- l[k])), range(0, 1; length = 101)), 1:(length(l) - 1))
+    for x0 in (5.9, 5.95)
+        line = only(_pt_polylines(plot_streamlines(g, g, U, V; seeds = [(x0, 0.0)], direction = :forward, arrows = false)))
+        @test !crosses_gap(line) && line[end][1] > 9.7
+    end
+    # A line that leaves the grid through cells with flow ends on the edge.
+    line = only(_pt_polylines(plot_streamlines(g, g, U, V; seeds = [(8.0, 0.0)], direction = :forward, arrows = false)))
+    @test line[end][1] ≈ 10 && line[end][2] ≈ 2
+end
+
+@testset "plot_streamlines: the occupancy grid sets the spacing on any field grid" begin
+    # A uniform flow is represented exactly on every grid, so its streamlines
+    # and the occupancy cells they cross do not depend on the grid: a 2 x 2
+    # grid draws the lines a fine one draws. At density 1 horizontal lines
+    # fill the 30 occupancy rows.
+    lines(n, u, v; kw...) = (g = range(0, 1; length = n); _pt_polylines(plot_streamlines(g, g, fill(u, n, n), fill(v, n, n); kw...)))
+    grids = (2, 3, 5, 11, 16, 21, 31, 61, 121)
+    @test [length(lines(n, 1.0, 0.0)) for n in grids] == fill(30, length(grids))
+    for (u, v) in ((1.0, 0.5), (0.3, 1.0), (-1.0, 0.2), (1.0, 1.0)), density in (1, 2)
+        counts = [length(lines(n, u, v; density = density)) for n in grids]
+        @test allequal(counts)
+    end
 end
 
 @testset "fields: mutators, SubplotFigure cells and insets" begin
@@ -1344,6 +1413,8 @@ _pt_q1, _pt_q2 = ([0, 1, 1, 0], [0, 0, 1, 1]), ([1, 2, 2, 1], [0, 0, 1, 1])
             (() -> plot_polygons(_PT_QX, _PT_QY, [1 2 7 4], [1.0]), "refers to node 7, outside 1:6"),
             (() -> plot_polygons(_PT_QX, _PT_QY, [0 1 4 3], [1.0]), "1-based"),
             (() -> plot_polygons(_PT_QX, _PT_QY, [1 2], [1.0]), "at least 3 nodes"),
+            (() -> plot_polygons(Float64[], Float64[], zeros(Int, 0, 0)), "plot_polygons: `cells` is a 0x0 matrix"),
+            (() -> plot_polygons(_PT_QX, _PT_QY, zeros(Int, 0, 0), Float64[]), "plot_polygons: `cells` is a 0x0 matrix"),
             (() -> plot_polygons(_PT_QX, _PT_QY[1:5], _PT_QUADS), "`x` has 6 nodes but `y` has 5"),
             (() -> plot_polygons(_PT_QX, _PT_QY, _PT_QUADS, [1.0]), "`values` has 1 entries for 2 cells"),
             (() -> plot_polygons([[0.0, 1.0, 0.0]], [[0.0, 0.0]]), "polygon 1 has 3 x and 2 y"),
@@ -1356,6 +1427,9 @@ _pt_q1, _pt_q2 = ([0, 1, 1, 0], [0, 0, 1, 1]), ([1, 2, 2, 1], [0, 0, 1, 1])
             (() -> plot_polygons(_PT_QX, _PT_QY, _PT_QUADS; show = 1), "`show` must be true or false"))
         @test occursin(needle, _pt_msg(call))
     end
+    # A 0 x 0 cells matrix is rejected before the figure changes.
+    f0 = plot_polygons(_PT_QX, _PT_QY, _PT_QUADS, [0.2, 0.9])
+    @test _pt_rejects(() -> plot_polygons!(f0, _PT_QX, _PT_QY, zeros(Int, 0, 0)), f0)
 end
 
 @testset "plot_pcolormesh" begin

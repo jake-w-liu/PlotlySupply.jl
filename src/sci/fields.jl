@@ -393,7 +393,8 @@ end
 #region plot_streamlines (spec F29)
 
 # Integration and seeding constants (matplotlib's streamplot defaults):
-# - RK4 step of half a grid cell (spec F29);
+# - RK4 step of half a grid cell (spec F29), at most 1/30 of the domain per
+#   unit of density on a coarse grid (`_stream_step`);
 # - an occupancy mask of 30 x 30 cells at density 1;
 # - streamlines shorter than 0.1 domain widths are dropped (minlength);
 # - integration stops where the speed falls below 1e-12 of the field's
@@ -532,6 +533,50 @@ function _stream_velocity(g::_StreamGrid, gi::Float64, gj::Float64)
 	return (wi / magnitude, wj / magnitude, speed)
 end
 
+# Whether the field is defined at index point (gi, gj) inside the grid: the
+# cell `_stream_velocity` reads there has finite corners (no NaN or missing).
+function _stream_defined(g::_StreamGrid, gi::Float64, gj::Float64)
+	i0, _ = _stream_cell(g.X, g.uniform_x, g.sx, gi)
+	j0, _ = _stream_cell(g.Y, g.uniform_y, g.sy, gj)
+	@inbounds for b in 1:2, a in 1:2
+		(isfinite(g.U[i0 + a, j0 + b]) && isfinite(g.V[i0 + a, j0 + b])) || return false
+	end
+	return true
+end
+
+# Fractions of the move from index coordinate `a` to `b` along one axis
+# (nodes `A` in axis units, see `_StreamGrid`) at which it crosses a grid
+# line, appended to `cuts`.
+function _stream_line_crossings!(cuts::Vector{Float64}, A::Vector{Float64}, uniform::Bool, s::Float64, a::Float64, b::Float64)
+	a == b && return cuts
+	lo, hi = minmax(a, b)
+	first_node, last_node = if uniform
+		max(1, floor(Int, lo) + 1), min(length(A), ceil(Int, hi) + 1)
+	else
+		max(1, searchsortedfirst(A, A[1] + lo / s) - 1), min(length(A), searchsortedlast(A, A[1] + hi / s) + 1)
+	end
+	for k in first_node:last_node
+		c = uniform ? Float64(k - 1) : (A[k] - A[1]) * s
+		lo < c < hi && push!(cuts, (c - a) / (b - a))
+	end
+	return cuts
+end
+
+# Whether the field is defined along the whole segment from index point
+# (gi, gj) to (ni, nj): each piece between the grid lines it crosses lies in
+# a cell with finite corners.
+function _stream_segment_defined(g::_StreamGrid, gi::Float64, gj::Float64, ni::Float64, nj::Float64)
+	cuts = [0.0, 1.0]
+	_stream_line_crossings!(cuts, g.X, g.uniform_x, g.sx, gi, ni)
+	_stream_line_crossings!(cuts, g.Y, g.uniform_y, g.sy, gj, nj)
+	sort!(cuts)
+	for k in 1:(length(cuts) - 1)
+		t = (cuts[k] + cuts[k + 1]) / 2
+		_stream_defined(g, gi + t * (ni - gi), gj + t * (nj - gj)) || return false
+	end
+	return true
+end
+
 # Largest t in [0, h] with (gi, gj) + t (di, dj) inside the grid.
 function _stream_edge_step(gi, gj, di, dj, h, nx1, ny1)
 	t = h
@@ -559,6 +604,58 @@ function _stream_mask_enter!(mask, cell::Tuple{Int, Int})
 	return true
 end
 
+# RK4 step in index units: half a grid cell, and with an occupancy mask of n
+# cells per side at most nx1 / n and ny1 / n, 1/n of the domain along each
+# axis (matplotlib's `maxds`). That is less than one mask cell (the mask
+# centres are 1/(n - 1) of the domain apart), so on any grid a step ends in
+# its own mask cell or in a neighbour of it (`_stream_mask_step!`); a step of
+# half a cell spanned many mask cells on a grid coarser than the mask and
+# skipped the cells in between.
+function _stream_step(mask, nx1::Int, ny1::Int)
+	mask === nothing && return _STREAMLINE_STEP
+	return min(_STREAMLINE_STEP, nx1 / mask.n, ny1 / mask.n)
+end
+
+# Move the trajectory along the step from index point (gi, gj) to (ni, nj)
+# (at most one mask cell per axis, `_stream_step`): every mask cell the step
+# crosses is entered in turn, so a cell holds at most one streamline whatever
+# the step length. A diagonal move also crosses the neighbour beside it whose
+# edge it meets first (none when it passes through the shared corner).
+# Returns `nothing` when the whole step is taken, else the fraction of the
+# step (in [0, 1]) at which it meets the first occupied cell (the cells
+# before it entered): the streamline ends there, on that cell's edge,
+# wherever its steps fall.
+function _stream_mask_step!(mask, gi::Float64, gj::Float64, ni::Float64, nj::Float64, nx1::Int, ny1::Int)
+	mask === nothing && return nothing
+	from = mask.current
+	to = _stream_mask_cell(mask, ni, nj, nx1, ny1)
+	to == from && return nothing
+	# Mask coordinates (cell c is centred on c - 1) and the fractions of the
+	# step at which it meets the edge between the columns, and between the
+	# rows, of `from` and `to`.
+	sx, sy = (mask.n - 1) / nx1, (mask.n - 1) / ny1
+	tx = to[1] == from[1] ? Inf : ((from[1] + to[1]) / 2 - 1 - gi * sx) / ((ni - gi) * sx)
+	ty = to[2] == from[2] ? Inf : ((from[2] + to[2]) / 2 - 1 - gj * sy) / ((nj - gj) * sy)
+	crossings = if !isfinite(tx) || !isfinite(ty)
+		((to, min(tx, ty)),)
+	elseif tx < ty - _STREAMLINE_CORNER_TOL
+		(((to[1], from[2]), tx), (to, ty))
+	elseif ty < tx - _STREAMLINE_CORNER_TOL
+		(((from[1], to[2]), ty), (to, tx))
+	else
+		((to, (tx + ty) / 2),)
+	end
+	for (cell, t) in crossings
+		mask.occupied[cell...] && return clamp(t, 0.0, 1.0)
+		_stream_mask_enter!(mask, cell)
+	end
+	return nothing
+end
+# A diagonal step that meets the two edges within this fraction of its
+# length passes through their common corner (a flow at 45 degrees from a
+# seed at a mask centre does so exactly, up to rounding).
+const _STREAMLINE_CORNER_TOL = 1e-9
+
 # Integrate one direction (`sign` = +1 forward, -1 backward) from (gi, gj),
 # appending the new index-space points. Returns the arc length in domain
 # units (the grid scaled to the unit square).
@@ -573,7 +670,7 @@ function _stream_integrate!(
 )
 	nx1 = length(g.x) - 1
 	ny1 = length(g.y) - 1
-	h = _STREAMLINE_STEP
+	h = _stream_step(mask, nx1, ny1)
 	total = 0.0
 	# Each accepted step advances at least `min_step` domain units, so the
 	# loop ends after maxlength / min_step steps at the latest.
@@ -590,12 +687,19 @@ function _stream_integrate!(
 			_stream_velocity(g, gi + h * sign * k3[1], gj + h * sign * k3[2])
 		final = false
 		if k4 === nothing
-			# The step leaves the grid or meets a gap: close to the edge,
-			# finish with an Euler step onto the boundary; otherwise stop.
+			# A stage failed. A line leaving the grid (that stage lies outside
+			# it) ends on the boundary with an Euler step, as matplotlib's
+			# streamplot ends it, unless that step would run through a gap; at
+			# a gap or a stagnation point inside the grid it stops here.
+			si, sj = k2 === nothing ? (gi + h / 2 * d1i, gj + h / 2 * d1j) :
+				k3 === nothing ? (gi + h / 2 * sign * k2[1], gj + h / 2 * sign * k2[2]) :
+				(gi + h * sign * k3[1], gj + h * sign * k3[2])
+			(0.0 <= si <= nx1 && 0.0 <= sj <= ny1) && break
 			t = _stream_edge_step(gi, gj, d1i, d1j, h, nx1, ny1)
 			(t < h && t > 0) || break
 			ni = clamp(gi + t * d1i, 0.0, Float64(nx1))
 			nj = clamp(gj + t * d1j, 0.0, Float64(ny1))
+			_stream_segment_defined(g, gi, gj, ni, nj) || break
 			final = true
 		else
 			ni = gi + h / 6 * sign * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
@@ -609,15 +713,23 @@ function _stream_integrate!(
 				t > 0 || break
 				ni = clamp(gi + t * d1i, 0.0, Float64(nx1))
 				nj = clamp(gj + t * d1j, 0.0, Float64(ny1))
+				_stream_segment_defined(g, gi, gj, ni, nj) || break
 				final = true
 			end
 		end
 		step = hypot((ni - gi) / nx1, (nj - gj) / ny1)
 		(final || step >= min_step) || break
 		total + step > maxlength && break
-		mask === nothing ||
-			_stream_mask_enter!(mask, _stream_mask_cell(mask, ni, nj, nx1, ny1)) ||
+		blocked = _stream_mask_step!(mask, gi, gj, ni, nj, nx1, ny1)
+		if blocked !== nothing
+			# The step meets a cell another streamline (or this one) holds:
+			# the line ends on that cell's edge.
+			if blocked > 0
+				push!(points, (gi + blocked * (ni - gi), gj + blocked * (nj - gj)))
+				total += blocked * step
+			end
 			break
+		end
 		push!(points, (ni, nj))
 		total += step
 		gi, gj = ni, nj
@@ -813,6 +925,19 @@ function _stream_coloraxis_values(fig, id::String, colornorm)
 	return values
 end
 
+# The finite speeds hypot(U, V) at the grid nodes.
+_stream_node_speeds(U::AbstractMatrix{Float64}, V::AbstractMatrix{Float64}) =
+	Float64[s for s in (hypot(U[k], V[k]) for k in eachindex(U, V)) if isfinite(s)]
+
+# The colour map `cm` (its limits from the grid nodes) holding the colour
+# values of the segment `speeds` in its units: log10 under a log norm, and NaN
+# (drawn in the lowest bin) for a speed the norm cannot show.
+function _stream_segment_colours(cm::_Mesh2dColourMap, speeds::Vector{Float64})
+	values = Float64[(isfinite(s) && (!cm.log || s > 0)) ? (cm.log ? log10(s) : s) : NaN for s in speeds]
+	return _Mesh2dColourMap(values, cm.cmin, cm.cmax, cm.stops, cm.band_edges, cm.log, cm.coloraxis,
+		cm.showscale, cm.colorbar, cm.constant_tick)
+end
+
 # The traces of one streamlines call and the colour map of `colorby =
 # :speed` (`nothing` without it): `(traces, cm)`.
 function _streamlines_traces(
@@ -999,6 +1124,12 @@ function _streamlines_traces(
 		return isfinite(s) ? s / 2 : a / 2 + b / 2
 	end
 	segment_speeds = Float64[segment_speed(ls, k) for ls in speeds for k in 1:(length(ls) - 1)]
+	# The automatic colour limits are the range of the speed hypot(U, V) over
+	# the grid nodes, as matplotlib's norm takes the range of its colour grid,
+	# not the range of the segments drawn: the segments of one streamline of a
+	# rigid rotation have one speed up to rounding, which those limits spread
+	# over every colour. Without a segment nothing is coloured (no colour bar).
+	node_speeds = isempty(segment_speeds) ? Float64[] : _stream_node_speeds(Ugrid, Vgrid)
 	# The segment colours are fixed here: joining a colour axis without limits
 	# (a heatmap of the speed with plotly's automatic range), the limits must
 	# also cover the values the axis already shows, or the bar would take the
@@ -1008,7 +1139,7 @@ function _streamlines_traces(
 	cm = _mesh2d_colour(
 		fig,
 		_Mesh2dTarget(),
-		isempty(shared) ? segment_speeds : vcat(segment_speeds, shared);
+		isempty(shared) ? node_speeds : vcat(node_speeds, shared);
 		colorscale = colorscale,
 		crange = crange,
 		cmid = cmid,
@@ -1022,7 +1153,9 @@ function _streamlines_traces(
 		coloraxis = coloraxis,
 		who = who,
 	)
-	segment_bin, colours = _mesh2d_bins(cm, _STREAMLINE_COLOR_BINS)
+	# The segments are binned by their own speeds under that norm and limits.
+	drawn = _stream_segment_colours(cm, segment_speeds)
+	segment_bin, colours = _mesh2d_bins(drawn, _STREAMLINE_COLOR_BINS)
 	if isempty(colours)
 		# No finite speed to colour by: one empty trace, no colorbar.
 		return _field2d_mark_anchors!(
@@ -1078,7 +1211,7 @@ function _streamlines_traces(
 	carrier === nothing || push!(traces, carrier)
 	# O3: the bins are recorded so a shared colour axis can recolour them.
 	cm.band_edges === nothing && !isempty(group_bins) &&
-		_colour_mark_bins!(traces, 1, group_bins, cm.tvals, cm.cmin, cm.cmax,
+		_colour_mark_bins!(traces, 1, group_bins, drawn.tvals, cm.cmin, cm.cmax,
 			length(colours), colours, carrier)
 	return traces, cm
 end
@@ -1246,7 +1379,9 @@ runs into another streamline, or after `maxlength`. Without `seeds`, start
 points are spread matplotlib-style: an occupancy grid of
 `round(30 * density)` cells per side is visited in a spiral from the boundary
 inwards and every free cell starts a streamline; streamlines shorter than 0.1
-domain widths are dropped.
+domain widths are dropped. A cell of that grid takes at most one streamline
+(on a field grid coarser than it, the steps are shortened to less than one
+of its cells), so the spacing does not depend on the field grid.
 
 Axis limits (lead decision D16): on their own (no field on their axes) the
 axes span what the streamlines draw plus a 2.5 % pad on each side, so the
@@ -1279,8 +1414,9 @@ arrowheads whole. Each line trace stores the grid extent in
 - Colour by speed (`colorby = :speed`; passing one of these without it throws
   an `ArgumentError`), as for [`plot_quiver`](@ref)'s `colorby` and the mesh
   family: `colorscale = ""` (template default when unset), `crange = [0, 0]`
-  (colour limits; automatic: the speed range, or the limits of an existing
-  `coloraxis`), `cmid = nothing`, `colornorm = :linear` (`:log`: LogNorm),
+  (colour limits; automatic: the range of `hypot(U, V)` over the grid nodes,
+  or the limits of an existing `coloraxis`), `cmid = nothing`,
+  `colornorm = :linear` (`:log`: LogNorm),
   `levels = nothing` (discrete bands), `showscale = nothing`,
   `colorbar_ticks`/`colorbar_ticklabels` (data values), `coloraxis = nothing`
   (a shared colour axis id such as `:shared`, which [`shared_colorbar!`](@ref)
