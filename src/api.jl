@@ -17945,8 +17945,11 @@ colour axis, so filled contours and colour-mapped lines join a shared
 contours are bound to it directly): filled contours at given `levels` give
 the axis their stepped scale and limits; the others take the axis' colour
 scale and limits (`crange`, else the axis' limits, else the range of its
-traces and of the contour), which the axis keeps. Colour-mapped lines at
-given `levels` are then drawn one trace per level.
+traces and of the contour), which the axis keeps: traces added to the axis
+later are coloured over these limits, so a wider one added after the
+contour is clamped to them (add it first, or give the contour a `crange`
+that covers it). Colour-mapped lines at given `levels` are then drawn one
+trace per level.
 
 Axes and figure: `xlabel`, `ylabel`, `title`, `xrange`, `yrange`, `xscale`,
 `yscale`, `xticks`, `xticklabels`, `xtickformat`, `yticks`, `yticklabels`,
