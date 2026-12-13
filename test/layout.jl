@@ -861,6 +861,45 @@ end
     @test _json(f) == before
 end
 
+@testset "a free-sized field with two colorbars and a math bar title settles" begin
+    # The free size is searched with the margins the engine raised given
+    # back; the top margin raised for the second bar's math title then came
+    # back for the old size, and the solve at the size found settled on
+    # another layout (the title in a raised margin, not in the blank above
+    # the box) from which the search returned the old size: 163 <-> 159 px
+    # on every pass, every finalize writing.
+    xs = collect(1.0:20.0); ys = collect(1.0:10.0)
+    Z = [2 + sin(a / 3) * cos(b / 2) for a in xs, b in ys]
+    for style in (:nature, :elsevier)
+        f = with_style(style) do
+            g = plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)")
+            plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\psi\$")
+            g
+        end
+        before = _json(f)
+        @test _settled(f) && _settled(f) && _json(f) == before
+    end
+    @test _lay(with_style(:nature) do
+        g = plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)")
+        plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\psi\$")
+        g
+    end)[:height] == 152
+    # With a math title above each bar the size found from one state led to
+    # another on every pass (180 -> 193 -> 179 -> 183 px): a single figure
+    # whose search keeps moving its size within a finalize keeps its base
+    # size, and settles.
+    for style in (:nature, :publication, :springer)
+        f = with_style(style) do
+            g = plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)")
+            plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$ (rad)")
+            colorbar!(g; side = :right, title = "\$\\psi\$", title_side = :top)
+            g
+        end
+        before = _json(f)
+        @test _settled(f) && _settled(f) && _json(f) == before
+    end
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)

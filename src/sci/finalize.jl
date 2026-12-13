@@ -2413,6 +2413,9 @@ function _fin_free_size(ctx::_FinContext, plan, fits, W0::Float64, H0::Float64, 
 		# unless built with `compress = false`.
 		((ctx.sf === nothing || _fin_compress_grid(layout)) && haskey(fits, (:xaxis, :yaxis)) && length(fits) == 1) ||
 			return (W0, H0, flag)
+		# A compression given up (below) stays given up until the base size
+		# or the size record changes, as for a grid.
+		flag == 1 && return (W0, H0, 1)
 		fit = fits[(:xaxis, :yaxis)]
 		# vm-08: the margins at a new size are not those at the base: tick
 		# labels and titles push a margin only where the box reaches the paper
@@ -2519,8 +2522,23 @@ function _fin_free_size(ctx::_FinContext, plan, fits, W0::Float64, H0::Float64, 
 	# size exactly (a journal column, 89 mm = 336.378 px, stays 89 mm).
 	newW = newW == W0 ? W0 : Float64(round(Int, newW))
 	newH = newH == H0 ? H0 : Float64(round(Int, newH))
+	# A single figure whose search moves the compressed size it has more
+	# than `_FIN_SIZE_MOVES` times within one finalize is given up for the
+	# base size (`flag` 1, kept as a grid keeps it): the fits read the
+	# domains, bars and bar titles drawn now, and with the math titles of
+	# two bars above them a free height found from one state led to another
+	# on every pass (180 -> 193 -> 179 -> 183 px), so no finalize settled.
+	# Counted within the run: the calls that build a figure move its size a
+	# few times each.
+	if layout.subplots.rows * layout.subplots.cols == 1 && now !== nothing && (now[1] != W0 || now[2] != H0) &&
+			(abs(newW - now[1]) > 1 || abs(newH - now[2]) > 1)
+		moves = get(ctx.memo, :size_moves, 0) + 1
+		ctx.memo[:size_moves] = moves
+		moves > _FIN_SIZE_MOVES && return (W0, H0, 1)
+	end
 	return newW, newH, flag
 end
+const _FIN_SIZE_MOVES = 3
 
 # The least whole size in [lo, hi) at which `probe` holds, or `hi` when none
 # does (`hi` itself holds). Sizes below that boundary do not hold and those
@@ -3003,6 +3021,20 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		end
 		if newW != W || newH != H
 			size_updates = Dict{Symbol, Any}(:width => _style_number(newW), :height => _style_number(newH))
+			# A size found with the raised margins given back is drawn from
+			# them too: the room solve at the new size then raises what that
+			# size needs, as the search counted. Started from the margins
+			# raised for the old size it could settle on another layout of
+			# the new size (a field with two colorbars and a math bar title
+			# above the second: the search counted the title in the blank
+			# above the box, the solve in a raised top margin), from which the
+			# search returned the old size, and the two sizes alternated on
+			# every pass.
+			if unraised !== nothing
+				for (letter, base) in _room_owned_margins(layout)
+					size_updates[Symbol(:margin_, letter)] = _style_number(base)
+				end
+			end
 			wrote |= _fin_relayout!(ctx, size_updates)
 			W, H = newW, newH
 			wrote |= _fin_wrap_axis_titles!(ctx, accs, W, H)
