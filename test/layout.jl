@@ -1432,6 +1432,20 @@ end
     end
 end
 
+@testset "the category labels of an x axis are read once per finalize" begin
+    # The category labels of an x axis: each distinct text classified once
+    # (a box plot of 3e5 samples in four categories classified every sample,
+    # 70 ms on every finalize), in order, Symbols as text; a text that reads
+    # as a number or a date makes an untyped axis no category axis.
+    cats(values) = (f = Plot(PlotlySupply.PlotlyBase.box(x = values, y = rand(length(values))));
+        _LY._fin_x_categories(f.layout, :xaxis, _LY._fin_collect_axes(f)))
+    @test cats(repeat(["beta", "alpha", "beta", "gamma"], 1000)) == ["beta", "alpha", "gamma"]
+    @test cats([:a, :b, :a]) == ["a", "b"]
+    @test cats(["a", "2", "b"]) === nothing && cats(["a", "2020-01-02"]) === nothing && cats([1, 2]) === nothing
+    big = plot_box(rand(["alpha", "beta", "gamma", "delta"], 300_000), randn(300_000))
+    @test sort(_LY._fin_x_categories(big.layout, :xaxis, _LY._fin_collect_axes(big))) == ["alpha", "beta", "delta", "gamma"]
+end
+
 @testset "the range estimate pads the traces plotly.js pads" begin
     # plotly.js 2.35.2 (scatter calcAxisExpansion) pads the x extremes of a
     # scatter only with markers, text or y error bars, and its y extremes

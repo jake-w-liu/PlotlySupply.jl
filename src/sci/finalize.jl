@@ -4530,19 +4530,30 @@ function _fin_x_categories(layout::Layout, key::Symbol, accs::_FinAxes)
 			something(_fin_string(get(trace.fields, :xaxis, nothing)), "x") == ref || continue
 			values = get(trace.fields, :x, nothing)
 			(values isa AbstractVector || values isa Tuple) || continue
-			for v in values
-				(v === nothing || v === missing) && continue
-				text = v isa AbstractString || v isa Symbol ? String(v) : nothing
-				if type == "-"
-					(text === nothing || tryparse(Float64, text) !== nothing ||
-						occursin(_PLOTLY_DATE_PATTERN, text)) && return nothing
-				end
-				text = something(text, string(v))
-				text in seen || (push!(seen, text); push!(labels, text))
-			end
+			_fin_add_categories!(labels, seen, values, type == "-") || return nothing
 		end
 		return isempty(labels) ? nothing : labels
 	end
+end
+
+# Add the texts of `values` not `seen` yet to `labels`, in order. On an axis
+# plotly.js types itself (`typed`), return `false` at a value that is no text
+# or a text that reads as a number or a date: the axis is then no category
+# axis. Each distinct text is read once: classified sample by sample, a box
+# plot of 3e5 samples in four categories took 70 ms on every finalize. A
+# function barrier: `values` comes out of a trace's `Dict{Symbol, Any}`.
+function _fin_add_categories!(labels::Vector{String}, seen::Set{String}, values, typed::Bool)
+	for v in values
+		(v === nothing || v === missing) && continue
+		istext = v isa AbstractString || v isa Symbol
+		(typed && !istext) && return false
+		text = v isa String ? v : istext ? String(v) : string(v)
+		text in seen && continue
+		typed && (tryparse(Float64, text) !== nothing || occursin(_PLOTLY_DATE_PATTERN, text)) && return false
+		push!(seen, text)
+		push!(labels, text)
+	end
+	return true
 end
 
 # `(width, spacing, font, end, measured)` of the tick labels of x axis
