@@ -2027,6 +2027,9 @@ end
         f = make()
         @test occursin("<br>", _title_text(_ax(f, :xaxis)))
         @test standoff(f) == 10
+        # The finalize after the raw standoff drops the gap record of the
+        # title, whose standoff is the user's now (and says it wrote).
+        _LY._finalize_figure!(f)
         @test _settled(f) && standoff(f) == 10
     end
     ours = plot_scatter(1:10, collect(1.0:10.0); xlabel = words)

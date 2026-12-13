@@ -7567,6 +7567,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	p = ctx.p
 	# `strict` is the append-only fast path (`_transactional_high_level_plot_mutation!`).
 	strict && _fin_own_meta!(p.layout)
+	records = _fin_owned_meta_snapshot(p.layout)
 	hosts_written = ctx.sf !== nothing && _fin_sync_inset_hosts!(p.layout, ctx.insets)
 	updates = _fin_match_group_updates(p.layout, p.data)
 	orphans = _fin_orphan_cbar_titles(p)
@@ -7623,7 +7624,25 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# M5: 3-D scenes are framed for the final domains and margins, at the
 	# export size when there is one (scene3d.jl; layout writes only).
 	_s3_finalize_scenes!(p, ctx.size) && (wrote = true)
-	return wrote || hosts_written
+	return wrote || hosts_written || !isequal(records, _fin_owned_meta_snapshot(p.layout))
+end
+
+# The finalizer's records in `layout.meta` (`plotlysupply:` keys), copied:
+# several writers keep their bookkeeping there in place (`_fin_meta_set!`,
+# the bar-label room and title-gap records), which `_fin_relayout!` does not
+# see, so a run that changed only a record (the bar-label room dropping the
+# entry of an `include` the user replaced) returned `false` while the
+# figure's JSON had changed. The run compares them before and after.
+function _fin_owned_meta_snapshot(layout::Layout)
+	meta = get(layout.fields, :meta, nothing)
+	holder = meta isa PlotlyBase.PlotlyAttribute ? meta.fields : meta
+	holder isa AbstractDict || return nothing
+	out = Dict{String, Any}()
+	for (k, v) in holder
+		name = string(k)
+		startswith(name, "plotlysupply:") && (out[name] = deepcopy(v))
+	end
+	return out
 end
 
 # Font size (px) of the labels a polar or ternary subplot draws outside its

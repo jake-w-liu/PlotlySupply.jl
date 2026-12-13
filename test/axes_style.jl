@@ -1395,6 +1395,11 @@ end
 	fig = bars()
 	@test only(_a_ax(fig, :yaxis, :autorangeoptions, :include)) > 100
 	relayout!(fig; yaxis_autorangeoptions_include = [200])
+	# The run drops the record of the include it wrote, and says it wrote
+	# (it returned `false` while the figure's JSON changed).
+	before = _a_json(fig)
+	@test _A._finalize_figure!(fig) === true && _a_json(fig) != before
+	@test _A._fin_meta_get(fig.layout, _A._AXES_BAR_ROOM_META_KEY) === nothing
 	@test _A._finalize_figure!(fig) === false
 	@test _a_ax(fig, :yaxis, :autorangeoptions, :include) == [200]
 	# The room the finalizer wrote follows the figure size: a shorter axis
