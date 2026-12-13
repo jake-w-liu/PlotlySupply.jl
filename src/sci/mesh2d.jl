@@ -2934,7 +2934,8 @@ function _mesh2d_tricontour_impl!(
 	line_dash = _mesh2d_dash(dash, who)
 	alpha = _mesh2d_opacity(opacity, who)
 	_mesh2d_bool(showlabels, who, "showlabels")
-	label_size = _mesh2d_nonnegative(label_fontsize, who, "label_fontsize")
+	label_size = _require_min_font_size(_mesh2d_nonnegative(label_fontsize, who, "label_fontsize"), who,
+		"label_fontsize"; zero = "the template size")
 	limits = _checked_range(crange, who, "crange")
 	if limits !== nothing
 		(_mesh2d_is_real(limits[1]) && _mesh2d_is_real(limits[2]) && limits[1] < limits[2]) || throw(ArgumentError(
@@ -3059,7 +3060,8 @@ mesh edges.
   1 px), `dash = ""` (as [`plot_triplot`](@ref)), `opacity::Real = 1`.
 - `showlabels::Bool = false`: label each level once, at the arc-length
   midpoint of its longest polyline, in the level's colour with a contrasting
-  halo; `label_fontsize::Real = 0` (0 = template size).
+  halo; `label_fontsize::Real = 0` (0 = template size; any other size is at
+  least 1 px, plotly's smallest font).
 - `mask = nothing`: one Bool per triangle, `true` hides it.
 - Figure keywords as [`plot_polygons`](@ref): `equalar = true`, `title`,
   `xlabel`, `ylabel`, `xrange`, `yrange`, `xscale`, `yscale`, `width`,

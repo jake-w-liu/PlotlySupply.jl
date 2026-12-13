@@ -937,6 +937,9 @@ end
 			(f, s) -> plot_scatter3d!(f, [1, 2, 3], [1, 2, 3], [1, 2, 3]; mode = "text", text = labels, textsize = s)),
 		("plot_scatter!: `fontsize` must be 0 (keep the style's size) or at least 1 px", grid,
 			(f, s) -> plot_scatter!(f, 1:3, 1:3; row = 1, col = 2, fontsize = s)),
+		("plot_tricontour!: `label_fontsize` must be 0 (the template size) or at least 1 px", scatter,
+			(f, s) -> plot_tricontour!(f, [0.0, 1, 0, 1, 0.5], [0.0, 0, 1, 1, 0.5], [1 2 5; 2 4 5; 4 3 5; 3 1 5],
+				[0.0, 1, 2, 3, 4]; levels = [1.5, 2.5], showlabels = true, label_fontsize = s)),
 	)
 	for (needle, make, call) in cases
 		fig = make()
@@ -945,6 +948,11 @@ end
 		@test _a_err(() -> call(make(), 1)) === nothing
 		@test _a_err(() -> call(make(), 0)) === nothing
 	end
+	# The tick-label size of an inset has no 0: `nothing` is its default.
+	fig = grid()
+	@test _a_rejects(() -> inset!(fig, (0.5, 0.5, 0.4, 0.4); fontsize = 0.5), fig,
+		"inset!: `fontsize` must be at least 1 px")
+	@test _a_err(() -> inset!(grid(), (0.5, 0.5, 0.4, 0.4); fontsize = 1)) === nothing
 end
 
 @testset "figsize! with a journal sizes a grid like a plot" begin

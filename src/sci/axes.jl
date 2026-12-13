@@ -4089,10 +4089,13 @@ function _axes_inset!(
 		"$(who): `background` must be a colour or `nothing` (the figure's " *
 		"`plot_bgcolor`); got \"\".",
 	))
-	(fontsize === nothing || (_is_plain_real(fontsize) && fontsize > 0)) || throw(ArgumentError(
-		"$(who): `fontsize` must be a positive number or `nothing` (one step " *
-		"smaller than the host's tick labels); got $(repr(fontsize)).",
-	))
+	# plotly.js draws a font below 1 px at its 12 px default
+	# (`_require_min_font_size`).
+	(fontsize === nothing || (_is_plain_real(fontsize) && isfinite(fontsize) && fontsize >= _PLOTLY_MIN_FONT_PX)) ||
+		throw(ArgumentError(
+			"$(who): `fontsize` must be at least $(_style_number(_PLOTLY_MIN_FONT_PX)) px (plotly's smallest " *
+			"font) or `nothing` (one step smaller than the host's tick labels); got $(repr(fontsize)).",
+		))
 	fraction(domain, a, b) = (
 		domain[1] + a * (domain[2] - domain[1]),
 		domain[1] + b * (domain[2] - domain[1]),
@@ -4354,10 +4357,10 @@ it again.
   the host cell's data (images, heatmaps, dense lines). `false` draws plain
   labels. Browsers and the PNG/PDF exports render the halo; an exported SVG
   viewed outside a browser may ignore it (it is a CSS `text-shadow`).
-- `fontsize = nothing`: inset tick-label size in px; `nothing` is one
-  matplotlib size step (1/1.2) below the host cell's tick labels (their
-  `tickfont.size`, else the template's, else the figure font size) when the
-  call runs, as matplotlib insets usually are.
+- `fontsize = nothing`: inset tick-label size in px (at least 1, plotly's
+  smallest font); `nothing` is one matplotlib size step (1/1.2) below the
+  host cell's tick labels (their `tickfont.size`, else the template's, else
+  the figure font size) when the call runs, as matplotlib insets usually are.
 
 Background: the inset's plot area is always opaque. plotly.js fills the plot
 area of axes that overlap another cell with the figure's `plot_bgcolor`
