@@ -1404,12 +1404,14 @@ end
 # react sends is the whole model, so its domains and ranges are the input:
 # the stale ones are dropped first. (Plotly.relayout/update keep them: their
 # input is the window's own layout, which plotly.js has rewritten with the
-# constrained domain.)
+# constrained domain.) The script holds no `$`: a script with a `$...$` pair
+# waits for MathJax (`_with_live_mathjax`), and a `$` here paired with a
+# single one of the figure's (a currency tick prefix).
 const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
   if (div._fullLayout) {
     for (const key of Object.keys(div._fullLayout)) {
       const axis = div._fullLayout[key];
-      if (/^[xy]axis\d*$/.test(key) && axis) {
+      if (key.replace(/^[xy]axis\d*/, "") === "" && axis) {
         delete axis._inputDomain;
         delete axis._inputRange;
       }

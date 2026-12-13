@@ -430,6 +430,19 @@ end
 	@test json(p) == json(resized)
 	@test PS._finalize_figure!(p) === false
 	close(sp)
+	# A figure with a single `$` and no math (a currency tick prefix) draws
+	# without waiting for MathJax: the `$` of the JavaScript a settling call
+	# sends made a `$...$` pair with it (15 s with the CDN hanging), while a
+	# figure with math still waits.
+	for (title, waits) in (("plain", false), (raw"$\alpha$", true))
+		p = plot_scatter(1:3, [1.0, 2.0, 3.0]; title = title)
+		relayout!(p; yaxis_tickprefix = "\$")
+		sp, r = _lc_syncplot(p)
+		relayout!(sp; width = 520, height = 400)
+		@test occursin("Plotly.react", r.scripts[end])
+		@test occursin("__plotlysupplyLoadMathJax", r.scripts[end]) == waits
+		close(sp)
+	end
 	# A call after which the figure is settled keeps its incremental update.
 	p = grid30()
 	sp, r = _lc_syncplot(p)
