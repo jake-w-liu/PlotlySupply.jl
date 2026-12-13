@@ -577,6 +577,22 @@ function _mesh2d_coloraxis_limits(fig, id::String)
 	return (Float64(lo), Float64(hi))
 end
 
+# The colour-value extent (`_colour_axis_member_extent`) of the members of
+# colour axis `id` that draw their own colours, on the figure the call writes
+# to and, inside a SubplotFigure call, on the live figure
+# (`_field2d_axis_plots`): the delegate builds a mesh on an empty scratch
+# figure, where a heatmap of another cell sharing the axis was not counted
+# and the limits the mesh wrote clamped it.
+function _mesh2d_axis_member_extent(fig, id::String)
+	lo, hi = Inf, -Inf
+	for p in _field2d_axis_plots(fig)
+		part = _colour_axis_member_extent(p, id)
+		part === nothing && continue
+		lo, hi = min(lo, part[1]), max(hi, part[2])
+	end
+	return lo <= hi ? (lo, hi) : nothing
+end
+
 # Colour value of one entry: missing / non-finite -> NaN (not drawn).
 function _mesh2d_tvalue(v, who::AbstractString, i::Int)
 	v === missing && return NaN
@@ -665,7 +681,7 @@ function _mesh2d_colour(
 		if limits !== nothing
 			effective_crange = norm_kind === :log ? [exp10(limits[1]), exp10(limits[2])] : [limits[1], limits[2]]
 		elseif cmid === nothing
-			joined = _colour_axis_member_extent(_plot_obj(fig), axis_id)
+			joined = _mesh2d_axis_member_extent(fig, axis_id)
 		end
 	end
 	norm = _apply_color_norm(
@@ -1111,7 +1127,10 @@ end
 # on one cell (or, with `inset = k`, one inset) of a SubplotFigure through
 # `_subplot_delegate_mutator!` (delegate errors name `who`).
 # `_finalize_figure!` is never run on the delegate's scratch figure
-# (`_FIELD2D_DEFER_FINALIZE`): its extents would be the new traces' only. A
+# (`_FIELD2D_DEFER_FINALIZE`): its extents would be the new traces' only.
+# The figure is published as `_FIELD2D_LIVE_FIGURE` while the delegate runs,
+# so a call bound to a colour axis counts the members of the other cells
+# (`_mesh2d_axis_member_extent`). A
 # plain call takes the delegate's append-only fast path, which finalizes the
 # figure itself (field-layout contract, CONTRACT.md §4). An explicit
 # `xrange`/`yrange` needs work on the real figure after the transplant, so
@@ -1163,7 +1182,7 @@ function _mesh2d_subplot!(
 		end
 		if xr !== nothing || yr !== nothing
 			_transactional_subplot_mutation!(sf, _SUBPLOT_SELECTION_METADATA_FIELDS) do staged_sf
-				Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+				Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => staged_sf) do
 					_subplot_delegate_mutator_impl!(
 						staged_sf,
 						mutator,
@@ -1181,7 +1200,7 @@ function _mesh2d_subplot!(
 				return staged_sf
 			end
 		else
-			Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true) do
+			Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => sf) do
 				_subplot_delegate_mutator!(
 					sf,
 					mutator,

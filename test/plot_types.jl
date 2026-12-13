@@ -1632,6 +1632,35 @@ end
     @test log_bar(alone)[2] == ["12"]
 end
 
+@testset "meshes: a SubplotFigure cell shares a colour axis with the other cells" begin
+    # A mesh in one cell joining a colour axis that a heatmap in another
+    # cell uses with automatic limits wrote limits over its own values only
+    # ((49.5, 50.5) where a Plot gets (0, 50.5)), so the heatmap was clamped.
+    z = reshape(collect(range(0, 50; length = 16)), 4, 4)
+    square = ([[5.0, 6.0, 6.0, 5.0]], [[0.0, 0.0, 1.0, 1.0]])
+    limits(fig) = (_lookup(_pt_plot(fig).layout, :coloraxis, :cmin), _lookup(_pt_plot(fig).layout, :coloraxis, :cmax))
+    p = plot_heatmap(0:3, 0:3, z; coloraxis = :shared)
+    plot_polygons!(p, square..., [50.0]; coloraxis = :shared)
+    @test limits(p) == (0.0, 50.5)
+    for range_kw in (NamedTuple(), (xrange = (4, 7),))
+        sf = subplots(1, 2; sync = false)
+        plot_heatmap!(sf, 0:3, 0:3, z; row = 1, col = 1, coloraxis = :shared)
+        plot_polygons!(sf, square..., [50.0]; row = 1, col = 2, coloraxis = :shared, range_kw...)
+        @test limits(sf) == (0.0, 50.5)
+    end
+    sf = subplots(1, 2; sync = false)
+    plot_heatmap!(sf, 0:3, 0:3, z; row = 1, col = 1, coloraxis = :shared)
+    plot_tripcolor!(sf, _PT_TX, _PT_TY, _PT_TRI, fill(50.0, 4); row = 1, col = 2, coloraxis = :shared)
+    @test limits(sf) == (0.0, 50.5)
+    # The log decade ticks span the members of every cell.
+    wide = [10.0^(ix + iy) for ix in 0:3, iy in 0:3]
+    cells = subplots(1, 2; sync = false)
+    plot_heatmap!(cells, 0:3, 0:3, wide; row = 1, col = 1, colornorm = :log, coloraxis = :shared)
+    plot_polygons!(cells, square..., [12.0]; row = 1, col = 2, colornorm = :log, coloraxis = :shared)
+    @test limits(cells) == (0.0, 6.0)
+    @test collect(Float64, _lookup(cells.plot.layout, :coloraxis, :colorbar, :tickvals)) == collect(0.0:6.0)
+end
+
 # ─── shared mutator transaction on a live window ────────────────────────────
 
 @testset "plot-type mutators on a SyncPlot: one renderer transaction, none on error" begin
