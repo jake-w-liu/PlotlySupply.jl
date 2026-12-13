@@ -1608,6 +1608,30 @@ end
         _pt_msg(() -> plot_polygons!(p3, [[0.0, 1.0, 0.5]], [[0.0, 0.0, 1.0]])))
 end
 
+@testset "meshes: log colour bars of a shared axis label its whole range" begin
+    # Log polygons joining a shared 1..1e6 log colour axis widened its
+    # limits but wrote the decade ticks of their own value: the six-decade
+    # bar showed the single tick "12".
+    wide = [10.0^(ix + iy) for ix in 0:3, iy in 0:3]       # 1 .. 1e6
+    decades(top) = (collect(0.0:top), [k == 0 ? "1" : k == 1 ? "10" : "10<sup>$(k)</sup>" for k in 0:top])
+    log_bar(fig) = (b = (_pt_plot(fig).layout, :coloraxis, :colorbar);
+        (collect(Float64, _lookup(b..., :tickvals)), collect(_lookup(b..., :ticktext))))
+    square = ([[5.0, 6.0, 6.0, 5.0]], [[0.0, 0.0, 1.0, 1.0]])
+    f = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_polygons!(f, square..., [12.0]; colornorm = :log, coloraxis = :shared)
+    @test (_lookup(f.layout, :coloraxis, :cmin), _lookup(f.layout, :coloraxis, :cmax)) == (0.0, 6.0)
+    @test log_bar(f) == decades(6)
+    t = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_tripcolor!(t, _PT_TX .+ 5, _PT_TY, _PT_TRI, [12.0, 13.0, 14.0, 15.0]; colornorm = :log, coloraxis = :shared)
+    @test log_bar(t) == decades(6)
+    # Ticks a call gives, and the ticks of a mesh alone on its axis, stay.
+    own = plot_heatmap(0:3, 0:3, wide; colornorm = :log, coloraxis = :shared)
+    plot_polygons!(own, square..., [12.0]; colornorm = :log, coloraxis = :shared, colorbar_ticks = [10, 100])
+    @test log_bar(own)[1] == [1.0, 2.0]
+    alone = plot_polygons(square..., [12.0]; colornorm = :log, coloraxis = :shared)
+    @test log_bar(alone)[2] == ["12"]
+end
+
 # ─── shared mutator transaction on a live window ────────────────────────────
 
 @testset "plot-type mutators on a SyncPlot: one renderer transaction, none on error" begin

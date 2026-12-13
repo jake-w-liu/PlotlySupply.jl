@@ -717,7 +717,16 @@ function _mesh2d_colour(
 		end
 	end
 	if joined !== nothing && cmin !== nothing
+		widened = joined[1] < cmin || joined[2] > cmax
 		cmin, cmax = min(cmin, joined[1]), max(cmax, joined[2])
+		# The automatic decade ticks of a log norm then span the limits the
+		# axis gets, not this call's values: polygons of value 12 joining a
+		# shared 1..1e6 axis left the single tick "12" on a bar of six
+		# decades (the fields do the same, `_field2d_coloraxis_log_ticks!`).
+		if widened && norm_kind === :log && levels === nothing && colorbar_ticks === nothing
+			tickvals, ticktext = _log_colorbar_ticks(cmin, cmax)
+			norm = merge(norm, (tickvals = tickvals, ticktext = ticktext))
+		end
 	end
 	if cmin !== nothing && !(abs(cmin) <= _PLOTLYJS_FP_SAFE && abs(cmax) <= _PLOTLYJS_FP_SAFE)
 		throw(ArgumentError(
