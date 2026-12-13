@@ -2292,12 +2292,14 @@ end
 
 # plotly.js's nestedProperty set: walk the path, creating (or replacing
 # non-object) intermediate containers, then assign the leaf wholesale. A scalar
-# title met on the way is promoted like PlotlyBase writes are. A mapping whose
-# values cannot be any attribute (`relayout!(fig, Dict(:xaxis =>
-# Dict(:showgrid => true)))` stores the caller's Dict{Symbol,Bool} as the
-# axis) is replaced by a copy that can hold them: the finalizer's write of the
-# axis range of an equal-aspect field into it raised a MethodError, so every
-# later finalize, export and window call of the figure threw.
+# title met on the way is promoted like PlotlyBase writes are. A mapping that
+# cannot hold every attribute under a Symbol key (`relayout!(fig, Dict(:xaxis
+# => Dict(:showgrid => true)))` stores the caller's Dict{Symbol,Bool} as the
+# axis; `Dict("showgrid" => true)` one keyed by Strings) is replaced by a copy
+# that can, its String keys made Symbols (so no "range" stays beside the
+# :range written): the finalizer's write of the axis range of an equal-aspect
+# field into it raised a MethodError, so every later finalize, export and
+# window call of the figure threw.
 function _set_plotly_property_path!(
 	fields::AbstractDict,
 	path::Vector{Symbol},
@@ -2315,8 +2317,8 @@ function _set_plotly_property_path!(
 		if next === nothing
 			next = Dict{Any,Any}()
 			container[key] = next
-		elseif child isa AbstractDict && valtype(child) !== Any
-			next = Dict{keytype(child), Any}(child)
+		elseif child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child)))
+			next = _setter_widened_container(child)
 			container[key] = next
 		end
 		container = next
@@ -2324,6 +2326,15 @@ function _set_plotly_property_path!(
 	container[last(path)] = value
 	_drop_written_nothing!(fields, path)
 	return nothing
+end
+
+function _setter_widened_container(child::AbstractDict)
+	all(k -> k isa Symbol || k isa AbstractString, keys(child)) || return Dict{Any, Any}(child)
+	widened = Dict{Symbol, Any}()
+	for (k, v) in child
+		widened[Symbol(k)] = v
+	end
+	return widened
 end
 
 # PlotlyBase's `setindex!` writes an underscore key (`marker_color`) into each

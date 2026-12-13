@@ -527,6 +527,20 @@ end
     @test h.layout[:xaxis][:showgrid] === true && h.layout[:xaxis][:range] == [-2.1, 2.1]
     @test PlotlySupply._finalize_figure!(h) === false
     @test _mu_error(() -> savefig(h; format = :json)) === nothing
+    # String keys too (a Symbol-keyed write into them failed the same way),
+    # taken as the attributes they name, with no second "showgrid" beside them.
+    for given in (Dict(:xaxis => Dict("showgrid" => true)), Dict("xaxis" => Dict("showgrid" => true)),
+            Dict(:xaxis => Dict{String, Any}("showgrid" => true, "title" => "x (m)")))
+        s = plot_heatmap(x, x, [exp(-(a^2 + b^2)) for a in x, b in x]; equalar = true)
+        relayout!(s, given)
+        @test _mu_error(() -> PlotlySupply._finalize_figure!(s)) === nothing
+        axis = s.layout.fields[:xaxis]
+        @test axis[:showgrid] === true && axis[:range] == [-2.1, 2.1] && !haskey(axis, "showgrid")
+        @test PlotlySupply._finalize_figure!(s) === false && _mu_error(() -> plot_scatter!(s, [0.0], [0.0])) === nothing
+    end
+    t = plot_scatter(1:10, collect(1.0:10.0))
+    relayout!(t, Dict(:xaxis => Dict("title" => join(fill("long", 40), " "))))
+    @test _mu_error(() -> PlotlySupply._finalize_figure!(t)) === nothing
 end
 
 @testset "trace list verbs" begin
