@@ -453,6 +453,18 @@ end
 		fresh = to_syncplot(PS._clone_plot_model(resized.plot); show = false)
 		area(sp) = Float64.(query(sp, "[L.xaxis._length, L.yaxis._length, L.xaxis._offset, L.yaxis._offset]"))
 		@test isapprox(area(resized), area(fresh); atol = 1e-6)
+		# A zoom of the equal-aspect field draws the range asked for, as a
+		# fresh window of the model does: the react kept the axis' earlier
+		# input range, which the aspect constraint widened ([-1.093, 1]).
+		for zoom in (sp -> relayout!(sp; xaxis_range = [-1, 1]),
+				sp -> update!(sp; layout = Layout(xaxis_range = [-1.5, 1.5])))
+			close(fresh)
+			fresh = nothing
+			zoom(resized)
+			fresh = to_syncplot(PS._clone_plot_model(resized.plot); show = false)
+			drawn(sp) = Float64.(query(sp, "L.xaxis.range.concat(L.yaxis.range, [L.xaxis._length, L.yaxis._length])"))
+			@test isapprox(drawn(resized), drawn(fresh); atol = 1e-6)
+		end
 	finally
 		close(live)
 		close(resized)

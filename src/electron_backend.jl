@@ -1397,15 +1397,22 @@ end
 # (`constrain = "domain"`) got at the previous draw, and constrains that old
 # domain instead of the one the new layout gives (sm-09: after figsize! the
 # window kept x domain [0, 0.749] where the model and a fresh window have
-# [0.061, 0.880]). The layout a react sends is the whole model, so its domains
-# are the input: the stale ones are dropped first. (Plotly.relayout/update keep
-# them: their input is the window's own layout, which plotly.js has rewritten
-# with the constrained domain.)
+# [0.061, 0.880]). It keeps the axis' `_inputRange` too, which relayout resets
+# for a range it is given: a zoom (`relayout!(sp; xaxis_range = [-1, 1])`,
+# sent as a react once it settles the figure) was widened by the aspect
+# constraint to [-1.08, 1] where a fresh window draws [-1, 1]. The layout a
+# react sends is the whole model, so its domains and ranges are the input:
+# the stale ones are dropped first. (Plotly.relayout/update keep them: their
+# input is the window's own layout, which plotly.js has rewritten with the
+# constrained domain.)
 const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
   if (div._fullLayout) {
     for (const key of Object.keys(div._fullLayout)) {
       const axis = div._fullLayout[key];
-      if (/^[xy]axis\d*$/.test(key) && axis) delete axis._inputDomain;
+      if (/^[xy]axis\d*$/.test(key) && axis) {
+        delete axis._inputDomain;
+        delete axis._inputRange;
+      }
     }
   }"""
 
