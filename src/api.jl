@@ -278,6 +278,7 @@ function _transactional_high_level_plot_mutation!(
 				full_mutation,
 				fig;
 				commit_callback = commit_legend,
+				adopt = true,
 			)
 		end
 	elseif fig isa SyncPlot
@@ -1026,6 +1027,7 @@ function _transactional_subplot_mutation!(
 				mutation,
 				fig;
 				commit_callback = commit_callback,
+				adopt = true,
 			)
 		end
 		return result[] === staged_ref[] ? sf : result[]
@@ -7654,6 +7656,7 @@ function _subplot_delegate_mutator!(
 				mutation,
 				fig;
 				commit_callback = commit_callback,
+				adopt = true,
 			)
 		elseif fig isa SyncPlot
 			prepare = (target, current) ->

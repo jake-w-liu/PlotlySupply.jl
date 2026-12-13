@@ -961,6 +961,32 @@ end
 	@test figsize!(tall_grid, :nature; aspect = 0.5) === tall_grid && all(isapprox.(size_mm(tall_grid), (89, 44.5); atol = 1e-9))
 end
 
+@testset "a SubplotFigure takes the style of its with_style block as a Plot does" begin
+	# A figure that carries no style takes the style of the block its first
+	# styled call runs in. A Plot did; a SubplotFigure (`sync = false`) did
+	# only in a plot_*! delegate: figsize!, xlabel! and the other calls ran
+	# under the default look of the full-plot transaction around them and
+	# recorded nothing.
+	recorded(f) = PlotlySupply._figure_recorded_style(_a_plot(f))
+	grid() = (sf = subplots(1, 2; sync = false); plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1); sf)
+	for call in (f -> figsize!(f, :ieee), f -> figsize!(f, 300, 200), f -> xlabel!(f, "x"))
+		p, g = plot_scatter(1:3, 1:3), grid()
+		with_style(() -> (call(p); call(g)), :ieee)
+		@test recorded(p) !== nothing && recorded(g) !== nothing
+		@test (recorded(g).font_family, recorded(g).fontsize) == (recorded(p).font_family, recorded(p).fontsize)
+	end
+	# Once the block has ended the grid keeps the style: a later figsize! to a
+	# journal takes its aspect, not the default look's.
+	p, g = plot_scatter(1:3, 1:3), grid()
+	with_style(() -> (xlabel!(p, "x"); xlabel!(g, "x")), :ieee; aspect = 0.5)
+	figsize!(p, :nature); figsize!(g, :nature)
+	@test _a_layout(g)[:height] == _a_layout(p)[:height] == _a_layout(p)[:width] / 2
+	# A raw verb takes no style, on either figure.
+	p, g = plot_scatter(1:3, 1:3), grid()
+	with_style(() -> (relayout!(p; title = "t"); relayout!(g; title = "t")), :ieee)
+	@test recorded(p) === nothing && recorded(g) === nothing
+end
+
 @testset "the active style on new figures" begin
 	# :default reproduces the 1.x look and writes no style keys.
 	d = plot_scatter(1:3, [[1, 2, 3], [3, 2, 1]]; legend = ["a", "b"])

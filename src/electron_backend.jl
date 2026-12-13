@@ -9161,11 +9161,17 @@ function _transactional_full_plot_mutation!(
 	commit_callback = _noop_plot_commit,
 	mutation_scope = nothing,
 	preserve_layout_vector::Union{Nothing,Symbol} = nothing,
+	adopt::Bool = false,
 )
 	# The mutation runs with the style the figure carries (K1). One compiled
-	# transaction for every mutation closure (`_ErasedMutation`).
+	# transaction for every mutation closure (`_ErasedMutation`). `adopt`: a
+	# high-level mutator's figure that carries no style takes the active one
+	# first (`_with_figure_style`). Scoped without it, a figure carrying none
+	# ran under the default look, and the mutator's own adoption inside saw
+	# that look instead of the `with_style` block around the call: the
+	# SubplotFigure calls on a Plot recorded no style.
 	erased = _erased_mutation(mutation)
-	scoped_mutation = candidate -> _with_figure_style(candidate) do
+	scoped_mutation = candidate -> _with_figure_style(candidate; adopt = adopt) do
 		erased(candidate)
 	end
 	prepare = (target, current) ->
