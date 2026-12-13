@@ -416,6 +416,9 @@ $mathjax_head
   <div id="$divid"></div>
   <script>
     (function() {
+      // Every redraw puts subplot data that a late margin push left off its
+      // axes back on them, keeping the margins' auto-expansion.
+      window.__plotlysupplyRealignLayers = true;
       window.__plotlysupply_render_deadline =
         performance.now() + $timeout_ms;
       const loader = new Promise(function(resolve) {
