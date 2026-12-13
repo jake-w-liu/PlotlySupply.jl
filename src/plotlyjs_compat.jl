@@ -357,9 +357,31 @@ _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, o
 	)
 
 # The line of a draw script that loads MathJax (once per window) before a
-# figure with math is drawn (`_mathjax_lazy_loader_script`).
+# figure with math is drawn (`_mathjax_lazy_loader_script`). A load that
+# failed is recorded in the page for `_EXPORT_MATHJAX_RESULT_JS`.
 _export_mathjax_js(prepared::_PreparedRendererExport) =
-	prepared.math ? "    await window.__plotlysupplyLoadMathJax();\n" : ""
+	prepared.math ?
+	"    if (!(await window.__plotlysupplyLoadMathJax())) window.__plotlysupplyMathJaxFailed = true;\n" : ""
+
+# Whether MathJax was loaded for every draw of the export just captured (and
+# the record cleared for the next one).
+const _EXPORT_MATHJAX_RESULT_JS = "(function () { const failed = window.__plotlysupplyMathJaxFailed === true; " *
+	"window.__plotlysupplyMathJaxFailed = false; return !failed; })()"
+
+# Set while exports cannot load MathJax: the warning is given once per such
+# run of failures, and an export that typesets its math again ends the run.
+const _EXPORT_MATHJAX_FAILING = Threads.Atomic{Bool}(false)
+
+function _note_export_mathjax(typeset::Bool)
+	if typeset
+		_EXPORT_MATHJAX_FAILING[] = false
+	elseif !Threads.atomic_xchg!(_EXPORT_MATHJAX_FAILING, true)
+		@warn "savefig: MathJax could not be loaded from $(_MATHJAX_CDN_URL), so the math " *
+			"(`\$...\$`) of the figure is drawn as TeX source. Math labels need access to that " *
+			"CDN; the next export with math loads MathJax again."
+	end
+	return nothing
+end
 
 struct _PreparedDocumentExport
 	plot::Plot
@@ -1554,6 +1576,14 @@ const _SHARPEN_PIXELATED_IMAGES_JS = """
 # colorbar gradient fill into discrete flat rects instead. It runs right after
 # `Plotly.newPlot` on a purged div, so only the current figure's colorbars
 # exist and nothing from an earlier export is left in the printed DOM.
+# Each band overlaps the next by 0.3 px, so no viewer shows a seam between
+# them. A translucent band drawn over that overlap would composite twice
+# there (a dark line at every band edge), so a colour scale of one opacity is
+# drawn as opaque bands in a group of that opacity, and one whose opacity
+# varies as one bitmap of the gradient, 4 px per CSS px of the page along it.
+# The EPS page blends translucent colours over their background first
+# (`_FLATTEN_TRANSLUCENCY_JS`), and its bands are then opaque: it draws such a
+# bar from the overlapping bands, kept hidden next to the bitmap.
 const _FLATTEN_COLORBAR_GRADIENTS_JS = """
     (function flattenColorbarGradients() {
       var NS = 'http://www.w3.org/2000/svg';
@@ -1619,8 +1649,13 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
         }
         var vert = Math.abs(y2 - y1) >= Math.abs(x2 - x1);
         var N = 128, g = document.createElementNS(NS, 'g');
+        var bands = [];
+        for (var i = 0; i < N; i++) bands.push(sample(stops, (i + 0.5) / N));
+        var alpha = bands[0][2];
+        var uniform = bands.every(function(b) { return b[2] === alpha; });
+        if (uniform && alpha < 1) g.setAttribute('opacity', alpha);
         for (var i = 0; i < N; i++) {
-          var sc = sample(stops, (i + 0.5) / N);
+          var sc = bands[i];
           var r = document.createElementNS(NS, 'rect');
           if (vert) {
             var ya = y1 + (i / N) * (y2 - y1), yb = y1 + ((i + 1) / N) * (y2 - y1);
@@ -1634,8 +1669,37 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
             r.setAttribute('width', Math.abs(xb - xa) + 0.3);
           }
           r.setAttribute('fill', sc[1]);
-          if (sc[2] < 1) r.setAttribute('fill-opacity', sc[2]);
+          if (!uniform && sc[2] < 1) r.setAttribute('fill-opacity', sc[2]);
           g.appendChild(r);
+        }
+        if (!uniform) {
+          // The opacity varies: one bitmap of the gradient (see above).
+          var x0 = vert ? bb.x : Math.min(x1, x2), y0 = vert ? Math.min(y1, y2) : bb.y;
+          var w = vert ? bb.width : Math.abs(x2 - x1), h = vert ? Math.abs(y2 - y1) : bb.height;
+          var M = Math.min(16384, Math.max(2, Math.ceil(4 * scale * (vert ? h : w))));
+          var canvas = document.createElement('canvas');
+          canvas.width = vert ? 1 : M;
+          canvas.height = vert ? M : 1;
+          var ctx = canvas.getContext('2d');
+          var k = M / (vert ? h : w);
+          var grad = vert ? ctx.createLinearGradient(0, (y1 - y0) * k, 0, (y2 - y0) * k) :
+                            ctx.createLinearGradient((x1 - x0) * k, 0, (x2 - x0) * k, 0);
+          stops.forEach(function(s) {
+            var c = parseCol(s[1]);
+            grad.addColorStop(Math.max(0, Math.min(1, s[0])),
+              'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + s[2] + ')');
+          });
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          var im = document.createElementNS(NS, 'image');
+          im.setAttribute('x', x0); im.setAttribute('y', y0);
+          im.setAttribute('width', w); im.setAttribute('height', h);
+          im.setAttribute('preserveAspectRatio', 'none');
+          im.setAttribute('href', canvas.toDataURL('image/png'));
+          im.setAttribute('data-plotlysupply-bitmap-bands', '');
+          g.setAttribute('data-plotlysupply-vector-bands', '');
+          g.style.display = 'none';
+          el.parentNode.insertBefore(im, el);
         }
         el.parentNode.insertBefore(g, el);
         el.remove();
@@ -1661,6 +1725,11 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
 const _FLATTEN_TRANSLUCENCY_JS = """
     await (async function flattenTranslucency() {
       var XLINK = 'http://www.w3.org/1999/xlink';
+      // A colorbar whose opacity varies is drawn here from its overlapping
+      // flat bands, blended below, not from its PDF bitmap
+      // (`_FLATTEN_COLORBAR_GRADIENTS_JS`).
+      div.querySelectorAll('[data-plotlysupply-bitmap-bands]').forEach(function(el) { el.remove(); });
+      div.querySelectorAll('[data-plotlysupply-vector-bands]').forEach(function(el) { el.style.display = ''; });
       var probe = document.createElement('canvas').getContext('2d');
       function parse(value) {
         if (!value || value === 'none' || value.indexOf('url(') !== -1) return null;
@@ -2159,6 +2228,8 @@ function _capture_renderer_outputs(
 		urls[fmt] = _capture_image_data_url(ec, win, divid, prepared, fmt)
 	end
 	captures = Pair{String,_CapturedPDF}[]
+	# Whether MathJax typeset the figure's math (`nothing`: it has none).
+	typeset = nothing
 	try
 		for fmt in pdf_formats
 			job_id = _next_pdf_job_id_locked!(state)
@@ -2175,11 +2246,12 @@ function _capture_renderer_outputs(
 			)
 			push!(captures, fmt => captured)
 		end
+		prepared.math && (typeset = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS) === true)
 	catch
 		_discard_captured_pdfs(captures)
 		rethrow()
 	end
-	return (urls, captures)
+	return (urls, captures, typeset)
 end
 
 # Remove the private directories of captures that will not be consumed.
@@ -2221,7 +2293,7 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	urls, captures = _with_export_window(
+	urls, captures, typeset = _with_export_window(
 		state;
 		ec = ec,
 		timeout_s = options.timeout,
@@ -2268,6 +2340,7 @@ function _export_outputs(
 			rethrow()
 		end
 	end
+	typeset === nothing || _note_export_mathjax(typeset)
 
 	for (index, (fmt, captured)) in enumerate(captures)
 		try

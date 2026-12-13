@@ -1267,6 +1267,11 @@ end
 
 # Run Ghostscript on the PDF `input_path` with the device arguments `args`,
 # writing `output_path`. `label` names the output in error messages.
+# Ghostscript keeps scratch files in the directory TEMP/TMP (Windows) or
+# TMPDIR names and removes them when it exits; a run stopped at its timeout
+# leaves them. They go to the directory of `output_path`: savefig writes it
+# in the private directory of its capture, which it removes on success and
+# failure alike.
 function _run_ghostscript(
 	args::Cmd,
 	input_path::AbstractString,
@@ -1279,7 +1284,11 @@ function _run_ghostscript(
 	timeout = Float64(timeout_s)
 	isfinite(timeout) && timeout > 0 ||
 		throw(ArgumentError("savefig: the Ghostscript timeout must be positive and finite."))
-	cmd = `$gs -q -dSAFER -dBATCH -dNOPAUSE $args -sOutputFile=$(_ghostscript_output_path(output_path)) $input_path`
+	scratch = dirname(abspath(output_path))
+	cmd = addenv(
+		`$gs -q -dSAFER -dBATCH -dNOPAUSE $args -sOutputFile=$(_ghostscript_output_path(output_path)) $input_path`,
+		"TEMP" => scratch, "TMP" => scratch, "TMPDIR" => scratch,
+	)
 	stdout_buffer = IOBuffer()
 	stderr_buffer = IOBuffer()
 	process = run(

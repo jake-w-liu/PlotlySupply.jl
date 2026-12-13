@@ -27,7 +27,10 @@ in a window by Julia's display system.
 Every mutator, `relayout!`, `restyle!`, `add_trace!` and the other PlotlyBase
 update functions applied to a `SyncPlot` (or to a `SubplotFigure` created with
 `sync = true`) update the window in one transaction; if the renderer fails,
-the Julia figure is left unchanged.
+the Julia figure is left unchanged. `relayout!`, `restyle!`, `update!`,
+`react!(sp, data, layout)`, `addtraces!` and `deletetraces!` leave the figure
+of a window settled, as the PlotlySupply mutators do: its axes fitted to its
+fields, and room for its colorbars and legends at its size.
 
 ```julia
 # fragment: needs an open window
@@ -103,7 +106,12 @@ Pkg.Artifacts.ensure_artifact_installed("plotlyjs",
 
 Offline, windows and PDF, SVG, PNG, JPEG, TIFF and EPS exports work once the
 artifact is present; math labels and geo maps still need their CDNs (MathJax,
-`cdn.plot.ly`).
+`cdn.plot.ly`). A window loads MathJax only to draw math (a `$...$` pair in
+some text), so a figure without math opens without the CDN. A window that
+opens with math waits for MathJax within its `timeout_s` (past it,
+`to_syncplot` fails with a timeout that names MathJax); a change that adds
+math to an open window waits at most as long, then draws the math as its TeX
+source.
 
 ## The Electron sandbox
 

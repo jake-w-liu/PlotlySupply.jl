@@ -157,7 +157,9 @@ LaTeX labels are typeset by MathJax with the `Latin-Modern` font unless
 `"STIX-Web"`, `"Asana-Math"`, `"Neo-Euler"`, `"Gyre-Pagella"`,
 `"Gyre-Termes"`); the environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT`
 (same names) is only the fallback. MathJax is loaded from a CDN, so exporting
-a figure with math needs network access.
+a figure with math needs network access. An export that cannot load it draws
+the math as its TeX source and warns (once, until an export typesets math
+again); the next export with math loads MathJax again.
 
 plotly.js is patched when it is loaded (windows, image export and the HTML
 file all use the patched copy): math text groups get an explicit font family
