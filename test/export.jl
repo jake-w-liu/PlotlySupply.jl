@@ -525,6 +525,13 @@ end
 	for bad in ("hsv(240,100%,50%)", "notacolour", "1.5")
 		@test startswith(_ex_err(() -> savefig(p; format = :json, background = bad)).msg, "savefig: `background`")
 	end
+	# A Colors.jl Colorant, as the colour keywords take it (it was refused).
+	C = PlotlySupply.Colors
+	@test written(C.RGB(1, 0, 0)) == "#FF0000" && written(C.RGBA(0, 0, 1, 0.5)) == "rgba(0,0,255,0.5)"
+	@test paper(String(savefig(p; format = "svg", width = 300, height = 200, background = C.RGB(0, 0, 0.5)))) ==
+		"rgb(0, 0, 128)"
+	@test startswith(_ex_err(() -> savefig(p; format = :json, background = C.RGB(NaN, 0, 0))).msg,
+		"savefig: `background`")
 end
 
 @testset "savefig: files" begin

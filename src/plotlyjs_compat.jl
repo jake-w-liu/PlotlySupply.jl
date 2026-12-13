@@ -478,19 +478,23 @@ end
 # plotly.js drew "navyblue", an X11 name it does not know, in its white
 # default; "rgb(1.0, 0, 0)" reached plotly.js, which reads the channel 1.0 as
 # 100 %, unchanged.
+# A Colors.jl `Colorant` is taken as the colour keywords take it
+# ("#RRGGBB" or "rgba(r,g,b,a)"); it was refused.
 function _normalize_export_background(background)
 	background === nothing && return nothing
 	text = if background isa Symbol
 		String(background)
 	elseif background isa AbstractString
 		String(strip(background))
+	elseif background isa Colors.Colorant
+		background
 	else
 		throw(ArgumentError(
 			"savefig: `background` must be a colour string, a Symbol such as " *
-			":white or :transparent, or nothing; got $(typeof(background)).",
+			":white or :transparent, a Colors.jl Colorant, or nothing; got $(typeof(background)).",
 		))
 	end
-	lowercase(text) in ("transparent", "none") && return _TRANSPARENT_BACKGROUND
+	text isa AbstractString && lowercase(text) in ("transparent", "none") && return _TRANSPARENT_BACKGROUND
 	parsed = try
 		_parse_color(text, "savefig")
 	catch err
@@ -498,10 +502,10 @@ function _normalize_export_background(background)
 		throw(ArgumentError(
 			"savefig: `background` $(repr(background)) is not a colour; use a colour " *
 			"name (\"white\"), \"#rrggbb\", \"rgb(r,g,b)\"/\"rgba(r,g,b,a)\", a grey " *
-			"level such as \"0.9\" or :transparent.",
+			"level such as \"0.9\", a Colors.jl Colorant or :transparent.",
 		))
 	end
-	return _plotly_colour_text(text, parsed)
+	return text isa Colors.Colorant ? _rgba_string(parsed) : _plotly_colour_text(text, parsed)
 end
 
 # layout.width/height when they hold a size plotly.js would honour, else `default`.
@@ -2729,7 +2733,8 @@ What each file contains:
   exports, so files containing it may differ.
 - `background = nothing`: figure background. `nothing` keeps the figure's own
   colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`, or
-  any other colour a `color` keyword takes) sets the paper background;
+  any other colour a `color` keyword takes, a Colors.jl `Colorant` included)
+  sets the paper background;
   `:transparent` clears the paper, plot-area and
   3-D scene/polar/ternary/geo backgrounds, and leaves out the 3-D axis panes
   (`showbackground`), so nothing opaque remains behind the data (useful for
