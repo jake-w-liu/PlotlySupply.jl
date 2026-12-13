@@ -841,6 +841,15 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 			@test count(t -> shown(t) && t.fields[:name] == "a", c4.data) == 1
 			set_legend!(c4; ncols = 2)
 			@test count(t -> shown(t) && t.fields[:name] == "a", c4.data) == 1
+			# the trace listed instead is the merge's column entry: hidden by
+			# the user, it stays hidden (it was made again)
+			c5 = plot_scatter(x, [k .* x for k in eachindex(names)]; legend = names,
+				color = [n == "a" ? "black" : "red" for n in names])
+			set_legend!(c5; ncols = 2)
+			deletetraces!(c5, 1)
+			restyle!(c5, findfirst(t -> shown(t) && t.fields[:name] == "a", c5.data); showlegend = false)
+			set_legend!(c5; ncols = 2)
+			@test !any(t -> shown(t) && t.fields[:name] == "a", c5.data)
 		end
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]

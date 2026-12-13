@@ -2286,7 +2286,10 @@ end
 # merge's group, or, in a legend split into columns, in a column group of its
 # own; the merge's other traces are then those of a generated group with its
 # legend and style (in a legend whose only entry it was, the merge was then
-# taken for a hidden one and never listed again). `inds` are the trace
+# taken for a hidden one and never listed again), and the trace listed
+# instead takes the column group too, so it is the merge's column entry
+# (left in the merge's group, it was no column entry, and an entry the user
+# then hid was made again by the next `set_legend!`). `inds` are the trace
 # indices about to be deleted.
 function _legend_relist_deleted!(p::Plot, inds)
 	gone = Set{Int}(inds)
@@ -2296,7 +2299,8 @@ function _legend_relist_deleted!(p::Plot, inds)
 		trace isa GenericTrace || continue
 		listed(d) || continue
 		group = get(trace.fields, :legendgroup, nothing)
-		if _legend_is_column_group(group)
+		column = _legend_is_column_group(group) ? group : nothing
+		if column !== nothing
 			key = (_legend_trace_legend_id(trace), _legend_style_signature(p, d, trace))
 			group = nothing
 			for (i, t) in enumerate(p.data)
@@ -2312,7 +2316,9 @@ function _legend_relist_deleted!(p::Plot, inds)
 		rest = Int[i for (i, t) in enumerate(p.data) if !(i in gone) && t isa GenericTrace &&
 			isequal(get(t.fields, :legendgroup, nothing), group)]
 		(isempty(rest) || any(listed, rest)) && continue
-		delete!(p.data[rest[1]].fields, :showlegend)
+		heir = p.data[rest[1]].fields
+		delete!(heir, :showlegend)
+		column === nothing || (heir[:legendgroup] = column)
 	end
 	return nothing
 end
