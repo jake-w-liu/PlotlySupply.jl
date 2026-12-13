@@ -1689,9 +1689,13 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		end
 		# A standoff of the user's wins (ours, if any, was replaced); the one
 		# the title wrap writes with its line breaks (`_FIN_WRAP_STANDOFF`) is
-		# not the user's.
+		# not the user's. It is the wrap's only when the wrap record says the
+		# title had no standoff of another's (`_fin_wrap_record`): any 10 px on
+		# a wrapped title was taken for the wrap's, so a user's 10 set before
+		# the wrap, or on a wrapped title under the gap, was replaced.
+		wrap = get(wraps === nothing ? (wraps = _fin_wrap_record(layout)) : wraps, name, nothing)
 		wrap_standoff = _fin_isfinite_real(standoff) && standoff == _FIN_WRAP_STANDOFF &&
-			haskey(wraps === nothing ? (wraps = _fin_wrap_record(layout)) : wraps, name)
+			wrap !== nothing && !wrap[3]
 		(standoff === nothing || ours || wrap_standoff) || continue
 		size = _axes_title_font_size(layout, key, axis)
 		# A MathJax title taller than its plain line (a fraction, a root, a

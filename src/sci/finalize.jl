@@ -3213,9 +3213,11 @@ end
 _fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text)) + _fin_math_title_rows(text)
 
 # The wrap record of `layout`: axis key => (title as written, as wrapped,
-# whether the title's standoff of `_FIN_WRAP_STANDOFF` px is the user's,
-# not the one the wrap writes). Written as [as written, as wrapped], with
-# `true` after them for a standoff of the user's.
+# whether the title had a standoff the wrap did not write: the user's or
+# the title gap's, D24). A standoff of `_FIN_WRAP_STANDOFF` px found later
+# is then not the wrap's either (the wrap writes its standoff only on a
+# title without one). Written as [as written, as wrapped], with `true` after
+# them for such a standoff.
 const _FinWrapRecord = Dict{String, Tuple{String, String, Bool}}
 
 function _fin_wrap_record(layout::Layout)
@@ -3678,7 +3680,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 			get(_axes_title_gap_record(layout), String(key), (NaN, NaN))[1] != standoff
 		if wrapped != plain
 			push!(wrapped_keys, key)
-			new_record[String(key)] = (plain, wrapped, value && !ours)
+			new_record[String(key)] = (plain, wrapped, standoff !== nothing && !ours)
 		end
 		wrapped == text && continue
 		if title isa AbstractString

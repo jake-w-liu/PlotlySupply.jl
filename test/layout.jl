@@ -1833,6 +1833,26 @@ end
     figsize!(wrap, 4000, 300)
     @test _title_text(_ax(wrap, :xaxis)) == words && standoff(wrap) === nothing
     @test _settled(own) && _settled(wrap)
+    # The title gap of a sized style (D24) took any standoff of 10 px on a
+    # wrapped title for the wrap's and replaced it: the user's 10 set before
+    # the wrap, once the figure took :ieee, and a 10 the user set on a
+    # wrapped :ieee title. Only the wrap's own 10 gives way to the gap.
+    for (label, make) in (
+            ("before the wrap", () -> (f = plot_scatter(1:10, collect(1.0:10.0));
+                relayout!(f; xaxis_title = attr(text = words, standoff = 10)); figsize!(f, 300, 300);
+                with_style(() -> ylabel!(f, "y"), :ieee); f)),
+            ("on a wrapped :ieee title", () -> (f = with_style(() -> plot_scatter(1:10, collect(1.0:10.0); xlabel = words), :ieee);
+                relayout!(f; xaxis_title_standoff = 10); f)))
+        f = make()
+        @test occursin("<br>", _title_text(_ax(f, :xaxis)))
+        @test standoff(f) == 10
+        @test _settled(f) && standoff(f) == 10
+    end
+    ours = plot_scatter(1:10, collect(1.0:10.0); xlabel = words)
+    figsize!(ours, 300, 300)
+    @test standoff(ours) == 10
+    with_style(() -> ylabel!(ours, "y"), :ieee)
+    @test standoff(ours) != 10 && _settled(ours)
 
     # A y title in the gap between cells takes room from both columns alike;
     # figsize! re-solves that room for the new size.
