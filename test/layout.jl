@@ -1482,6 +1482,32 @@ end
     @test _LY._fin_log_label_chars(5, "none", 3.0) == 7 && _LY._fin_log_label_chars(5, "B", 3.0) == 4
 end
 
+@testset "tick label estimates follow a d3 tickformat" begin
+    # A d3 `tickformat` writes the tick labels; the estimate counted
+    # plotly's own labels: "0.0126" where ".4r" draws "0.01260".
+    est(fmt, values) = _LY._fin_tick_chars(Dict{Symbol, Any}(:tickformat => fmt, :tickvals => values),
+        0.0, 1.0, 300.0, false, true)
+    @test est(".4r", [0.0126]) == 7
+    @test est(".2f", [0.5, -2.25]) == 5          # "−2.25"
+    @test est(".1%", [0.0126]) == 4              # "1.3%"
+    @test est(",.0f", [12345.678]) == 6          # "12,346"
+    @test est("~s", [1.5e6]) == 4                # "1.5M"
+    @test est(".2e", [-0.0049]) == 8             # "−4.90e-3"
+    @test est("\$.2f", [-0.0049]) == 5           # "$0.00": no sign on a zero
+    @test est(".3s", [0.0]) == 4 && est(".4r", [0.0]) == 5   # "0.00", "0.000"
+    # a format plotly.js refuses ("+.1f" becomes "~+.1f") leaves plotly's labels
+    @test est("+.1f", [0.0126]) == est("", [0.0126])
+    # automatic ticks of a linear axis, decades of a log axis
+    @test _LY._fin_tick_chars(Dict{Symbol, Any}(:tickformat => ".3f"), 0.0, 10.0, 300.0, false, true) == 6
+    @test _LY._fin_tick_chars(Dict{Symbol, Any}(:tickformat => ".0e"), -3.0, 3.0, 300.0, true, true) == 4
+    # what plotly.js draws
+    f = plot_scatter([0.0126, 0.0127], [1.0, 2.0]; mode = "markers")
+    relayout!(f; xaxis_tickmode = "array", xaxis_tickvals = [0.0126], xaxis_tickformat = ".4r")
+    svg = String(savefig(f; format = "svg", width = 400, height = 300))
+    labels = [m[1] for m in eachmatch(r"<g class=\"xtick\"><text[^>]*>([^<]*)</text>", svg)]
+    @test labels == ["0.01260"] && est(".4r", [0.0126]) == length(labels[1])
+end
+
 @testset "default title sizes are rounded as plotly.js rounds them" begin
     # plotly.js 2.35.2 draws a title that sets no size at Math.round(1.2 x)
     # the size of its text (Lib.bigFont; a figure title at 1.4 x), which

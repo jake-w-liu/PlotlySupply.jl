@@ -1230,23 +1230,28 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 		power = format in (nothing, "power") ? _fin_power_chars(v, top, minexponent) : nothing
 		power === nothing ? plain : format === nothing ? max(power, plain) : power
 	end
+	# A d3 `tickformat` plotly.js can read writes every label
+	# (`_fin_d3_chars`; plotly.js then ignores `exponentformat`): "0.01260"
+	# for ".4r", where the labels were counted as plotly's own "0.0126".
+	d3 = _fin_d3_spec(_cmn_mapping_get(mapping, :tickformat))
 	values = _cmn_mapping_get(mapping, :tickvals)
 	if (values isa AbstractVector || values isa Tuple) && !isempty(values)
 		reals = [Float64(v) for v in values if _fin_isfinite_real(v)]
 		isempty(reals) && return 4 + extra
+		d3 === nothing || return maximum(v -> _fin_d3_chars(v, d3), reals) + extra
 		top = maximum(abs, reals)
 		return maximum(v -> label_chars(v, _fin_value_decimals(v), top), reals) + extra
 	end
 	# errors-inputs-10: limits whose span overflows (+-1e308) estimate no labels.
 	(isfinite(lo) && isfinite(hi) && hi > lo && isfinite(hi - lo)) || return 4 + extra
 	if islog
-		tickformat = _cmn_mapping_get(mapping, :tickformat)
 		decades = floor(Int, lo):ceil(Int, hi)
-		# A d3 `tickformat`, and an "L<step>" dtick (linear steps in log
-		# space), write the plain numbers.
+		# A d3 `tickformat` writes the decades (10^e as a number); so does an
+		# "L<step>" dtick (linear steps in log space), as plain numbers.
+		d3 === nothing || return maximum(e -> abs(e) <= 300 ? _fin_d3_chars(exp10(e), d3) :
+			_fin_decade_chars(e; abbreviate = false), decades) + extra
 		dtick = _cmn_mapping_get(mapping, :dtick)
-		plain = (tickformat isa AbstractString && !isempty(tickformat)) ||
-			(dtick isa AbstractString && startswith(dtick, "L"))
+		plain = dtick isa AbstractString && startswith(dtick, "L")
 		plain && return maximum(e -> _fin_decade_chars(e; abbreviate = format != "none"), decades) + extra
 		return maximum(e -> _fin_log_label_chars(e, something(format, "B"), minexponent), decades) + extra
 	end
@@ -1261,11 +1266,152 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	k = first
 	top = max(abs(lo), abs(hi))
 	while k * step <= hi + 1e-9 * step && count < 60
-		chars = max(chars, label_chars(k * step, decimals, top))
+		chars = max(chars, d3 === nothing ? label_chars(k * step, decimals, top) : _fin_d3_chars(k * step, d3))
 		k += 1
 		count += 1
 	end
 	return chars + extra
+end
+
+# ---------------------------------------------------------------------------
+# d3 tick formats (N11): characters of a label plotly.js writes with a
+# `tickformat`. plotly.js 2.35.2 adjusts the string first (lib
+# adjustFormat) and hands it to d3-format 1.4; a format d3 refuses makes
+# plotly.js write its own labels.
+# ---------------------------------------------------------------------------
+
+# [[fill]align][sign][symbol][0][width][,][.precision][~][type] (d3-format).
+const _FIN_D3_FORMAT = r"^(?:(.)?([<>=^]))?([+\-( ])?([$#])?(0)?([0-9]+)?(,)?(?:\.([0-9]+))?(~)?([a-zA-Z%])?$"
+
+# The format plotly.js hands to d3-format for `tickformat` `spec` (lib
+# adjustFormat): a tilde goes before a format that holds `f`, `p`, `s` or
+# `&` without a leading `~ , . 0 $`, which d3 then refuses ("+.1f" becomes
+# "~+.1f", and plotly.js writes its own labels).
+function _fin_d3_adjusted(spec::AbstractString)
+	(occursin(r"^\d[.]\df", spec) || occursin(r"[.]\d%", spec)) && return String(spec)
+	spec == "0.f" && return "~f"
+	occursin(r"^\d%", spec) && return "~%"
+	occursin(r"^\ds", spec) && return "~s"
+	(!occursin(r"^[~,.0$]", spec) && occursin(r"[&fps]", spec)) && return "~" * spec
+	return String(spec)
+end
+
+# The parts of a `tickformat` that set the characters of a label, or
+# `nothing` when there is no format, d3 refuses it, or its type is not one
+# counted here (b, o, x, X, c: plotly.js writes the label, estimated as
+# without a format). The type defaults as in d3-format: none (and an
+# unknown letter) is "g" with 12 digits and trailing zeros trimmed, "n" is
+# "g" with thousands separators.
+function _fin_d3_spec(spec)
+	(spec isa AbstractString && !isempty(spec)) || return nothing
+	m = match(_FIN_D3_FORMAT, _fin_d3_adjusted(spec))
+	m === nothing && return nothing
+	_, _, sign, symbol, _, width, comma, precision, trim, type = m.captures
+	type = type === nothing ? "" : String(type)
+	trimmed, grouped = trim !== nothing, comma !== nothing
+	type in ("b", "o", "x", "X", "c") && return nothing
+	if type == "n"
+		grouped, type = true, "g"
+	elseif !(type in ("e", "f", "g", "r", "s", "%", "p", "d"))
+		precision === nothing && (precision = "12")
+		trimmed, type = true, "g"
+	end
+	p = precision === nothing ? 6 : parse(Int, precision)
+	p = type in ("g", "r", "s", "p") ? clamp(p, 1, 21) : clamp(p, 0, 20)
+	return (type = type, precision = p, trimmed = trimmed, grouped = grouped,
+		sign = something(sign, "-"), currency = symbol == "\$",
+		width = width === nothing ? 0 : parse(Int, width))
+end
+
+# Integer digits of `x >= 0`, at least one.
+_fin_int_digits(x::Float64) = x < 1 ? 1 : x < 1e15 ? ndigits(floor(Int, x)) : floor(Int, log10(x)) + 1
+
+# Decimals left of `x >= 0`, written with `p`, once trailing zeros go.
+function _fin_trimmed_decimals(x::Float64, p::Int)
+	for k in 0:p
+		isapprox(round(x; digits = k), x; rtol = 1e-12, atol = 0.5 * exp10(-p)) && return k
+	end
+	return p
+end
+
+# The exponent of the leading digit of `x > 0` rounded to `p` significant
+# digits (0.999 at 2 digits is 1.0: exponent 0).
+function _fin_sig_exponent(x::Float64, p::Int)
+	x == 0 && return 0
+	e = floor(Int, log10(x))
+	round(x; sigdigits = p) >= exp10(e + 1) && (e += 1)
+	return e
+end
+
+# The significant digits of `x` at `p` left once trailing zeros go.
+function _fin_sig_trimmed(x::Float64, p::Int)
+	x == 0 && return 1
+	r = round(x; sigdigits = p)
+	for k in 1:p
+		isapprox(round(r; sigdigits = k), r; rtol = 1e-12) && return k
+	end
+	return p
+end
+
+# Characters of `v` written with the d3 format `spec` (`_fin_d3_spec`), as
+# d3-format 1.4 writes it (checked against plotly.js 2.35.2 renders of the
+# types e, f, g, r, s, %, p, d and none with precision, `~`, `,`, `$`, signs
+# and widths): f/% fixed decimals, e/g/r/s/p significant digits (g in
+# exponent form below 1e-6 or from 10^precision), s with its SI prefix,
+# % and p with "%", no sign on a number written as 0.
+function _fin_d3_chars(v::Float64, spec)
+	isfinite(v) || return 8
+	x = abs(v)
+	type, p, trimmed = spec.type, spec.precision, spec.trimmed
+	type in ("%", "p") && (x *= 100)
+	zero = x == 0
+	intdig, suffix = 1, type in ("%", "p") ? 1 : 0
+	if type in ("f", "%")
+		r = round(x; digits = p)
+		zero = r == 0
+		d = trimmed ? _fin_trimmed_decimals(r, p) : p
+		intdig = _fin_int_digits(r)
+		body = intdig + (d > 0 ? d + 1 : 0)
+	elseif type == "d"
+		zero = round(x) == 0
+		intdig = _fin_int_digits(round(x))
+		body = intdig
+	elseif type == "e"
+		e = _fin_sig_exponent(x, p + 1)
+		d = trimmed ? _fin_sig_trimmed(x, p + 1) - 1 : p
+		body = 1 + (d > 0 ? d + 1 : 0) + 2 + ndigits(abs(e))
+	elseif type == "g"
+		e = _fin_sig_exponent(x, p)
+		if !zero && (e < -6 || e >= p)
+			d = trimmed ? _fin_sig_trimmed(x, p) - 1 : p - 1
+			body = 1 + (d > 0 ? d + 1 : 0) + 2 + ndigits(abs(e))
+		else
+			d = zero ? (trimmed ? 0 : p - 1) : trimmed ? max(0, _fin_sig_trimmed(x, p) - 1 - e) : max(0, p - 1 - e)
+			intdig = e < 0 ? 1 : e + 1
+			body = intdig + (d > 0 ? d + 1 : 0)
+		end
+	else
+		# r and p: decimal notation of `p` significant digits; s the same
+		# after the SI prefix scaled the value
+		e = zero ? 0 : _fin_sig_exponent(x, p)
+		n = zero ? (trimmed ? 1 : p) : trimmed ? _fin_sig_trimmed(x, p) : p
+		k = type == "s" ? clamp(fld(e, 3), -8, 8) : 0
+		i = e - 3k + 1                         # integer digits
+		body = if i == n
+			n
+		elseif i > n
+			i                                  # zeros after the digits
+		elseif i > 0
+			n + 1                              # a point inside the digits
+		else
+			2 - i + (type == "s" ? max(0, p + i - 1) : n)   # "0.", zeros, digits
+		end
+		type == "s" && k != 0 && (suffix = 1)
+		intdig = max(i, 1)
+	end
+	spec.grouped && (body += div(intdig - 1, 3))
+	signs = v < 0 && !zero ? (spec.sign == "(" ? 2 : 1) : spec.sign in ("+", " ") ? 1 : 0
+	return max(signs + spec.currency + body + suffix, spec.width)
 end
 
 _fin_title_text(mapping) = begin
