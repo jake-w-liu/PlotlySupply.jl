@@ -900,6 +900,21 @@ end
     end
 end
 
+@testset "the math titles of bars beside one plot area share one row of room" begin
+    # The titles sit side by side, one above each bar, but each took its own
+    # room above the area: two titles under :ieee raised the top margin to
+    # 70 px (either alone to 37), and a free-sized field grew 44 px taller.
+    xs = collect(1.0:20.0); ys = collect(1.0:10.0)
+    Z = [2 + sin(a / 3) * cos(b / 2) for a in xs, b in ys]
+    one = with_style(() -> plot_heatmap(xs, ys, Z; xlabel = "x (mm)", ylabel = "y (mm)", colorbar_title = "\$|E|\$"), :ieee)
+    two = with_style(:ieee) do
+        g = plot_heatmap(xs, ys, Z; xlabel = "x (mm)", ylabel = "y (mm)", colorbar_title = "\$|E|\$")
+        plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$")
+        g
+    end
+    @test _lay(two)[:margin][:t] == _lay(one)[:margin][:t] && _settled(two)
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)

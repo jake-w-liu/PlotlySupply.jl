@@ -6777,19 +6777,30 @@ const _ROOM_VBAR_TITLE = ":title"
 # decorations (cell title, panel label, top axis labels), so it takes only
 # what it needs beyond them (mdd_slices: three scenes with two-line cell titles
 # were lowered by the full title height of a bar 0.7 of their height).
-# Requests reduced to nothing are dropped. O(requests).
+# The titles of the bars beside one area sit side by side, one above each
+# bar: the area takes the largest of them, not their sum (a heatmap's and a
+# contour's math titles under :ieee raised the top margin to 70 px, either
+# title alone to 37). Requests reduced to nothing are dropped. O(requests).
 function _room_share_vbar_titles!(plan::_RoomPlan)
-	any(r -> r.side === :top && r.owner === :colorbar && endswith(r.key, _ROOM_VBAR_TITLE), plan.requests) ||
-		return plan
+	istitle(r) = r.side === :top && r.owner === :colorbar && endswith(r.key, _ROOM_VBAR_TITLE)
+	any(istitle, plan.requests) || return plan
 	others = Dict{Symbol, Float64}()
+	largest = Dict{Symbol, Float64}()
 	for r in plan.requests
 		r.side === :top || continue
-		(r.owner === :colorbar && endswith(r.key, _ROOM_VBAR_TITLE)) && continue
-		others[r.area] = get(others, r.area, 0.0) + _ROOM_GAP + r.px
+		if istitle(r)
+			largest[r.area] = max(get(largest, r.area, 0.0), r.px)
+		else
+			others[r.area] = get(others, r.area, 0.0) + _ROOM_GAP + r.px
+		end
 	end
 	kept = _RoomRequest[]
+	titled = Set{Symbol}()
 	for r in plan.requests
-		if r.side === :top && r.owner === :colorbar && endswith(r.key, _ROOM_VBAR_TITLE)
+		if istitle(r)
+			# The first of the largest stands for the titles of the area.
+			(r.area in titled || r.px < largest[r.area]) && continue
+			push!(titled, r.area)
 			a = plan.areas[r.area]
 			px = r.px - get(others, r.area, 0.0) - _room_label_px(a.own[:top])
 			px > 0 || continue
