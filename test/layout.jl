@@ -884,10 +884,9 @@ end
         plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\psi\$")
         g
     end)[:height] == 152
-    # With a math title above each bar the size found from one state led to
-    # another on every pass (180 -> 193 -> 179 -> 183 px): a single figure
-    # whose search keeps moving its size within a finalize keeps its base
-    # size, and settles.
+    # A math title above each bar settles too (each took its own row of room
+    # above the area, and the size found from one state led to another on
+    # every pass: 180 -> 193 -> 179 -> 183 px).
     for style in (:nature, :publication, :springer)
         f = with_style(style) do
             g = plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)")
@@ -898,6 +897,19 @@ end
         before = _json(f)
         @test _settled(f) && _settled(f) && _json(f) == before
     end
+    # A search that converges keeps the size it finds, and follows the
+    # figure: a give-up after three moves within a finalize kept this field
+    # at its 700 x 500 px base size (351 px in 2.0.1), and kept it there after
+    # the contour was deleted.
+    f = with_style(:publication) do
+        g = plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)")
+        plot_contour!(g, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$ (rad)")
+        g
+    end
+    @test (_lay(f)[:width], _lay(f)[:height]) == (700, 351) && _settled(f)
+    deletetraces!(f, 2)
+    direct = with_style(() -> plot_heatmap(xs, ys, Z; equalar = true, xlabel = "x (mm)", ylabel = "y (mm)"), :publication)
+    @test _lay(f)[:height] == _lay(direct)[:height] < 351 && _settled(f)
 end
 
 @testset "the math titles of bars beside one plot area share one row of room" begin
