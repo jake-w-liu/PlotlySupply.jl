@@ -925,6 +925,22 @@ end
         g
     end
     @test _lay(two)[:margin][:t] == _lay(one)[:margin][:t] && _settled(two)
+    # Below the bars as well: in the upper cell of a shared-x grid the titles
+    # hang below the cell, and two opened the gap between the rows from 43
+    # to 81 px.
+    domains = map((false, true)) do both
+        sf = with_style(:ieee) do
+            s = subplots(2, 1; sync = false, shared_xaxes = true)
+            plot_heatmap!(s, xs, ys, Z; row = 1, col = 1, ylabel = "y (mm)")
+            both && plot_contour!(s, xs, ys, Z .^ 2; row = 1, col = 1, coloring = "lines")
+            colorbar!(s; row = 1, col = 1, title = "\$\\frac{P}{P_0}\$", title_side = :bottom)
+            plot_scatter!(s, xs, sin.(xs); row = 2, col = 1, xlabel = "x (mm)", ylabel = "v")
+            s
+        end
+        @test _settled(sf)
+        (_ax(sf, :yaxis)[:domain], _ax(sf, :yaxis2)[:domain])
+    end
+    @test domains[1] == domains[2]
 end
 
 @testset "a compressed grid resized to a journal width settles" begin
