@@ -215,6 +215,21 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		end
 	end
 
+	@testset "the character counts of tick labels and titles decode entities" begin
+		# The tick-label and title-wrap estimates count characters; an entity
+		# plotly.js decodes (the `&#36;` an escaped dollar is written as)
+		# counted as its five characters: "&#36;5" was six wide.
+		@test PS._fin_text_chars("&#36;5") == 2 && PS._fin_text_chars("a&amp;b") == 3
+		@test PS._fin_text_chars("&#x24;&lt;") == 2 && PS._fin_text_chars("&nbsp;") == 1
+		# what plotly.js draws as written is counted as written
+		@test PS._fin_text_chars("&mdash;") == 7 && PS._fin_text_chars("&#X41;") == 6
+		f = plot_scatter(1:2, [1.0, 2.0])
+		yticks!(f, [1, 2], ["\\\$1", "\\\$2"])
+		axis = pl(f).layout.fields[:yaxis]
+		@test _lookup(pl(f).layout, :yaxis, :ticktext) == ["&#36;1", "&#36;2"]
+		@test PS._fin_tick_chars(axis, 1.0, 2.0, 300.0, false, true) == 2
+	end
+
 	@testset "title!: figure title" begin
 		fig = plot_scatter(x, x)
 		@test title!(fig, "Hello") === nothing

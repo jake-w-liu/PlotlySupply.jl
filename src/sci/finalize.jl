@@ -1038,12 +1038,23 @@ function _fin_mapping_font_size(mapping, key::Symbol, default::Float64)
 end
 
 # Visible characters of a tick or title text: HTML tags, `$` delimiters and
-# TeX braces/scripts dropped, a TeX command counted as one glyph.
+# TeX braces/scripts dropped, a TeX command counted as one glyph, and an
+# entity plotly.js decodes (`_FIN_ENTITY`, `_text_entity_char`) as the one
+# character it stands for: the `&#36;` of an escaped dollar counted five.
 function _fin_text_chars(text)
 	s = text isa AbstractString ? String(text) : string(text)
-	s = replace(s, r"<[^>]*>" => "", r"\\[A-Za-z]+" => "x", r"[\$\{\}\^_]" => "")
+	s = replace(s, r"<[^>]*>" => "")
+	occursin('&', s) && (s = replace(s, _FIN_ENTITY => _fin_entity_glyph))
+	s = replace(s, r"\\[A-Za-z]+" => "x", r"[\$\{\}\^_]" => "")
 	return length(s)
 end
+
+# An HTML entity as plotly.js 2.35.2 reads one in SVG text (svg_text_utils
+# convertEntities); `_fin_entity_glyph` replaces one it decodes by a
+# character that counts as one glyph and leaves any other as written.
+const _FIN_ENTITY = r"&(?:#[0-9]+|#x[0-9A-Fa-f]+|[a-z]+);"
+_fin_entity_glyph(entity::AbstractString) =
+	_text_entity_char(SubString(entity, 2, lastindex(entity) - 1)) === nothing ? entity : "x"
 
 # Characters of a tick label of value `v` printed with `decimals` decimals:
 # plotly's default exponent format abbreviates 10^4 and up as k, M, G;
