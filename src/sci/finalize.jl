@@ -3049,7 +3049,10 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 			# above the box, the solve in a raised top margin), from which the
 			# search returned the old size, and the two sizes alternated on
 			# every pass.
-			if unraised !== nothing
+			# Only for a single figure, whose case this is: written back with
+			# a grid's compressed size too, a grid settled one finalize late
+			# (block_diagram after `figsize!(sf, :ieee; columns = 2)`).
+			if unraised !== nothing && layout.subplots.rows * layout.subplots.cols == 1
 				for (letter, base) in _room_owned_margins(layout)
 					size_updates[Symbol(:margin_, letter)] = _style_number(base)
 				end

@@ -927,6 +927,27 @@ end
     @test _lay(two)[:margin][:t] == _lay(one)[:margin][:t] && _settled(two)
 end
 
+@testset "a compressed grid resized to a journal width settles" begin
+    # The margins the engine raised were written back with a size the search
+    # found for a grid too, and the grid settled one finalize late (the
+    # block_diagram gallery figure after `figsize!(sf, :ieee; columns = 2)`).
+    sf = with_style(:ieee) do
+        s = subplots(2, 1; sync = false, height_ratios = [0.75, 1])
+        figsize!(s, :ieee; columns = 2, aspect = 0.5)
+        plot_scatter!(s, Float64[], Float64[]; row = 1, col = 1, xrange = (0, 10), yrange = (0, 1.5), equalar = true)
+        annotate!(s, 9.1, 1.36, "\$a\\,e^{-i\\omega\\tau}u_k\$"; row = 1, col = 1, showarrow = false)
+        axis_off!(s; row = 1, col = 1)
+        x = collect(range(0, 18; length = 200))
+        plot_scatter!(s, x, sin.(x); row = 2, col = 1, color = "black")
+        xlabel!(s, "\$x\$ (\$\\mu\$m)"; row = 2, col = 1)
+        panel_labels!(s; labels = :abc, format = "({})", bold = true)
+        s
+    end
+    @test _settled(sf)
+    figsize!(sf, :ieee; columns = 2)
+    @test _settled(sf)
+end
+
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
     sf = subplots(1, 2; sync = false)
     plot_scatter!(sf, [1.0, 2.0], [1.0, 2.0]; row = 1, col = 1)
