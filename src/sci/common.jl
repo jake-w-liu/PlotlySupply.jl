@@ -1192,17 +1192,32 @@ function _cmn_require_preset_use(preset::Symbol, labels, subs, key, axis_type::A
 end
 
 # Decades spanned by log axis `key`: the explicit range of its matched group's
-# root, else the data extent of the group, else 1 (lead decision D9).
+# root, else the data extent of the group with its one-sided limits, else 1
+# (lead decision D9).
 function _cmn_decade_count(fig, key::Symbol, who::AbstractString)
+	layout = _cmn_layout(fig)
 	root = _axes_match_root(fig, key, who)
-	limits = _from_axis_range(_cmn_layout(fig), root)
-	limits === nothing && (limits = _axes_group_extent(fig, root, who))
-	limits === nothing && return 1.0
-	lower, upper = minmax(limits...)
-	(lower > 0 && upper > 0) || return 1.0
-	# A difference of logarithms, not log10(upper / lower): the ratio of two
-	# finite values overflows to Inf past about 1e308 (data at 1e±160).
-	return log10(upper) - log10(lower)
+	limits = _from_axis_range(layout, root)
+	if limits !== nothing
+		lower, upper = minmax(limits...)
+		(lower > 0 && upper > 0) || return 1.0
+		# A difference of logarithms, not log10(upper / lower): the ratio of
+		# two finite values overflows to Inf past about 1e308 (data at 1e±160).
+		return log10(upper) - log10(lower)
+	end
+	# The data of the group, with its one-sided limits (`xrange!(fig, (1e-12,
+	# nothing))`: `autorangeoptions.minallowed`/`maxallowed`, log10 on a log
+	# axis) in place of the end each fixes, where plotly.js starts or stops
+	# the axis (`_fin_group_limits`); the data alone gave 1e-12 .. 1e3 the
+	# step of 1 .. 1e3.
+	data = _axes_group_extent(fig, root, who)
+	lower = data !== nothing && minimum(data) > 0 ? log10(minimum(data)) : nothing
+	upper = data !== nothing && maximum(data) > 0 ? log10(maximum(data)) : nothing
+	min_allowed, max_allowed = _fin_group_limits(layout.fields, root, _fin_match_members(layout, root, true))
+	min_allowed === nothing || (lower = min_allowed)
+	max_allowed === nothing || (upper = max_allowed)
+	(lower === nothing || upper === nothing) && return 1.0
+	return abs(upper - lower)
 end
 
 """

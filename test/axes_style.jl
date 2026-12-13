@@ -243,6 +243,19 @@ end
 	big = plot_scatter([1, 2], [1e-160, 1e160]; yscale = "log")
 	yticks!(big, :decades)
 	@test _a_ax(big, :yaxis, :dtick) == 40
+	# A one-sided limit fixes the end plotly.js starts (or stops) the axis
+	# at: the preset counts the decades from there. It counted the data
+	# only, so `xrange!(f, (1e-12, nothing))` on data 1..1e3 labelled all 15
+	# decades where the two-sided range labels every other one.
+	for (limit, data) in (((1e-12, nothing), [1.0, 1e3]), ((nothing, 1e15), [1.0, 10.0]))
+		one = plot_scatter(data, [1.0, 2.0]; xscale = "log")
+		xrange!(one, limit)
+		xticks!(one, :decades)
+		two = plot_scatter(data, [1.0, 2.0]; xscale = "log")
+		xrange!(two, (something(limit[1], data[1]), something(limit[2], data[2])))
+		xticks!(two, :decades)
+		@test _a_ax(one, :xaxis, :dtick) == _a_ax(two, :xaxis, :dtick) == 2
+	end
 	# subs labels use one power format.
 	sub = plot_scatter(10.0 .^ (-3:3), 10.0 .^ (-2:4); yscale = "log")
 	yticks!(sub; subs = (1, 2, 5))

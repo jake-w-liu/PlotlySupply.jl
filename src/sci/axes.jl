@@ -1097,8 +1097,10 @@ Only that axis changes (other cells keep their ticks).
     Every decade is labelled up to 8 decades; a longer axis labels every
     k-th decade, k = ceil(n/8), and the minor ticks mark the decades in
     between (on ≤ 8 decades they mark 2..9). n is taken from the explicit
-    axis range, else from the data on the axis, when the call runs: call it
-    again after changing the range a lot. Writes `tickmode = "linear"`,
+    axis range, else from the data on the axis, with a one-sided limit
+    (`xrange!(fig, (1e-12, nothing))`) in place of the end it fixes, when
+    the call runs: call it again after changing the range a lot. Writes
+    `tickmode = "linear"`,
     `tick0 = 0`, `dtick = k`, `exponentformat = "power"` (or the
     `exponentformat` keyword) and `minor` (`dtick` `"D1"` or 1; `minor =
     false` omits it). A d3 `format` set earlier still takes precedence.
