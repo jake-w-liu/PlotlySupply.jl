@@ -364,9 +364,9 @@ _fin_values_extent(values::AbstractArray{<:Base.IEEEFloat}, islog::Bool) =
 
 # Data extent of a scatter-type trace: its finite coordinates (positive ones
 # on a log axis, as plotly drops the rest), the implicit `x0 + i dx`
-# coordinates, and 0 for `fill = "tozerox"/"tozeroy"`. Error bars extend the
-# data in a way not computed here.
-function _fin_scatter_extent(fields, letter::Char, islog::Bool)
+# coordinates, and 0 for `fill = "tozerox"/"tozeroy"` (`tozero = false`
+# leaves the 0 out). Error bars extend the data in a way not computed here.
+function _fin_scatter_extent(fields, letter::Char, islog::Bool; tozero::Bool = true)
 	error_bars = get(fields, Symbol("error_", letter), nothing)
 	_is_layout_mapping(error_bars) && _cmn_mapping_get(error_bars, :visible) !== false &&
 		return :unsupported
@@ -378,11 +378,58 @@ function _fin_scatter_extent(fields, letter::Char, islog::Bool)
 	extent = _fin_values_extent(values, islog)
 	extent isa Tuple || return extent
 	lo, hi = extent
-	if !islog && _fin_string(get(fields, :fill, nothing)) == "tozero$(letter)"
+	if tozero && !islog && _fin_string(get(fields, :fill, nothing)) == "tozero$(letter)"
 		lo = min(lo, 0.0)
 		hi = max(hi, 0.0)
 	end
 	return (lo, hi)
+end
+
+# How plotly.js 2.35.2 pads the autorange of a scatter trace along `letter`
+# (scatter/calc.js calcAxisExpansion, also for scattergl): `:padded` (its
+# extremes get 5 % of the axis length), `:tozero` (padded, while the 0 a
+# fill to zero reaches gets none) or `:tight`. x is padded with markers,
+# text or visible y error bars, unless the trace fills to y; y is padded
+# unless it fills to x. A fill to the next trace is taken for padded (plotly
+# pads it to zero for the first trace of a group).
+function _fin_scatter_padding(fields, letter::Char)
+	fill = something(_fin_string(get(fields, :fill, nothing)), "none")
+	if letter == 'x'
+		fill == "tozerox" && return :tozero
+		fill == "tonextx" && return :padded
+		errors = get(fields, :error_y, nothing)
+		_is_layout_mapping(errors) && _cmn_mapping_get(errors, :visible) !== false && return :padded
+		fill in ("tonexty", "tozeroy") && return :tight
+		mode = _fin_scatter_mode(fields)
+		return occursin("markers", mode) || occursin("text", mode) ? :padded : :tight
+	end
+	fill in ("tonextx", "tozerox") && return :tight
+	return fill == "tozeroy" ? :tozero : :padded
+end
+
+# The `mode` of a scatter trace as plotly.js 2.35.2 defaults it: lines and
+# markers for fewer than 20 points (scatter PTS_LINESONLY), lines from 20
+# points or in a stack group.
+function _fin_scatter_mode(fields)
+	mode = _fin_string(get(fields, :mode, nothing))
+	mode === nothing || return mode
+	_fin_string(get(fields, :stackgroup, nothing)) in (nothing, "") || return "lines"
+	points = get(fields, :y, get(fields, :x, nothing))
+	n = points isa AbstractVector || points isa Tuple ? length(points) : 0
+	return n < 20 ? "lines+markers" : "lines"
+end
+
+# The part of `extent` (the drawn extent of `trace` along `letter`) whose
+# ends plotly.js pads in an autorange (`_fin_scatter_padding`), or
+# `nothing`: heatmaps, contours, images and line scatters along x are tight.
+function _fin_trace_padded_extent(trace::GenericTrace, letter::Char, islog::Bool, extent)
+	extent isa Tuple || return nothing
+	_fin_trace_type(trace) in ("scatter", "scattergl") || return nothing
+	padding = _fin_scatter_padding(trace.fields, letter)
+	padding === :tight && return nothing
+	padding === :tozero || return extent
+	data = _fin_scatter_extent(trace.fields, letter, islog; tozero = false)
+	return data isa Tuple ? data : nothing
 end
 
 function _fin_trace_extent(trace::GenericTrace, letter::Char, islog::Bool)
@@ -457,6 +504,11 @@ mutable struct _FinAxisAcc
 	# extent of every other overlay.
 	alo::Float64
 	ahi::Float64
+	# Extent of the traces plotly.js pads in an autorange
+	# (`_fin_trace_padded_extent`; data units): `_fin_shown_range` pads
+	# only these ends.
+	plo::Float64
+	phi::Float64
 	scanned::Bool
 	# Quiver/streamline glyphs on the axis (traces carrying an anchor extent,
 	# D16): a group of glyphs without a field is padded on both sides (D13).
@@ -464,7 +516,7 @@ mutable struct _FinAxisAcc
 	# (index in `p.data`, field kind) of the visible traces on the axis.
 	traces::Vector{Tuple{Int, Union{Nothing, Symbol}}}
 end
-_FinAxisAcc() = _FinAxisAcc(false, false, false, nothing, Inf, -Inf, Inf, -Inf, Inf, -Inf, true, false,
+_FinAxisAcc() = _FinAxisAcc(false, false, false, nothing, Inf, -Inf, Inf, -Inf, Inf, -Inf, Inf, -Inf, true, false,
 	Tuple{Int, Union{Nothing, Symbol}}[])
 
 # `extent` is the drawn extent, `anchor` the extent of the anchor points.
@@ -561,7 +613,7 @@ function _fin_collect_axes(p::Plot)
 		for (letter, key) in (('x', xkey), ('y', ykey))
 			key === nothing && continue
 			acc = get!(accs, key) do
-				_FinAxisAcc(false, false, false, nothing, Inf, -Inf, Inf, -Inf, Inf, -Inf, false, false,
+				_FinAxisAcc(false, false, false, nothing, Inf, -Inf, Inf, -Inf, Inf, -Inf, Inf, -Inf, false, false,
 					Tuple{Int, Union{Nothing, Symbol}}[])
 			end
 			kind === :tight && (acc.tight = true)
@@ -593,6 +645,11 @@ function _fin_scan_axis!(p::Plot, key::Symbol, acc::_FinAxisAcc)
 		anchor = kind === nothing ? _fin_anchor_extent(trace, letter, islog) : nothing
 		_fin_acc_extend!(acc, extent, kind !== nothing, anchor === nothing ? extent : anchor)
 		acc.unsupported && return acc
+		padded = _fin_trace_padded_extent(trace, letter, islog, extent)
+		if padded !== nothing
+			acc.plo = min(acc.plo, padded[1])
+			acc.phi = max(acc.phi, padded[2])
+		end
 	end
 	_fin_acc_extend!(acc, _fin_layout_item_extent(layout, _fin_axis_ref(key), letter, islog))
 	return acc
@@ -1262,10 +1319,12 @@ _fin_automargin(axis) = (v = _cmn_mapping_get(axis, :automargin);
 	v === true || (v isa AbstractString && !isempty(v) && v != "false"))
 
 # [lo, hi] in l-units shown by an axis: its fixed range, the sticky clip, or
-# the data extent of its `matches` group padded by `pad` of the extent on
-# each side (plotly's autorange padding), with the group's one-sided limits;
-# `nothing` when unknown. plotly.js 2.35.2 autoranges a group over the data
-# of all its members (axes.js `concatExtremes`), so a row of shared log axes
+# the data extent of its `matches` group, the ends of the traces plotly
+# pads (`_fin_trace_padded_extent`) padded by `pad` of the extent, with the
+# group's one-sided limits; `nothing` when unknown. plotly.js 2.35.2
+# autoranges a line scatter along x without padding (x = 1:5 drawn as a
+# line spans [1, 5]; every extent used to be padded). It autoranges a group
+# over the data of all its members (axes.js `concatExtremes`), so a row of shared log axes
 # on 1..10 under a row on 1e-6..1e6 is drawn over those 13 decades too, and
 # puts the `autorangeoptions.minallowed`/`maxallowed` of a one-sided limit
 # (D11) in place of the padded end (`applyAutorangeOptions`):
@@ -1291,20 +1350,28 @@ function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN
 	end
 	members = _fin_match_members(layout, root, islog)
 	lo, hi = Inf, -Inf
+	plo, phi = Inf, -Inf
 	for m in members
 		acc = get(accs, m, nothing)
 		acc === nothing && continue
 		lo = min(lo, acc.lo)
 		hi = max(hi, acc.hi)
+		plo = min(plo, acc.plo)
+		phi = max(phi, acc.phi)
 	end
 	lo < hi || return nothing
 	islog && lo <= 0 && return nothing
-	lo, hi = islog ? (log10(lo), log10(hi)) : (lo, hi)
-	# plotly.js pads the autorange of padded traces (scatter, bars) by 5 % of
-	# the axis length on each side, which can add a longer tick label (data
-	# up to 975 shows a "1000" tick).
+	l(v) = islog ? log10(v) : v
+	lo, hi = l(lo), l(hi)
+	# plotly.js pads the extremes of padded traces (markers, text) by 5 % of
+	# the axis length, which can add a longer tick label (marker data up to
+	# 975 shows a "1000" tick); a padded extreme inside the others' extent
+	# adds nothing.
 	margin = pad * (hi - lo)
-	lo, hi = lo - margin, hi + margin
+	if plo <= phi && !(islog && plo <= 0)
+		lo = min(lo, l(plo) - margin)
+		hi = max(hi, l(phi) + margin)
+	end
 	lower, upper = _fin_group_limits(fields, root, members)
 	lower === nothing || (lo = lower)
 	upper === nothing || (hi = upper)

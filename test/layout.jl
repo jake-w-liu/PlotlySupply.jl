@@ -1393,6 +1393,41 @@ end
     end
 end
 
+@testset "the range estimate pads the traces plotly.js pads" begin
+    # plotly.js 2.35.2 (scatter calcAxisExpansion) pads the x extremes of a
+    # scatter only with markers, text or y error bars, and its y extremes
+    # unless it fills to x; heatmaps are tight. Every extent was padded by
+    # 5 %: x = 1:5 drawn as a line, which plotly.js ranges to [1, 5], was
+    # estimated at [0.8, 5.2].
+    shown(f, key) = (p = _lplot(f); _LY._fin_shown_range(p.layout, key, _LY._fin_collect_axes(p)))
+    y = [1.0, 4.0, 9.0, 16.0, 25.0]
+    line = plot_scatter(1:5, y; mode = "lines")
+    @test shown(line, :xaxis) == (1.0, 5.0)
+    @test all(shown(line, :yaxis) .≈ (-0.2, 26.2))
+    for mode in ("markers", "lines+markers", "text")
+        @test all(shown(plot_scatter(1:5, y; mode, text = string.(1:5)), :xaxis) .≈ (0.8, 5.2))
+    end
+    # y error bars pad x; a fill to zero x pads the data end but not 0, and
+    # leaves y tight
+    errs = plot_scatter(1:5, y; mode = "lines", error_y = fill(1.0, 5))
+    @test all(shown(errs, :xaxis) .≈ (0.8, 5.2))
+    filled = plot_scatter(1:5, y; mode = "lines")
+    restyle!(filled, 1; fill = "tozerox")
+    @test all(shown(filled, :xaxis) .≈ (0.0, 5.25)) && shown(filled, :yaxis) == (1.0, 25.0)
+    # plotly's default mode: lines and markers below 20 points, lines from 20
+    few = Plot(scatter(x = 1:5, y = y))
+    many = Plot(scatter(x = 1:20, y = collect(1.0:20.0)))
+    @test all(shown(few, :xaxis) .≈ (0.8, 5.2)) && shown(many, :xaxis) == (1.0, 20.0)
+    # a padded trace pads only its own extremes: markers inside a line's span
+    mixed = plot_scatter(1:5, y; mode = "lines")
+    plot_scatter!(mixed, [2.0, 3.0], [5.0, 6.0]; mode = "markers")
+    @test shown(mixed, :xaxis) == (1.0, 5.0)
+    # what the tick-label estimate counts: a line up to 975 shows no "1000"
+    up = plot_scatter(collect(0.0:25.0:975.0), collect(1.0:40.0); mode = "lines")
+    lo, hi = shown(up, :xaxis)
+    @test hi == 975.0 && _LY._fin_tick_chars(_ax(up, :xaxis), lo, hi, 400.0, false, false) == 3
+end
+
 @testset "a thinned horizontal colorbar settles" begin
     # The thinning measures plotly's automatic labels ("0.15", "0.25"), also
     # while the bar holds the two values it wrote: measured on those, a pass
