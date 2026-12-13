@@ -7658,15 +7658,20 @@ end
 # the run reads them: the finalizer reads and writes attributes under Symbol
 # keys, so it ignored the caller's "range", fitted the axis and wrote its own
 # :range (a Dict{Any,Any} then held both, and the JSON two "range" keys). A
-# layout entry holding one is replaced by a Symbol-keyed copy, its nested
-# mappings with it (arrays and other values are kept as they are; a Symbol
-# key beside the same String one wins); the template and `meta` are left as
-# they are. Returns whether it replaced anything.
+# layout entry the finalizer fits (`_FIN_SYMBOL_KEY_ENTRY`: Cartesian axes,
+# legends, colour axes, the margin, title and font) holding one is replaced
+# by a Symbol-keyed copy, its nested mappings with it (arrays and other
+# values are kept as they are; a Symbol key beside the same String one
+# wins). Other entries can hold data mappings keyed by Strings (a Mapbox
+# style object) and are left as they are. Returns whether it replaced
+# anything.
+const _FIN_SYMBOL_KEY_ENTRY = r"^(?:(?:xaxis|yaxis|legend|coloraxis)\d*|margin|title|font)$"
+
 function _fin_symbol_keys!(layout::Layout)
 	fields = layout.fields
 	changed = false
 	for key in collect(keys(fields))
-		(key === :template || key === :meta) && continue
+		occursin(_FIN_SYMBOL_KEY_ENTRY, String(key)) || continue
 		value = fields[key]
 		_fin_has_string_keys(value) || continue
 		fields[key] = _fin_with_symbol_keys(value)
