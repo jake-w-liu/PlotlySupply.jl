@@ -7592,6 +7592,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	p = ctx.p
 	# `strict` is the append-only fast path (`_transactional_high_level_plot_mutation!`).
 	strict && _fin_own_meta!(p.layout)
+	keyed = _fin_symbol_keys!(p.layout)
 	records = _fin_owned_meta_snapshot(p.layout)
 	hosts_written = ctx.sf !== nothing && _fin_sync_inset_hosts!(p.layout, ctx.insets)
 	updates = _fin_match_group_updates(p.layout, p.data)
@@ -7649,7 +7650,50 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# M5: 3-D scenes are framed for the final domains and margins, at the
 	# export size when there is one (scene3d.jl; layout writes only).
 	_s3_finalize_scenes!(p, ctx.size) && (wrote = true)
-	return wrote || hosts_written || !isequal(records, _fin_owned_meta_snapshot(p.layout))
+	return wrote || hosts_written || keyed || !isequal(records, _fin_owned_meta_snapshot(p.layout))
+end
+
+# Attribute mappings of the caller's keyed by Strings (`relayout!(fig,
+# Dict(:xaxis => Dict("range" => [0, 1])))`) are made Symbol-keyed before
+# the run reads them: the finalizer reads and writes attributes under Symbol
+# keys, so it ignored the caller's "range", fitted the axis and wrote its own
+# :range (a Dict{Any,Any} then held both, and the JSON two "range" keys). A
+# layout entry holding one is replaced by a Symbol-keyed copy, its nested
+# mappings with it (arrays and other values are kept as they are; a Symbol
+# key beside the same String one wins); the template and `meta` are left as
+# they are. Returns whether it replaced anything.
+function _fin_symbol_keys!(layout::Layout)
+	fields = layout.fields
+	changed = false
+	for key in collect(keys(fields))
+		(key === :template || key === :meta) && continue
+		value = fields[key]
+		_fin_has_string_keys(value) || continue
+		fields[key] = _fin_with_symbol_keys(value)
+		changed = true
+	end
+	return changed
+end
+
+_fin_has_string_keys(x) = false
+_fin_has_string_keys(x::PlotlyBase.PlotlyAttribute) = _fin_has_string_keys(x.fields)
+_fin_has_string_keys(x::AbstractDict) =
+	any(k -> k isa AbstractString, keys(x)) || any(_fin_has_string_keys, values(x))
+
+_fin_with_symbol_keys(x) = x
+_fin_with_symbol_keys(x::PlotlyBase.PlotlyAttribute) =
+	_fin_has_string_keys(x) ? PlotlyBase.attr(; _fin_with_symbol_keys(x.fields)...) : x
+function _fin_with_symbol_keys(x::AbstractDict)
+	_fin_has_string_keys(x) || return x
+	out = Dict{Symbol, Any}()
+	for (k, v) in x
+		k isa AbstractString && (out[Symbol(k)] = _fin_with_symbol_keys(v))
+	end
+	for (k, v) in x
+		k isa AbstractString && continue
+		out[k isa Symbol ? k : Symbol(string(k))] = _fin_with_symbol_keys(v)
+	end
+	return out
 end
 
 # The finalizer's records in `layout.meta` (`plotlysupply:` keys), copied:

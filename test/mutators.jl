@@ -569,6 +569,23 @@ end
     PlotlySupply._finalize_figure!(bars)
     @test only(bars.layout[:yaxis][:autorangeoptions][:include]) > 100 && bars.layout[:yaxis][:title][:text] == "count"
     @test PlotlySupply._finalize_figure!(bars) === false
+    # The finalizer reads and writes attributes under Symbol keys: a String
+    # key of the caller's is read as its Symbol (the "range" given was
+    # ignored and the fit's range written; a Dict{Any,Any} then held both,
+    # and the JSON two "range" keys).
+    for given in (Dict("range" => [0, 1]), Dict{Any, Any}("range" => [0, 1]), Dict{Any, Any}("range" => [0, 1], :showgrid => true))
+        v = plot_heatmap(rand(4, 4); equalar = true)
+        relayout!(v, Dict(:xaxis => given))
+        plot_scatter!(v, [0.5], [0.5])
+        axis = v.layout.fields[:xaxis]
+        @test axis[:range] == [0, 1] && !any(k -> k isa AbstractString, keys(PlotlySupply._symbol_dict(axis)))
+        @test count("\"range\"", PlotlySupply.PlotlyBase.JSON.json(axis)) == 1
+        @test PlotlySupply._finalize_figure!(v) === false
+    end
+    w = plot_scatter(1:10, collect(1.0:10.0))
+    relayout!(w, Dict(:xaxis => Dict{Any, Any}("title" => join(fill("long", 40), " "))))
+    PlotlySupply._finalize_figure!(w)
+    @test count("\"title\"", PlotlySupply.PlotlyBase.JSON.json(w.layout.fields[:xaxis])) == 1
 end
 
 @testset "trace list verbs" begin
