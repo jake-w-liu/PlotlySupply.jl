@@ -1850,15 +1850,21 @@ end
 # `plotlysupply:figure:…`) re-placed for the margins plotly will draw with:
 # the paper `x`/`y` stay, the shifts become `f * (l + r) - l + dx` and
 # `f * (t + b) - b + dy` (`_figure_annotations_place!`'s rule) with the plan's
-# margins raised by the margin updates of this pass. A figure whose margins
-# change later is re-placed by the next pass.
+# margins raised by the margin updates of this pass, as far as the plot keeps
+# its least size (`_fin_cap_margin_sum!`, which caps them before they are
+# written: placed for the uncapped margin, a caption under labels deeper than
+# the figure moved between two places within every finalize). A figure whose
+# margins change later is re-placed by the next pass.
 function _lt_place_figure_annotations!(plan)
 	existing = plan.annotations === nothing ? get(plan.layout.fields, :annotations, nothing) : plan.annotations
 	existing isa AbstractVector || return nothing
 	any(item -> _figure_annotation_spec(item) !== nothing, existing) || return nothing
 	_room_margin_updates!(plan)
+	margins = Dict{Symbol, Any}(k => v for (k, v) in plan.updates if k in (:margin_l, :margin_r, :margin_t, :margin_b))
+	_fin_cap_margin_sum!(plan.layout, margins, plan.W, plan.H; owned = _room_owned_margins(plan.layout),
+		need = _fin_bar_plot_needs(plan.bars[1], plan.layout))
 	final(letter) = begin
-		queued = get(plan.updates, Symbol(:margin_, letter), nothing)
+		queued = get(margins, Symbol(:margin_, letter), nothing)
 		have = Float64(getfield(plan.margins, letter))
 		_fin_isfinite_real(queued) ? max(have, Float64(queued)) : have
 	end

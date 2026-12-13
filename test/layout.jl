@@ -24,6 +24,69 @@ _err(f) = try f(); nothing catch e; e end
 _names(fig) = [string(get(_lf(a), :name, "")) for a in get(_lay(fig), :annotations, Any[])]
 _annotation(fig, name) = _lf(only(a for a in _lay(fig)[:annotations] if get(_lf(a), :name, "") == name))
 
+# Boxes ([left, top, right, bottom], px of the layout) of the visible elements
+# of `fig`'s SVG export (`width` x `height` px, the layout size by default)
+# that match each CSS selector of `selectors` (name => selector), measured by
+# the export renderer: where plotly.js draws a decoration, which the layout
+# alone cannot show. The plot area of each Cartesian subplot comes as
+# "plotarea:<subplot>" ("plotarea:xy", "plotarea:x2y2", ...).
+const _SVG_BOXES_JS = raw"""
+(async function(svgText, W, H, selectors) {
+  const host = document.createElement('div');
+  host.style.position = 'absolute'; host.style.left = '0px'; host.style.top = '0px';
+  host.innerHTML = svgText; document.body.appendChild(host);
+  try {
+    const svg = host.querySelector('svg');
+    svg.setAttribute('width', W); svg.setAttribute('height', H);
+    await new Promise(r => setTimeout(r, 50));
+    const R = svg.getBoundingClientRect();
+    const sx = W / R.width, sy = H / R.height;
+    const visible = el => {
+      for (let e = el; e && e !== svg; e = e.parentElement) {
+        const cs = window.getComputedStyle(e);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+      }
+      return true;
+    };
+    const out = {};
+    for (const name in selectors) {
+      out[name] = [];
+      svg.querySelectorAll(selectors[name]).forEach(el => {
+        if (!visible(el)) return;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return;
+        out[name].push([(r.left - R.left) * sx, (r.top - R.top) * sy, (r.right - R.left) * sx, (r.bottom - R.top) * sy]);
+      });
+    }
+    // The plot areas of the Cartesian subplots ("plotarea:xy", "plotarea:x2y2", ...):
+    // the clip rectangle of each subplot's plot group, where it is translated to.
+    svg.querySelectorAll('g.overplot > g').forEach(g => {
+      const m = /translate\(([-0-9.e]+),\s*([-0-9.e]+)\)/.exec(g.getAttribute('transform') || '');
+      const cp = (g.getAttribute('clip-path') || '').match(/#([^)'"]+)/);
+      if (!m || !cp) return;
+      const rect = svg.querySelector('clipPath[id="' + cp[1] + '"] rect');
+      if (!rect) return;
+      const x0 = parseFloat(m[1]), y0 = parseFloat(m[2]);
+      out['plotarea:' + g.getAttribute('class')] = [[x0, y0, x0 + parseFloat(rect.getAttribute('width')),
+        y0 + parseFloat(rect.getAttribute('height'))]];
+    });
+    return out;
+  } finally { host.remove(); }
+})
+"""
+function _svg_boxes(fig, selectors::AbstractDict; width = nothing, height = nothing)
+    W = something(width, get(_lay(fig), :width, 700))
+    H = something(height, get(_lay(fig), :height, 500))
+    svg = String(width === nothing ? savefig(fig; format = "svg") : savefig(fig; format = "svg", width, height))
+    js = _SVG_BOXES_JS * "(" * JSON.json(svg) * ", $(W), $(H), " * JSON.json(selectors) * ")"
+    found = _LY._with_export_window() do ec, app, win, divid
+        _LY._ec_run(ec, win, js)
+    end
+    return Dict(String(k) => [Float64.(b) for b in v] for (k, v) in found)
+end
+# Whether boxes `a` and `b` overlap by more than `tol` px in both directions.
+_boxes_overlap(a, b; tol = 0.5) = min(a[3], b[3]) - max(a[1], b[1]) > tol && min(a[4], b[4]) - max(a[2], b[2]) > tol
+
 function _title_text(axis)
     t = get(_lf(axis), :title, nothing)
     t isa AbstractString && return t
@@ -196,6 +259,20 @@ end
     @test yt[:xanchor] == "right" && yt[:xshift] < -20
     @test xt[:yanchor] == "top" && xt[:yshift] < -15
     @test _margin(g, :l) > -yt[:xshift] && _margin(g, :b) > -xt[:yshift]
+    # They are named so that a user can move them: a title the user moved
+    # stays where they put it (a `yshift` of theirs was reset on every
+    # finalize), one they did not move follows the figure.
+    anns = collect(Any, _lay(g)[:annotations])
+    i = findfirst(==("plotlysupply:x_title"), _names(g))
+    moved = _lf(anns[i]) isa AbstractDict ? copy(_lf(anns[i])) : Dict{Symbol, Any}(_lf(anns[i]))
+    moved[:yshift] = -60
+    anns[i] = attr(; moved...)
+    relayout!(g; annotations = anns)
+    figsize!(g, 520, 380)
+    ylabel!(g, "y (units)"; row = 1, col = 1)
+    @test _annotation(g, "plotlysupply:x_title")[:yshift] == -60
+    @test _annotation(g, "plotlysupply:y_title")[:xshift] < yt[:xshift] - 10
+    @test _settled(g)
 end
 
 # ---------------------------------------------------------------------------
@@ -511,6 +588,115 @@ end
     @test only(PlotlySupply._fin_insets(sf.plot, nothing)).col == 2
 end
 
+@testset "Turned x tick labels keep the decorations below them clear" begin
+    # The room below an x axis counted one level line of tick labels, so
+    # decorations placed there ran into labels turned by `xticks!(...; angle)`
+    # or by plotly's automatic turn of overlapping labels (30 deg, or 90 deg
+    # when the ticks are too close for 30), and into the axis title below them.
+    sel = Dict("tick" => "g.xtick text", "title" => "g.g-xtitle", "bar" => "g.colorbar rect.cbfill",
+        "bartitle" => "g.colorbar g.cbtitle", "note" => "g.annotation")
+    clear(boxes, a, b) = !any(_boxes_overlap(p, q) for p in boxes[a], q in boxes[b])
+    z = [sin(i / 2) * cos(j / 2) for i in 1:10, j in 1:5]
+    bar = plot_heatmap(collect(0.0125:0.0001:0.0134), collect(1.0:5.0), z; xlabel = "position (m)")
+    xticks!(bar; angle = 90, format = ".5f")
+    colorbar!(bar; side = :bottom, title = "level")
+    boxes = _svg_boxes(bar, sel)
+    @test !isempty(boxes["tick"]) && length(boxes["bar"]) == 1
+    @test all(clear(boxes, a, b) for a in ("tick", "title"), b in ("bar", "bartitle"))
+    @test _settled(bar)
+
+    x = collect(range(0.0, 1.0; length = 21))
+    note = plot_scatter(x .* 1e-3 .+ 0.0125, x .^ 2; xlabel = "position (m)", ylabel = "y")
+    xticks!(note; angle = 90, format = ".5f")
+    annotate!(note, 0.5, 0.0, "Source: simulation"; coords = :figure, showarrow = false, anchor = :bottom)
+    boxes = _svg_boxes(note, sel)
+    @test length(boxes["note"]) == 1 && clear(boxes, "note", "tick") && clear(boxes, "note", "title")
+    @test _settled(note)
+
+    grid = subplots(2, 1; sync = false)
+    plot_scatter!(grid, x .* 1e-3 .+ 0.0125, x .^ 2; row = 1, col = 1, xlabel = "position (m)", ylabel = "y")
+    plot_scatter!(grid, x, x .^ 2; row = 2, col = 1, xlabel = "x", ylabel = "y")
+    xticks!(grid; row = 1, col = 1, angle = 90, format = ".5f")
+    title!(grid, "Lower panel"; row = 2, col = 1)
+    boxes = _svg_boxes(grid, sel)
+    upper = filter(b -> b[2] < boxes["plotarea:x2y2"][1][2], boxes["title"])
+    @test length(upper) == 1 && !_boxes_overlap(upper[1], boxes["plotarea:x2y2"][1])
+    @test !any(_boxes_overlap(upper[1], n) for n in boxes["note"])
+    @test !any(_boxes_overlap(t, boxes["plotarea:x2y2"][1]) for t in boxes["tick"])
+    @test _settled(grid)
+
+    # Long category names that plotly turns by itself.
+    cats = ["category number $k with a long name" for k in 1:6]
+    auto = with_style(:ieee) do
+        f = plot_bar(cats, collect(1.0:6.0); xlabel = "category", ylabel = "value")
+        annotate!(f, 0.5, 0.0, "Source: survey data"; coords = :figure, showarrow = false, anchor = :bottom)
+        f
+    end
+    boxes = _svg_boxes(auto, sel)
+    @test length(boxes["note"]) == 1 && clear(boxes, "note", "tick") && clear(boxes, "note", "title")
+    @test _settled(auto)
+end
+
+@testset "Turned x tick labels are counted as deep as plotly.js draws them" begin
+    # plotly.js sets the baseline of an x tick label beyond the ticks by a
+    # share of the font size that depends on the side and on an explicit
+    # tickangle of ±90, and turns the label about the point half a font size
+    # above it: its own 90 deg turn reaches 0.5 font sizes further than an
+    # explicit 90 deg one (the room counted 3 px too little below a bottom
+    # axis at 12 px, 5 px above a top one, and 3 px too much for an explicit
+    # 90 deg). Category names are measured, so the room is compared with the
+    # labels drawn in the export.
+    cases = ((:auto, 90), (:auto, 30), (:explicit, 90), (:explicit, -90), (:explicit, 45))
+    for side in ("bottom", "top"), (kind, angle) in cases
+        if kind === :auto
+            names = angle == 90 ? ["c$k" for k in 1:12] : ["label $k" for k in 1:6]
+            fig = plot_bar(names, collect(1.0:length(names)); xlabel = "category")
+            figsize!(fig, angle == 90 ? 196 : 316, 300)
+        else
+            fig = plot_bar(["label $k" for k in 1:4], collect(1.0:4.0); xlabel = "category")
+            xticks!(fig; angle)
+        end
+        relayout!(fig; xaxis_side = side)
+        boxes = _svg_boxes(fig, Dict("tick" => "g.xtick text"))
+        area = boxes["plotarea:xy"][1]
+        drawn = side == "bottom" ? maximum(b[4] for b in boxes["tick"]) - area[4] :
+            area[2] - minimum(b[2] for b in boxes["tick"])
+        layout = _lplot(fig).layout
+        plan = _LY._room_plan(fig)
+        dom = _LY._fin_domain(layout, :xaxis)
+        turned = _LY._fin_x_turned_labels_px(layout, :xaxis, plan.accs, (dom[2] - dom[1]) * plan.Wp)
+        @test turned !== nothing
+        counted = something(turned, 0.0) + _LY._fin_tick_len(_ax(fig, :xaxis))
+        # The names are measured within about 1 px of the drawn text.
+        @test abs(counted - drawn) <= 1.5
+    end
+end
+
+@testset "An equal-aspect inset is fitted inside its host's fitted box" begin
+    # An inset that is itself fitted for equal aspect keeps the fractions of
+    # its host's plot box it was made with: it was fitted to the paper
+    # rectangle of its creation, which an equal-aspect host fitted at
+    # another size leaves (above the host's top edge at 700 x 500 px, about
+    # 100 px above it at 400 x 800).
+    sf = subplots(1, 1; sync = false)
+    plot_heatmap!(sf, collect(1.0:40), collect(1.0:20), [sin(a / 7) * cos(b / 5) for a in 1:40, b in 1:20];
+        equalar = true)
+    k = inset!(sf, (0.6, 0.6, 0.35, 0.35))
+    plot_heatmap!(sf, collect(1.0:10), collect(1.0:10), [a * b for a in 1:10, b in 1:10];
+        inset = k, equalar = true, showscale = false)
+    ix, iy = sf.insets[k].xkey, sf.insets[k].ykey
+    inside(lo, hi, f) = (lo + f[1] * (hi - lo), lo + f[2] * (hi - lo))
+    for size in (nothing, (400, 800), (700, 500))
+        size === nothing || figsize!(sf, size...)
+        hy = _dom(sf, :yaxis)
+        # The square inset fills the height of its rectangle (0.35 of a box
+        # twice as wide as tall) at the host's fractions 0.6 .. 0.95.
+        @test _dom(sf, iy) ≈ collect(inside(hy..., (0.6, 0.95))) atol = 1e-6
+        @test _dom(sf, ix)[1] > _dom(sf, :xaxis)[1] && _dom(sf, ix)[2] < _dom(sf, :xaxis)[2]
+        @test _settled(sf)
+    end
+end
+
 @testset "Resizing keeps room for axes after decorations raise both margins" begin
     x = range(0, 1; length = 12)
     ys = [[sin(4t + i) + 0.3i * t + 3i for t in x] for i in 1:3]
@@ -628,6 +814,51 @@ end
         bar = _lf(_lf(sf.plot.layout.fields[:coloraxis])[:colorbar])
         @test bar[:y] < min(_dom(sf, :yaxis)[1], _dom(sf, :yaxis6)[1])
     end
+end
+
+@testset "A small figure keeps the plot its colorbars need" begin
+    # plotly.js draws a colorbar `len` of the plot height less its pads and a
+    # title above or below it (its height + 5 px), and fails the whole draw
+    # for a bar left without length ("Something went wrong with axis
+    # scaling"): the default margins (60 + 50 px) left a 300 x 120 px heatmap
+    # a 10 px plot, too short for the title "c", and a 300 x 110 px one none.
+    z = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    for H in (100, 110, 120, 130), title in ("c", "", "two<br>lines")
+        f = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], z; colorbar_title = title)
+        figsize!(f, 300, H)
+        @test !isempty(savefig(f; format = "svg"))
+        @test _settled(f)
+    end
+    # A figure tall enough keeps its margins, and one made tall again gets
+    # back the margins lowered for it.
+    tall = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], z; colorbar_title = "c")
+    figsize!(tall, 300, 200)
+    @test (_margin(tall, :t), _margin(tall, :b)) == (60, 50)
+    figsize!(tall, 300, 120)
+    @test _margin(tall, :t) + _margin(tall, :b) < 110
+    figsize!(tall, 300, 200)
+    @test (_margin(tall, :t), _margin(tall, :b)) == (60, 50)
+    @test _settled(tall)
+end
+
+@testset "A hairline equal-aspect field over a bottom colorbar settles" begin
+    # A field 15000 times as wide as tall (its box under a px) with a long
+    # bar title below it: the free height was searched with the bottom margin
+    # the engine had raised for the height before (136 -> 128 -> 136 px on
+    # successive finalizes), and at a fixed height the field was fitted at one
+    # margin and not at the margin that fit wrote, which then gave it back
+    # (two states within every finalize).
+    z = [sin(i / 2) + cos(j / 3) for i in 1:5, j in 1:30]
+    f = with_style(:nature) do
+        h = plot_heatmap(collect(1.0:5.0) .* 1e5, collect(1.0:30.0), z; equalar = true,
+            xlabel = "\$x\$ (mm)", ylabel = "amplitude (V)")
+        colorbar!(h; side = :bottom, title = "normalised transmitted power through the device (a.u.)")
+        h
+    end
+    before = _json(f)
+    @test _settled(f)
+    @test _settled(f)
+    @test _json(f) == before
 end
 
 @testset "forwarded PlotlyBase verbs, purge! and window verbs on a SubplotFigure" begin
@@ -1258,6 +1489,29 @@ end
     end
 end
 
+@testset "a `matches` reference to a missing axis creates no axis" begin
+    # plotly.js drops a `matches` naming an axis that neither the layout nor a
+    # trace has: the axis stays its own group, keeps its tight field range,
+    # and no axis appears for the reference (the first finalize created
+    # `xaxis5`, the second one wrote its autorange).
+    fig = plot_heatmap(_HX, _HY, _HZ)
+    clip = _clip(fig, :xaxis)
+    relayout!(fig; xaxis_matches = "x5")
+    _LY._finalize_figure!(fig)
+    @test !haskey(_lay(fig), :xaxis5)
+    @test _clip(fig, :xaxis) == clip !== nothing
+    @test _settled(fig)
+    # Through a chain, the last axis that exists is the root.
+    sf = subplots(1, 2; sync = false)
+    plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 1)
+    plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 2)
+    relayout!(sf.plot; xaxis_matches = "x2", xaxis2_matches = "x7")
+    _LY._finalize_figure!(sf)
+    @test !haskey(_lay(sf), :xaxis7)
+    @test _clip(sf, :xaxis) == _clip(sf, :xaxis2) !== nothing
+    @test _settled(sf)
+end
+
 @testset "field axes are tight on the cell edges; overlays outside widen them" begin
     p = plot_heatmap(_HX, _HY, _HZ)
     @test _clip(p, :xaxis) == (-0.25, 4.25) && _clip(p, :yaxis) == (-0.25, 2.25)
@@ -1520,6 +1774,22 @@ end
         @test occursin("<br>", _title_text(_ax(row, k)))
     end
     @test _title_text(_ax(plot_scatter(xx, xx; xlabel = "x (m)"), :xaxis)) == "x (m)"
+    # Joined again, a title gives up only the standoff its wrap wrote: the
+    # user's own standoff of 10 px (the wrap's value) was removed with it.
+    words = join(fill("word", 30), " ")
+    standoff(f) = get(_lf(_ax(f, :xaxis)[:title]), :standoff, nothing)
+    own = plot_scatter(1:10, collect(1.0:10.0))
+    relayout!(own; xaxis_title = attr(text = words, standoff = 10))
+    figsize!(own, 300, 300)
+    @test occursin("<br>", _title_text(_ax(own, :xaxis))) && standoff(own) == 10
+    figsize!(own, 4000, 300)
+    @test _title_text(_ax(own, :xaxis)) == words && standoff(own) == 10
+    wrap = plot_scatter(1:10, collect(1.0:10.0); xlabel = words)
+    figsize!(wrap, 300, 300)
+    @test occursin("<br>", _title_text(_ax(wrap, :xaxis))) && standoff(wrap) == 10
+    figsize!(wrap, 4000, 300)
+    @test _title_text(_ax(wrap, :xaxis)) == words && standoff(wrap) === nothing
+    @test _settled(own) && _settled(wrap)
 
     # A y title in the gap between cells takes room from both columns alike;
     # figsize! re-solves that room for the new size.
@@ -1582,6 +1852,44 @@ end
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency f (Hz)"), :b) == 4
         @test _margin(plot_scatter(1:10, 1:10; xlabel = "frequency \$f\$ (Hz)"), :b) > 4
     end
+    # The "×10^k" label of a secondary y axis gets room above it too, and a
+    # label wider than its axis's tick labels gets room beside them: under
+    # the style's 4 px margins the first was drawn above the page, the
+    # second past its left edge.
+    big = 1e7 .* (1 .+ collect(1:10) ./ 10)
+    twin = with_style(:ieee) do
+        s = subplots(1, 1; sync = false, specs = fill(Spec(secondary_y = true), 1, 1))
+        plot_scatter!(s, 1:10, collect(1.0:10.0))
+        plot_scatter!(s, 1:10, big; secondary_y = true)
+        yticks!(s; offset = 7, secondary_y = true)
+        s
+    end
+    single = with_style(:ieee) do
+        s = subplots(1, 1; sync = false)
+        plot_scatter!(s, 1:10, big)
+        yticks!(s; offset = 7)
+        s
+    end
+    for f in (twin, single)
+        W, H = _lay(f)[:width], _lay(f)[:height]
+        boxes = _svg_boxes(f, Dict("label" => "g.annotation"))["label"]
+        @test length(boxes) == 1 && all(b -> b[1] >= 0 && b[2] >= 0 && b[3] <= W && b[4] <= H, boxes)
+        @test _settled(f)
+    end
+
+    # The left and right margins a parcoords trace needs are capped by the
+    # figure width: in a wide, short figure the first dimension title,
+    # centred on the first axis, was cut at the page edge (margin.l capped
+    # at 0.45 of the 200 px height).
+    dims = [attr(label = "Normalised absorption coefficient (1/m)", values = [1.0, 2.0, 3.0]),
+        attr(label = "b", values = [3.0, 2.0, 1.0])]
+    wide = Plot([PlotlyBase.GenericTrace("parcoords"; dimensions = dims)],
+        Layout(width = 800, height = 200, margin = attr(l = 4, r = 4, t = 4, b = 4)))
+    _LY._finalize_figure!(wide)
+    titles = _svg_boxes(wide, Dict("title" => "text.axis-title"))["title"]
+    @test length(titles) == 2 && all(b -> b[1] >= 0 && b[3] <= 800, titles)
+    @test _margin(wide, :l) > 0.45 * 200 && _settled(wide)
+
     # Decorations taller than a small figure still leave a usable plot height.
     big = with_style(:nature) do
         p = plot_scatter(1:5, [1.0, 2, 3, 2, 1]; legend = "a", ylabel = repeat("long left title ", 3),
