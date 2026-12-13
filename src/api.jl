@@ -1992,7 +1992,7 @@ const _LEGEND_TITLE_GAP = 10
 # its template sets one.
 const _PLOTLY_DEFAULT_MARGIN_T = 100
 # plotly.js default size of the root font (px) and the title-font factor
-# (`title.font.size` defaults to `round(1.4 × font.size)`).
+# (`title.font.size` defaults to `Math.round(1.4 × font.size)`, `_plotly_round`).
 const _PLOTLY_DEFAULT_FONT_SIZE = 12
 const _PLOTLY_TITLE_FONT_FACTOR = 1.4
 
@@ -2062,7 +2062,7 @@ function _legend_title_font_size(p::Plot, title::AbstractDict)
 	s === nothing || return s
 	root = _legend_real(get(_symbol_dict(get(p.layout.fields, :font, nothing)), :size, nothing))
 	root === nothing && (root = _legend_real(_legend_template_layout_value(p, (:font, :size))))
-	return round(_PLOTLY_TITLE_FONT_FACTOR * something(root, Float64(_PLOTLY_DEFAULT_FONT_SIZE)))
+	return _plotly_round(_PLOTLY_TITLE_FONT_FACTOR * something(root, Float64(_PLOTLY_DEFAULT_FONT_SIZE)))
 end
 
 """

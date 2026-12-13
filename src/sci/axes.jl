@@ -1647,15 +1647,15 @@ _axes_wants_title_gaps(layout::Layout) =
 	_fin_meta_get(layout, _AXES_TITLE_GAP_META_KEY) !== nothing
 
 # The size (px) plotly.js draws the title of axis `key` at: its own
-# `title.font.size`, the template's for the axis letter, else round(1.2 x)
-# the layout font size (plotly's `bigFont`).
+# `title.font.size`, the template's for the axis letter, else plotly's
+# `bigFont` of the layout font size (`_plotly_big_font`).
 function _axes_title_font_size(layout::Layout, key::Symbol, axis)
 	own = _cmn_mapping_get(_cmn_mapping_get(_cmn_mapping_get(axis, :title), :font), :size)
 	_fin_isfinite_real(own) && own > 0 && return Float64(own)
 	template_axis = _axes_template_entry(layout, String(key)[1] == 'x' ? :xaxis : :yaxis)
 	inherited = _cmn_mapping_get(_cmn_mapping_get(_cmn_mapping_get(template_axis, :title), :font), :size)
 	_fin_isfinite_real(inherited) && inherited > 0 && return Float64(inherited)
-	return Float64(round(_AXES_TITLE_FONT_FACTOR * _fin_font_size(layout)))
+	return _plotly_big_font(_fin_font_size(layout))
 end
 
 """
@@ -3486,9 +3486,9 @@ end
 # label baselines and title boxes at layout font sizes 8, 12 and 20): a text
 # box is 1.3 em per line (svg_text_utils LINE_SPACING); the axis title sits
 # `title.standoff` px (plotly_white sets 15) above the tick labels; an axis
-# title defaults to round(1.2 x) the layout font size, plotly's 5 px ticks.
+# title defaults to plotly's `bigFont` of the layout font size
+# (`_plotly_big_font`), plotly's 5 px ticks.
 const _AXES_LINE_HEIGHT_EM = 1.3
-const _AXES_TITLE_FONT_FACTOR = 1.2
 const _AXES_TITLE_STANDOFF = 15.0
 const _AXES_PLOTLY_TICKLEN = 5.0
 # Gap between the top axis title and the figure title placed above it.
@@ -3526,7 +3526,7 @@ function _axes_top_axis_depth(layout::Layout, axis::AbstractDict{Symbol})
 			_cmn_mapping_get(_cmn_mapping_get(title, :font), :size),
 			_axes_size(
 				_cmn_mapping_get(_cmn_mapping_get(template_title, :font), :size),
-				Float64(round(_AXES_TITLE_FONT_FACTOR * root)),
+				_plotly_big_font(root),
 			),
 		)
 		standoff = _axes_size(

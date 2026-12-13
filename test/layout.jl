@@ -1447,6 +1447,49 @@ end
     @test _LY._fin_log_label_chars(5, "none", 3.0) == 7 && _LY._fin_log_label_chars(5, "B", 3.0) == 4
 end
 
+@testset "default title sizes are rounded as plotly.js rounds them" begin
+    # plotly.js 2.35.2 draws a title that sets no size at Math.round(1.2 x)
+    # the size of its text (Lib.bigFont; a figure title at 1.4 x), which
+    # rounds a half up. The estimates rounded the half to even: over 8.75 px
+    # text a 10 px title, where plotly.js draws 11 px.
+    @test _LY._plotly_round(10.5) == 11 && _LY._plotly_round(11.5) == 12 && _LY._plotly_round(-2.5) == -2
+    @test _LY._plotly_big_font(8.75) == 11 && _LY._plotly_big_font(12) == 14
+    titled(size; kw...) = (f = plot_scatter(1:3, 1:3; xlabel = "\$x\$ title", ylabel = "y title", kw...);
+        relayout!(f; font_size = size); f)
+    auto = _lplot(titled(8.75)).layout
+    given = titled(8.75)
+    relayout!(given; xaxis_title_font_size = 11, yaxis_title_font_size = 11)
+    given = _lplot(given).layout
+    @test _LY._axes_title_font_size(auto, :xaxis, auto.fields[:xaxis]) == 11
+    # each estimate reads the default title as the 11 px one plotly.js draws
+    @test _LY._fin_title_push(auto.fields[:xaxis], 8.75) == _LY._fin_title_push(given.fields[:xaxis], 8.75)
+    @test _LY._room_y_title_overhang(auto, :yaxis) == _LY._room_y_title_overhang(given, :yaxis)
+    @test _LY._fin_math_xtitle_px(auto) == _LY._fin_math_xtitle_px(given) > 0
+    top(layout) = _LY._axes_top_axis_depth(layout, Dict{Symbol, Any}(:title => Dict{Symbol, Any}(:text => "t"), :side => "top"))
+    top11(layout) = _LY._axes_top_axis_depth(layout, Dict{Symbol, Any}(:title => Dict{Symbol, Any}(:text => "t",
+        :font => Dict{Symbol, Any}(:size => 11)), :side => "top"))
+    @test top(auto) == top11(auto)
+    # a colorbar title over 8.75 px tick labels
+    bar(size) = (h = plot_heatmap(rand(4, 4); colorbar_title = "intensity", width = 300, height = 300);
+        h.data[1][:colorbar_tickfont_size] = 8.75; size === nothing || (h.data[1][:colorbar_title_font_size] = size);
+        p = _lplot(h); _LY._fin_bar_plot_needs(_LY._fin_collect_bars(p, Any[])[1], p.layout))
+    @test bar(nothing) == bar(11)
+    # the figure title (1.4 x 7.5 = 10.5 -> 11) and the 3-D axis titles
+    figure = plot_scatter(1:3, 1:3; title = "T")
+    relayout!(figure; font_size = 7.5)
+    @test _LY._legend_title_font_size(_lplot(figure), Dict{Symbol, Any}()) == 11
+    scene = plot_scatter3d([1, 2], [1, 2], [1, 2])
+    relayout!(scene; font_size = 8.75)
+    @test _LY._s3_axis_labels(_lplot(scene), :scene)[1].title_size == 11
+    # a category axis puts one label per bigFont px of its tick font: 21
+    # categories on 210 px at 8.75 px take a step of two
+    cats = plot_bar(["c$(i)" for i in 1:21], ones(21))
+    relayout!(cats; xaxis_tickfont_size = 8.75)
+    p = _lplot(cats)
+    step = _LY._fin_x_label_set(p.layout, :xaxis, _LY._fin_collect_axes(p), 210.0, false)[2]
+    @test step ≈ 2 * 210 / 21
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with

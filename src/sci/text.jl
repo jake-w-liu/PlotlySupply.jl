@@ -2292,15 +2292,24 @@ function _legend_entry_font_family(p::Plot, box::AbstractDict)
 	return _text_scope_family()
 end
 
+# A number rounded as plotly.js rounds sizes: JavaScript's Math.round, which
+# rounds a half up (Julia's `round` takes it to the even neighbour).
+_plotly_round(x::Real) = Float64(round(x, RoundNearestTiesUp))
+
+# The size plotly.js 2.35.2 gives a title over text of `size` px when the
+# title sets none (`Lib.bigFont`: Math.round(1.2 × size); axis, colorbar,
+# legend and 3-D axis titles, and the categories per label of a category
+# axis): 8.75 px text gets an 11 px title, not the 10 px of rounding to even.
+_plotly_big_font(size::Real) = _plotly_round(1.2 * size)
+
 # Font size (px) of the title of legend box `box`: its own, else plotly.js's
 # default, the entry font enlarged by 1.2 and rounded (legend/defaults.js
-# `Lib.bigFont`: JavaScript's Math.round, which rounds a half up; 8.75 px
-# entries get an 11 px title, not the 10 px of rounding to even).
+# `Lib.bigFont`, `_plotly_big_font`).
 function _legend_title_size(p::Plot, box::AbstractDict)
 	title = _symbol_dict(get(box, :title, nothing))
 	own = _legend_real(get(_symbol_dict(get(title, :font, nothing)), :size, nothing))
 	(own === nothing || own <= 0) || return own
-	return Float64(round(1.2 * _legend_entry_font_size(p, box), RoundNearestTiesUp))
+	return _plotly_big_font(_legend_entry_font_size(p, box))
 end
 
 # Estimated px width of each entry of `indices` as plotly.js lays it out

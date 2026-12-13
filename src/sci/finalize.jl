@@ -1220,7 +1220,7 @@ end
 function _fin_title_push(mapping, font::Float64)
 	text = _fin_title_text(mapping)
 	isempty(text) && return 0.0
-	size = _fin_mapping_font_size(_cmn_mapping_get(mapping, :title), :font, round(1.2 * font))
+	size = _fin_mapping_font_size(_cmn_mapping_get(mapping, :title), :font, _plotly_big_font(font))
 	# Every further line of a multi-line title adds one line height, every
 	# further row of a math title `_FIN_MATH_ROW_EM` (what the patched
 	# plotly.js pushes for it, src/plotlyjs_compat_asset.jl `St`).
@@ -3020,7 +3020,7 @@ function _fin_bar_plot_needs(bars_by_area, layout::Layout)
 		vertical = _fin_bar_vertical(bar)
 		text = _cbar_title_text(bar)
 		title = get(bar, :title, nothing)
-		size = _fin_mapping_font_size(title, :font, round(1.2 * _fin_mapping_font_size(bar, :tickfont, font)))
+		size = _fin_mapping_font_size(title, :font, _plotly_big_font(_fin_mapping_font_size(bar, :tickfont, font)))
 		side = something(_fin_string(_cmn_mapping_get(title, :side)), vertical ? "top" : "right")
 		titled = text !== nothing && !isempty(text)
 		if vertical
@@ -3611,7 +3611,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		# other `$` text and styled titles are left as written.
 		math = occursin('$', plain)
 		(math ? _fin_math_title_words(plain) === nothing : occursin(_FIN_WRAP_MARKUP, plain)) && continue
-		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
+		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, _plotly_big_font(font))
 		vertical = String(key)[1] == 'y'
 		d = vertical ? _cmn_y_axis_domain(layout, key) : _fin_domain(layout, key)
 		centre = vertical ? m.b + (d[1] + d[2]) / 2 * Hp : m.l + (d[1] + d[2]) / 2 * Wp
@@ -4317,7 +4317,7 @@ function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turne
 		# label per `Lib.bigFont(f)` px, the step a whole number of categories.
 		dtick = _cmn_mapping_get(axis, :dtick)
 		step = _fin_isfinite_real(dtick) && dtick >= 1 ? floor(Float64(dtick)) :
-			max(ceil(n * round(1.2 * font) / max(len, 1.0)), 1.0)
+			max(ceil(n * _plotly_big_font(font) / max(len, 1.0)), 1.0)
 		return (width, step * len / n, font, 0.5 / n, true)
 	end
 	shown === nothing && return nothing
@@ -4772,7 +4772,7 @@ function _room_y_title_overhang(layout::Layout, ykey::Symbol)
 	standoff = _cmn_mapping_get(_cmn_mapping_get(axis, :title), :standoff)
 	_fin_isfinite_real(standoff) &&
 		get(_axes_title_gap_record(layout), String(ykey), (NaN, NaN))[1] == standoff && return 0.0
-	size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
+	size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, _plotly_big_font(font))
 	# The measured box is that of one line at plotly_white's 15 px standoff.
 	# Further lines and another standoff move the box and the push alike
 	# (D24: `_fin_title_push` counts both), so the overhang is the same: a
@@ -7544,7 +7544,7 @@ function _fin_math_xtitle_px(layout::Layout; pending::AbstractDict = Dict{Symbol
 		span = span isa AbstractVector && length(span) == 2 ? span : _fin_domain(layout, key)
 		plain = _fin_x_labels_px(layout, key; accs, len = Wp === nothing ? nothing : (span[2] - span[1]) * Wp)
 		plain > base || continue
-		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, round(1.2 * font))
+		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, _plotly_big_font(font))
 		need = max(need, plain + _FIN_MATH_XTITLE_EM * size + _FIN_MATH_XTITLE_PAD)
 	end
 	return need

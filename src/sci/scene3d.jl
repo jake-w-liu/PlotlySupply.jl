@@ -2179,7 +2179,8 @@ end
 
 # The labels of the three axes of scene `scenekey` as plotly.js lays them out:
 # an untitled axis is titled with its letter, a title's font size defaults to
-# round(1.2 × layout.font.size) and a tick font's to layout.font.size (12).
+# Math.round(1.2 × layout.font.size) (`_plotly_big_font`) and a tick font's to
+# layout.font.size (12).
 function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, scenekey), tick_override = nothing)
 	font = _s3_number_field(_cmn_mapping_get(p.layout.fields, :font), :size, _S3_DEFAULT_FONT_SIZE; positive = true)
 	scene = get(p.layout.fields, scenekey, nothing)
@@ -2195,7 +2196,7 @@ function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, sce
 		raw, own_title = _s3_title_source(scene, d)
 		text = raw === nothing ? string("xyz"[d]) : string(raw)
 		title_font = title isa AbstractString ? nothing : _cmn_mapping_get(title, :font)
-		title_size = _s3_number_field(title_font, :size, round(1.2 * font); positive = true)
+		title_size = _s3_number_field(title_font, :size, _plotly_big_font(font); positive = true)
 		lines = split(replace(text, r"<br\s*/?>"i => "\n"), '\n')
 		tick_lo, tick_hi, tick_chars = !shown ? (0.5, 0.5, 0) : (tick_override !== nothing && haskey(tick_override, d)) ? tick_override[d] :
 			_s3_tick_extent(p, scenekey, d, fields)
