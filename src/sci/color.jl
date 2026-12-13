@@ -117,6 +117,8 @@ function _parse_colour_string(text::AbstractString, original, who::AbstractStrin
 		return (channels[1], channels[2], channels[3], has_alpha ? channels[4] : 1.0)
 	end
 	lowercase(s) == "transparent" && return (0.0, 0.0, 0.0, 0.0)
+	plotly_only = get(_PLOTLYJS_ONLY_COLOURS, lowercase(s), nothing)
+	plotly_only === nothing || return plotly_only
 	colorant = try
 		parse(Colors.Colorant, s)
 	catch err
@@ -214,6 +216,14 @@ const _PLOTLYJS_COLOR_NAMES = Set{String}(split("""
 	silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal
 	thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen
 	"""))
+
+# The names of plotly.js's table that Colors.jl does not know, as tinycolor
+# draws them: its "burntsienna" (#ea7e5d) was refused as an invalid colour.
+# Colors.jl gives every other name of the table the value plotly.js gives it
+# (test/color.jl compares the whole table with the bundle).
+const _PLOTLYJS_ONLY_COLOURS = Dict{String, _RGBA4}(
+	"burntsienna" => (0xea / 255, 0x7e / 255, 0x5d / 255, 1.0),
+)
 
 # Hex colours and rgb()/rgba() with whole-number channels and a plain decimal
 # alpha. tinycolor (plotly.js's colour parser) reads these exactly as

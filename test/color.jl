@@ -173,11 +173,16 @@ end
 	table = bundle[first(start):last(findnext("yellowgreen:\"9acd32\"", bundle, last(start)))]
 	entries = [(String(m[1]), String(m[2])) for m in eachmatch(r"([a-z]+):\"([0-9a-f]+)\"", table)]
 	@test length(entries) == 149 && _C._PLOTLYJS_COLOR_NAMES == Set(first.(entries))
-	# Each CSS name is the same colour to the package and to plotly.js
-	# (Colors.jl does not know tinycolor's own "burntsienna").
+	# Each name is the same colour to the package and to plotly.js, also
+	# tinycolor's own "burntsienna", which Colors.jl does not know (it was
+	# refused as an invalid colour).
 	full(h) = "#" * uppercase(length(h) == 3 ? join(string(c, c) for c in h) : h)
-	@test all(lighten(name, 0) == full(hex) for (name, hex) in entries if name != "burntsienna")
+	@test all(lighten(name, 0) == full(hex) for (name, hex) in entries)
 	line_color(f) = _c_sd(f.data[1].fields[:line])[:color]
+	@test line_color(plot_scatter(1:3, 1:3; color = "burntsienna")) == "burntsienna"
+	@test line_color(plot_scatter(1:3, 1:3; color = :BurntSienna)) == "BurntSienna"
+	@test PlotStyle(; colorway = ["burntsienna"]).colorway == ["burntsienna"]
+	@test _C._rgba("burntsienna", 0.5) == "rgba(234,126,93,0.5)"
 	# Colors.jl-only (X11) names are written as hex (values of X11 rgb.txt).
 	for (name, hex) in ("navyblue" => "#000080", "NavyBlue" => "#000080", :navyblue => "#000080",
 			"gray80" => "#CCCCCC", "red3" => "#CD0000", "steelblue4" => "#36648B")
