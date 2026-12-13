@@ -2300,24 +2300,45 @@ end
 # keys made Symbols (so no "range" stays beside the :range written): the
 # finalizer's write of the axis range of an equal-aspect field into it raised
 # a MethodError, so every later finalize, export and window call of the figure
-# threw. Only a write that fails widens: a mapping that holds the value as it
-# converts it keeps its types (an Int margin mapping stores a raise of 90.0 px
-# as 90, as before).
+# threw. Only a write the mapping cannot take as it is widens it: one that
+# holds the value, or a number as an exact number of its own type, keeps its
+# types (an Int margin mapping stores a raise of 90.0 px as 90, as before);
+# a Bool is no number to it, nor a number a Bool (`convert` made the
+# `autorange = false` of an equal-aspect field 0 in an Int mapping).
 function _set_plotly_property_path!(
 	fields::AbstractDict,
 	path::Vector{Symbol},
 	value,
 )
-	try
+	written = try
 		_write_plotly_property_path!(fields, path, value, false)
 	catch err
 		(err isa MethodError || err isa InexactError) || rethrow()
-		_write_plotly_property_path!(fields, path, value, true)
+		false
 	end
+	written || _write_plotly_property_path!(fields, path, value, true)
 	_drop_written_nothing!(fields, path)
 	return nothing
 end
 
+# Whether `container` takes `value` under `key` as it is: of its value type,
+# or a number it holds exactly as one of its own (not a Bool for a number or
+# a number for a Bool).
+function _setter_takes(container::AbstractDict, key::Symbol, value)
+	key isa keytype(container) || return false
+	T = valtype(container)
+	value isa T && return true
+	(value isa Real && !(value isa Bool) && T <: Real && !(T <: Bool)) || return false
+	converted = try
+		convert(T, value)
+	catch
+		return false
+	end
+	return converted == value
+end
+
+# Returns `false` (nothing written at the leaf) when the last mapping does not
+# take `value` and `widen` is off.
 function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}, value, widen::Bool)
 	container = fields
 	for depth in 1:(length(path) - 1)
@@ -2337,8 +2358,9 @@ function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}
 		end
 		container = next
 	end
+	widen || _setter_takes(container, last(path), value) || return false
 	container[last(path)] = value
-	return nothing
+	return true
 end
 
 function _setter_widened_container(child::AbstractDict)

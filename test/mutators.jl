@@ -547,6 +547,16 @@ end
     fields = Dict{Symbol, Any}(:margin => margin)
     PlotlySupply._set_plotly_property_path!(fields, [:margin, :t], 90.0)
     @test fields[:margin] === margin && margin[:t] === 90
+    # ... but a Bool is no number to it, nor a number a Bool (the autorange
+    # an equal-aspect field writes was stored as 0 in an Int mapping).
+    u = plot_heatmap(x, x, [exp(-(a^2 + b^2)) for a in x, b in x]; equalar = true)
+    relayout!(u, Dict(:xaxis => Dict(:nticks => 6)))
+    PlotlySupply._finalize_figure!(u)
+    @test u.layout[:xaxis][:autorange] === false && u.layout[:xaxis][:nticks] == 6
+    flags = Dict{Symbol, Bool}(:showgrid => true)
+    fields = Dict{Symbol, Any}(:xaxis => flags)
+    PlotlySupply._set_plotly_property_path!(fields, [:xaxis, :nticks], 1)
+    @test fields[:xaxis][:nticks] === 1 && fields[:xaxis][:showgrid] === true
 end
 
 @testset "trace list verbs" begin
