@@ -4469,7 +4469,10 @@ function _axes_remove_inset!(sf::SubplotFigure, k)
 			)
 		) for trace in p.data
 	]
-	all(keep) || keepat!(p.data, keep)
+	if !all(keep)
+		_legend_relist_deleted!(p, findall(!, keep))
+		keepat!(p.data, keep)
+	end
 	for field in (:annotations, :shapes, :images)
 		items = get(layout.fields, field, nothing)
 		items isa AbstractVector || continue

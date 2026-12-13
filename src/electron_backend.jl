@@ -1661,6 +1661,7 @@ end
 
 function _do_deletetraces!(p::Plot, inds::Int...)
 	_check_trace_indices("deletetraces!", p, inds; unique = true)
+	_legend_relist_deleted!(p, inds)
 	deleteat!(p.data, sort!(collect(inds)))
 	return p
 end

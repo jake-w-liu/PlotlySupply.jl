@@ -798,12 +798,38 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 			set_legend!(fig)
 			@test count(shown, pl(fig).data) == 1
 		end
-		# a merge of three whose listed trace was deleted is listed again
+		# a merge of three whose listed trace is deleted lists the next one at
+		# once, and is made again by the next set_legend!
 		m3 = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "a", "a"], color = "red")
 		set_legend!(m3)
 		deletetraces!(m3, 1)
+		@test [shown(t) for t in m3.data] == [true, false]
 		set_legend!(m3)
 		@test [shown(t) for t in m3.data] == [true, false]
+		# hidden by the user, it stays hidden when another of its traces goes
+		h3 = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "a", "a"], color = "red")
+		set_legend!(h3)
+		restyle!(h3, 1; showlegend = false)
+		deletetraces!(h3, 3)
+		set_legend!(h3; position = :topleft)
+		@test !any(shown, h3.data)
+		# in a legend of two columns: hidden by the user, it stays hidden; its
+		# column entry renamed, its other trace is listed again; back in one
+		# column, the entry rejoins its merge (a click toggles both)
+		cols() = (f = plot_scatter(x, [x, 2x, 4x]; legend = ["a", "a", "b"], color = ["black", "black", "red"]);
+			set_legend!(f; ncols = 2); f)
+		c1 = cols()
+		@test [shown(t) for t in c1.data] == [true, false, true]
+		restyle!(c1, 1; showlegend = false)
+		set_legend!(c1; ncols = 2)
+		@test [shown(t) for t in c1.data] == [false, false, true]
+		c2 = cols()
+		restyle!(c2, 1; name = "renamed")
+		set_legend!(c2; ncols = 2)
+		@test [shown(t) for t in c2.data] == [true, true, true]
+		c3 = cols()
+		set_legend!(c3; ncols = 1)
+		@test c3.data[1].fields[:legendgroup] == c3.data[2].fields[:legendgroup] && [shown(t) for t in c3.data] == [true, false, true]
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]
 		s3 = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))
