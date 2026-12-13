@@ -2222,14 +2222,42 @@ _legend_is_dedupe_group(group) =
 # links that entry back to, `_legend_clear_column_groups!`), or, when traces
 # outside the merge use that name already (indices shift with insertions and
 # deletions), the first free `…:<index>.<k>`.
-function _legend_dedupe_group_name(legend_id::AbstractString, index::Int, used::Set{String})
+# A merge whose listed trace is in its group (not in a legend column) ends
+# its name in `#<n>`, its number of traces (`_legend_dedupe_user_hidden`).
+function _legend_dedupe_group_name(legend_id::AbstractString, index::Int, used::Set{String}, size::Int = 0)
+	tail = size > 0 ? string("#", size) : ""
 	name = string(_LEGEND_DEDUPE_GROUP_PREFIX, legend_id, ":", index)
-	name in used || return name
+	string(name, tail) in used || return string(name, tail)
 	k = 1
-	while string(name, ".", k) in used
+	while string(name, ".", k, tail) in used
 		k += 1
 	end
-	return string(name, ".", k)
+	return string(name, ".", k, tail)
+end
+
+# The generated groups (of the legends in `scope`) whose entry the user hid:
+# every trace of the merge is still there (the `#<n>` of its name) and none is
+# listed, so the user hid the listed one (`restyle!(fig, i; showlegend =
+# false)`; the merge hides only the others). Such a merge is kept as it is: it
+# was set aside with the merges to make again, and `set_legend!` listed the
+# entry the user had hidden (2.0.1 kept it hidden). A merge that lost a trace
+# is made again, so a merge whose listed trace was deleted is listed again.
+function _legend_dedupe_user_hidden(data, scope)
+	traces_of = Dict{String, Vector{Int}}()
+	for (index, trace) in enumerate(data)
+		(scope[index] && trace isa GenericTrace) || continue
+		group = get(trace.fields, :legendgroup, nothing)
+		_legend_is_dedupe_group(group) || continue
+		push!(get!(Vector{Int}, traces_of, String(group)), index)
+	end
+	hidden = Set{String}()
+	for (group, indices) in traces_of
+		m = match(r"#(\d+)$", group)
+		m === nothing && continue
+		length(indices) == something(tryparse(Int, m.captures[1]), 0) || continue
+		all(i -> get(data[i].fields, :showlegend, nothing) === false, indices) && push!(hidden, group)
+	end
+	return hidden
 end
 
 """
@@ -2258,10 +2286,14 @@ function _legend_dedupe_plan(p::Plot; legend_ids = nothing)
 	used = Set{String}()
 	for (index, trace) in enumerate(data)
 		trace isa GenericTrace || continue
+		scope[index] = legend_ids === nothing || _legend_trace_legend_id(trace) in legend_ids
+	end
+	hidden = _legend_dedupe_user_hidden(data, scope)
+	for (index, trace) in enumerate(data)
+		trace isa GenericTrace || continue
 		group = get(trace.fields, :legendgroup, nothing)
 		show = get(trace.fields, :showlegend, nothing)
-		scope[index] = legend_ids === nothing || _legend_trace_legend_id(trace) in legend_ids
-		if scope[index] && _legend_is_dedupe_group(group)
+		if scope[index] && _legend_is_dedupe_group(group) && !(group in hidden)
 			group = nothing
 			show === false && (show = nothing)
 		end
@@ -2289,7 +2321,7 @@ function _legend_dedupe_plan(p::Plot; legend_ids = nothing)
 		group = groups[lead]
 		in_column = _legend_is_column_group(group)
 		if !(group isa AbstractString) || isempty(group) || in_column
-			group = _legend_dedupe_group_name(key[1], lead, used)
+			group = _legend_dedupe_group_name(key[1], lead, used, in_column ? 0 : length(members))
 			push!(used, group)
 		end
 		for (k, index) in enumerate(members)

@@ -774,6 +774,31 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		set_legend!(fm)
 		fg = [t.fields[:legendgroup] for t in pl(fm).data]
 		@test fg[1] == fg[2] && fg[3] == fg[4] && fg[1] != fg[3] && count(shown, pl(fm).data) == 2
+		# a merged entry the user hid stays hidden: the merge, set aside with
+		# the others, listed it again
+		for fig in (plot_scatter(x, [x, 2x]; legend = ["a", "a"], color = "red"),
+				(s = subplots(1, 2; sync = false, per_subplot_legends = false);
+				plot_scatter!(s, x, x; legend = "a", color = "red", row = 1, col = 1);
+				plot_scatter!(s, x, 2x; legend = "a", color = "red", row = 1, col = 2); s))
+			set_legend!(fig)
+			@test [shown(t) for t in pl(fig).data] == [true, false]
+			restyle!(fig, 1; showlegend = false)
+			set_legend!(fig; position = :bottomright)
+			@test !any(shown, pl(fig).data)
+			settled = data_json(fig)
+			set_legend!(fig)
+			@test data_json(fig) == settled
+			# shown again, it is merged again
+			restyle!(fig, 1; showlegend = true)
+			set_legend!(fig)
+			@test count(shown, pl(fig).data) == 1
+		end
+		# a merge of three whose listed trace was deleted is listed again
+		m3 = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "a", "a"], color = "red")
+		set_legend!(m3)
+		deletetraces!(m3, 1)
+		set_legend!(m3)
+		@test [shown(t) for t in m3.data] == [true, false]
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]
 		s3 = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))
