@@ -1541,7 +1541,13 @@ struct _FinBar
 	# in an inset the bar is listed under the inset's host cell instead.
 	own::Any
 	inset::Bool
+	# The key of the bar's math title annotation (`_cbar_title_owner`): the
+	# coloraxis id, or a trace bar's own (`_cbar_trace_title_key`); `nothing`
+	# for a trace bar that has none.
+	title::Union{Nothing, String}
 end
+_FinBar(index, slot, coloraxis, bar, range, own, inset) =
+	_FinBar(index, slot, coloraxis, bar, range, own, inset, coloraxis)
 
 _fin_bar_vertical(bar::Dict{Symbol, Any}) = _cbar_string(bar, :orientation, "v") == "v"
 
@@ -1592,7 +1598,7 @@ function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = not
 		# (cbar-03: it ran over the next cell's tick labels).
 		width = max(width, xpad + _text_extent(text, _fin_mapping_font_size(title, :font, font))[1] + 2)
 	else
-		key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+		key = item.title
 		if key !== nothing
 			# A math title drawn beside the bar as an annotation.
 			annotation = _fin_right_title_annotation(layout, key)
@@ -1622,7 +1628,7 @@ end
 # bar ran past the right page edge (vm3-01: "Fluence $\Phi$ (J/m$^2$)"
 # above a log heatmap's bar, 27 px past a 700 px page).
 function _fin_bar_end_math_title(layout::Layout, item::_FinBar)
-	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	key = item.title
 	key === nothing && return false
 	return any(side -> _fin_title_annotation(layout, key, side) !== nothing, (:top, :bottom))
 end
@@ -1879,6 +1885,9 @@ function _fin_collect_bars(p::Plot, insets)
 	regions = Dict{String, Any}()
 	coloraxis_areas = Dict{String, Vector{String}}()
 	coloraxis_ranges = Dict{String, Tuple{Float64, Float64}}()
+	# The title keys of trace bars matter only to a figure with math titles.
+	titled = _fin_has_cbar_titles(p)
+	owners = titled ? _fin_title_bar_owners(p) : nothing
 	for index in eachindex(p.data)
 		trace = p.data[index]
 		trace isa GenericTrace || continue
@@ -1918,8 +1927,9 @@ function _fin_collect_bars(p::Plot, insets)
 		end
 		slot.shows || continue
 		bar = _symbol_dict(_cbar_slot_bar(trace, slot))
+		title = titled ? _cbar_trace_title_key(p, index; owners = owners) : nothing
 		push!(get!(() -> (push!(order, region.key); _FinBar[]), by_area, region.key),
-			_FinBar(index, slot, nothing, bar, range, own, in_inset))
+			_FinBar(index, slot, nothing, bar, range, own, in_inset, title))
 	end
 	# Resolve coloraxis bars: their settings live in the layout.
 	for key in order
@@ -2885,14 +2895,28 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# the cells whose x domain changes here.
 	annotations = _fin_title_annotations(p, plan.moved, plan.annotations)
 	annotations = _fin_follow_panel_titles(layout, layout_updates, annotations)
-	# A math title beside the bar (`title_side = :right`) is an annotation,
-	# which plotly does not count in the margins: grow `margin.r` to fit it.
-	needed = _fin_title_margin(layout, annotations === nothing ? get(layout.fields, :annotations, nothing) : annotations,
-		W, plan.margins)
-	if needed !== nothing
-		_room_note_margin!(plan, :r, needed)
-		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), :r)
-		(_fin_isfinite_real(current) && current >= needed) || (layout_updates[:margin_r] = needed)
+	# A math colorbar title is an annotation, which plotly does not count in
+	# the margins: grow them to fit a title beside its bar
+	# (`title_side = :right`), and every title of a bar the room engine does
+	# not place (the user's `x`/`y`; plotly pushes the margins for the bar
+	# alone).
+	free = Set{String}()
+	for items in values(plan.bars[1]), item in items
+		item.title === nothing && continue
+		(haskey(plan.bar_items, _room_bar_key(item)) ||
+			(item.coloraxis === nothing && item.index in plan.skip_bars)) && continue
+		push!(free, item.title)
+	end
+	needs = _fin_title_margins(layout, annotations === nothing ? get(layout.fields, :annotations, nothing) : annotations,
+		plan, free)
+	for (letter, needed) in needs
+		_room_note_margin!(plan, letter, needed)
+		key = Symbol(:margin_, letter)
+		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
+		queued = get(layout_updates, key, nothing)
+		have = max(_fin_isfinite_real(current) ? Float64(current) : getfield(_FIN_PLOTLY_MARGIN, letter),
+			_fin_isfinite_real(queued) ? Float64(queued) : 0.0)
+		needed > have && (layout_updates[key] = needed)
 	end
 	# The last x tick label at the right paper edge: a margin need like the
 	# decorations' (kept when a raise is given back).
@@ -6054,17 +6078,13 @@ _room_bar_key(item::_FinBar) = item.coloraxis !== nothing ? "coloraxis:$(item.co
 # grown ones; with the margin set beforehand both match).
 const _FIN_MARGIN_FIRST_SUBPLOT = r"^(geo|map|mapbox)([2-9]|[1-9][0-9]+)?$"
 
-# The math title annotation of a bar (`_cbar_find_title_annotation`). The
-# trace bars of one plot area share the area's one annotation, which belongs
-# to the first of them (`_fin_title_bar_owners`, as `_fin_title_annotations`
-# places it): the others have none (vm3-06: room for the title was kept above
-# each of three bars side by side, a blank band of 3 title heights).
+# The math title annotation of a bar (`_cbar_find_title_annotation`), under
+# the bar's own key (`_FinBar.title`): a bar of a plot area without one has
+# none (vm3-06: room for the title was kept above each of three bars side by
+# side, a blank band of 3 title heights).
 function _fin_bar_title_annotation(p::Plot, item::_FinBar)
-	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
-	key === nothing && return nothing
-	found = _cbar_find_title_annotation(p, key)
-	(found === nothing || item.coloraxis !== nothing) && return found
-	return get(_fin_title_bar_owners(p), key, item.index) == item.index ? found : nothing
+	item.title === nothing && return nothing
+	return _cbar_find_title_annotation(p, item.title)
 end
 
 # Px a horizontal bar's title reaches above its `y` (`title_side = :top`): a
@@ -6091,7 +6111,7 @@ end
 # :default, the title reached 527 px on a 500 px page).
 function _fin_hbar_math_title_px(plan, item::_FinBar, side::Symbol)
 	height = _FIN_MATH_TITLE_H * plan.font
-	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	key = item.title
 	annotation = key === nothing ? nothing : _fin_title_annotation(plan.layout, key, side)
 	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
 	return height + 4
@@ -6104,7 +6124,7 @@ end
 # room was kept, and under a 4 px :ieee margin the title was drawn outside the
 # figure.
 function _room_vbar_title_px(plan, item::_FinBar, side::Symbol, own::Float64)
-	key = item.coloraxis !== nothing ? item.coloraxis : item.own === nothing ? nothing : item.own.key
+	key = item.title
 	key === nothing && return 0.0
 	annotation = _fin_title_annotation(plan.layout, key, side)
 	annotation === nothing && return 0.0
@@ -6392,8 +6412,7 @@ function _fin_vbar_title_above(plan, item::_FinBar)
 	# The title's own rows, as below the bar (`_room_vbar_title_px`): a fixed
 	# 1.8 em left a two-line title 1.1 px past the figure top under :ieee
 	# (S-text-legend-1: 28.7 px drawn, 19.2 px reserved).
-	key = item.coloraxis !== nothing ? item.coloraxis : item.own.key
-	annotation = _fin_title_annotation(plan.layout, key, :top)
+	annotation = _fin_title_annotation(plan.layout, item.title, :top)
 	height = _FIN_MATH_TITLE_H * plan.font
 	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
 	return clear + height
@@ -6938,19 +6957,14 @@ function _fin_title_annotations(p::Plot, moved, base = nothing)
 	existing isa AbstractVector || return base
 	result = collect(Any, existing)
 	changed = false
-	# vm3-11: several trace bars of one plot area (one per trace, side by
-	# side) share the area's one title annotation. It belongs to the first of
-	# them that shows without a title of its own (by trace order), not to
-	# whichever of them moved last: following the last moved bar put the
-	# title over the outermost bar, and once that bar moved back (figsize!)
-	# without the first one moving, the title stayed far right, off the page.
-	owners = nothing
+	# Each bar's title annotation is its own (`_FinBar.title`): the trace
+	# bars of one plot area, side by side, each label their own bar. (vm3-11:
+	# the area's one annotation followed whichever bar moved last, the
+	# outermost, and stayed far right, off the page, once that bar moved
+	# back; L4: the area's second math title replaced the first.)
 	for (item, placement) in moved
-		key = item.coloraxis !== nothing ? item.coloraxis : item.own.key
-		if item.coloraxis === nothing
-			owners === nothing && (owners = _fin_title_bar_owners(p))
-			get(owners, key, item.index) == item.index || continue
-		end
+		key = item.title
+		key === nothing && continue
 		found = _cbar_find_title_annotation(p, key)
 		found === nothing && continue
 		bar = merge(item.bar, placement)
@@ -6974,37 +6988,52 @@ function _fin_title_annotations(p::Plot, moved, base = nothing)
 end
 
 # Per plot-area key (`_cbar_trace_region`), the index of the first trace
-# whose own bar shows without a title (the bar a math title annotation of the
-# area labels, see `_fin_title_annotations`). One scan of the traces.
-function _fin_title_bar_owners(p::Plot)
+# whose own bar shows without a title of its own or a title tag (the bar
+# whose math title annotation is named after the area, `_cbar_title_owner`;
+# trace `untitled` counts as untitled). One scan of the traces.
+function _fin_title_bar_owners(p::Plot; untitled::Int = 0)
 	owners = Dict{String, Int}()
 	for (index, trace) in enumerate(p.data)
 		slot = _cbar_slot(trace, index)
 		(slot === nothing || slot.coloraxis !== nothing || !slot.shows || !_fin_visible(trace)) && continue
-		text = _cbar_title_text(_symbol_dict(_cbar_slot_bar(trace, slot)))
-		(text === nothing || isempty(text)) || continue
+		_cbar_title_tag(trace) === nothing || continue
+		if index != untitled
+			text = _cbar_title_text(_symbol_dict(_cbar_slot_bar(trace, slot)))
+			(text === nothing || isempty(text)) || continue
+		end
 		key = _cbar_trace_region(p, trace).key
 		haskey(owners, key) || (owners[key] = index)
 	end
 	return owners
 end
 
+# Whether the layout holds a math colorbar title annotation (one scan of the
+# annotations).
+function _fin_has_cbar_titles(p::Plot)
+	existing = get(p.layout.fields, :annotations, nothing)
+	existing isa AbstractVector || return false
+	return any(existing) do item
+		name = _cmn_item_name(item)
+		name isa AbstractString && startswith(name, _CBAR_TITLE_ANNOTATION_PREFIX)
+	end
+end
+
 # sm-01, sm-13: a math colorbar title is an annotation named after the
-# plot area (or coloraxis) of its bar (`_cbar_title_owner`). It belongs to a
-# bar that shows and has no title of its own (the conversion removed it); once
-# no such bar is left (the trace was deleted, `react!` replaced the data,
-# `remove_inset!` took the inset, a new bar there carries a plain title) the
-# annotation is dropped, so no title floats where no bar is drawn. Returns
-# the annotations to write, or `nothing` when every title still has its bar.
-# Costs one scan of the annotations, and of the traces only when a title
-# annotation exists.
+# plot area (or coloraxis) of its bar, or after the bar's own title tag
+# (`_cbar_title_owner`). It belongs to a bar that shows and has no title of
+# its own (the conversion removed it); once no such bar is left (the trace
+# was deleted, `react!` replaced the data, `remove_inset!` took the inset, a
+# new bar there carries a plain title) the annotation is dropped, so no title
+# floats where no bar is drawn. Returns the annotations to write, or
+# `nothing` when every title still has its bar. Costs one scan of the
+# annotations, and of the traces only when a title annotation exists.
 function _fin_orphan_cbar_titles(p::Plot)
 	existing = get(p.layout.fields, :annotations, nothing)
 	existing isa AbstractVector || return nothing
 	prefix = _CBAR_TITLE_ANNOTATION_PREFIX
-	any(item -> (name = _cmn_item_name(item); name isa AbstractString && startswith(name, prefix)), existing) ||
-		return nothing
-	# Areas and coloraxes whose bar shows without a title of its own.
+	_fin_has_cbar_titles(p) || return nothing
+	# Title keys (`_cbar_trace_title_key`: areas, `<area>#<n>`) and coloraxes
+	# whose bar shows without a title of its own.
 	alive = Set{String}()
 	used_axes = Set{String}()
 	for (index, trace) in enumerate(p.data)
@@ -7017,7 +7046,9 @@ function _fin_orphan_cbar_titles(p::Plot)
 		slot.shows || continue
 		text = _cbar_title_text(_symbol_dict(_cbar_slot_bar(trace, slot)))
 		(text === nothing || isempty(text)) || continue
-		push!(alive, _cbar_trace_region(p, trace).key)
+		area = _cbar_trace_region(p, trace).key
+		tag = _cbar_title_tag(trace)
+		push!(alive, tag === nothing ? area : _cbar_tagged_title_key(area, tag))
 	end
 	for id in used_axes
 		axis = get(p.layout.fields, Symbol(id), nothing)
@@ -7090,26 +7121,57 @@ function _fin_follow_panel_titles(layout::Layout, layout_updates::Dict{Symbol, A
 	return changed ? result : annotations
 end
 
-# Right margin (px) that fits every right-side math colorbar title, or
-# `nothing` when there is none. The title is a -90 deg annotation `xshift` px
-# right of its paper `x`, `_fin_math_title_depth` px wide.
-function _fin_title_margin(layout::Layout, annotations, W::Float64, margins)
-	(annotations isa AbstractVector && !isempty(annotations)) || return nothing
+# Margins (px) the math colorbar titles of `annotations` need, by side
+# (`:l`, `:r`, `:t`, `:b`; a side no title reaches past is left out). A title
+# is an annotation `xshift`/`yshift` px from its paper `x`/`y`
+# (`_cbar_title_annotation`): one at -90 deg (beside a vertical bar) is
+# `_fin_math_title_depth` px wide and as tall as its text is wide, an
+# upright one the reverse, its text width plus the annotation frame. A title
+# beside its bar (`:right`) needs room on the right: by its width when it is
+# upright, at the end of a horizontal bar, which spans its cell (a :ieee
+# contour's 124 px title was given the 24 px of its height and drawn off the
+# page). A title whose key is in `free` (its bar is the user's to place)
+# needs room on every side it reaches past: a :bottom title under a bottom
+# bar at y = -0.3 was cut at the page bottom.
+function _fin_title_margins(layout::Layout, annotations, plan, free)
+	needs = Dict{Symbol, Float64}()
+	(annotations isa AbstractVector && !isempty(annotations)) || return needs
 	font = _fin_font_size(layout)
-	Wp = max(W - margins.l - margins.r, 1.0)
-	needed = nothing
+	need!(letter, px) = px > 0 && (needs[letter] = max(get(needs, letter, 0.0), ceil(px)))
+	prefix = _CBAR_TITLE_ANNOTATION_PREFIX
 	for item in annotations
 		name = _cmn_item_name(item)
-		(name isa AbstractString && startswith(name, _CBAR_TITLE_ANNOTATION_PREFIX) &&
-			endswith(name, ":right")) || continue
-		x = _cmn_mapping_get(item, :x)
-		shift = _cmn_mapping_get(item, :xshift, 0)
-		(_fin_isfinite_real(x) && _fin_isfinite_real(shift)) || continue
-		edge = (Float64(x) - 1) * Wp + Float64(shift) + _fin_math_title_depth(item, font) + 4
-		needed = max(something(needed, 0.0), ceil(edge))
+		(name isa AbstractString && startswith(name, prefix)) || continue
+		rest = String(name)[(ncodeunits(prefix) + 1):end]
+		cut = findlast(':', rest)
+		cut === nothing && continue
+		key = rest[1:prevind(rest, cut)]
+		beside = rest[(cut + 1):end] == "right"
+		(beside || key in free) || continue
+		x, y = _cmn_mapping_get(item, :x), _cmn_mapping_get(item, :y)
+		dx, dy = _cmn_mapping_get(item, :xshift, 0), _cmn_mapping_get(item, :yshift, 0)
+		all(_fin_isfinite_real, (x, y, dx, dy)) || continue
+		x, y, dx, dy = Float64(x), Float64(y), Float64(dx), Float64(dy)
+		text = _cmn_mapping_get(item, :text)
+		wide = text isa AbstractString ?
+			_text_extent(text, _fin_mapping_font_size(item, :font, font))[1] + _TEXT_ANNOTATION_FRAME : 0.0
+		depth = _fin_math_title_depth(item, font)
+		angle = _cmn_mapping_get(item, :textangle)
+		rotated = _fin_isfinite_real(angle) && abs(abs(Float64(angle)) - 90) < 1e-9
+		w, h = rotated ? (depth, wide) : (wide, depth)
+		# The box's reach right of `x` and above `y` from its anchors.
+		xanchor = something(_fin_string(_cmn_mapping_get(item, :xanchor)), "center")
+		yanchor = something(_fin_string(_cmn_mapping_get(item, :yanchor)), "middle")
+		right = xanchor == "left" ? w : xanchor == "right" ? 0.0 : w / 2
+		above = yanchor == "bottom" ? h : yanchor == "top" ? 0.0 : h / 2
+		# Px past each edge of the plot region, and a 4 px gap.
+		need!(:r, (x - 1) * plan.Wp + dx + right + 4)
+		key in free || continue
+		need!(:l, -x * plan.Wp - dx + (w - right) + 4)
+		need!(:t, (y - 1) * plan.Hp + dy + above + 4)
+		need!(:b, -y * plan.Hp - dy + (h - above) + 4)
 	end
-	(needed === nothing || needed <= 0) && return nothing
-	return needed
+	return needs
 end
 
 """

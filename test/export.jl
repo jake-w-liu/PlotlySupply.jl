@@ -983,3 +983,57 @@ end
 		end
 	end
 end
+
+@testset "savefig: math colorbar titles beside a bar or below a placed bar stay on the page" begin
+	# A math title at the right end of a horizontal bar (it was drawn off the
+	# right page edge) and below a bottom bar placed at y = -0.3 (it was cut
+	# at the page bottom): each title's annotation box lies on the page.
+	U = [sin(a) * cos(b) for a in range(0, 3; length = 20), b in range(0, 3; length = 20)]
+	beside = with_style(() -> plot_contour(U), :ieee)
+	colorbar!(beside; side = :bottom, title = "\$|E|^2\$ normalised intensity", title_side = :right)
+	below = plot_heatmap(U)
+	colorbar!(below; side = :bottom, y = -0.3, title = "\$|E|\$", title_side = :bottom)
+	for fig in (beside, below)
+		svg = String(savefig(fig; format = "svg"))
+		W, H = parse.(Float64, match(r"<svg class=\"main-svg\"[^>]* width=\"([0-9.]+)\" height=\"([0-9.]+)\"", svg).captures)
+		box = match(r"<g class=\"annotation\".*?<g class=\"cursor-pointer\" transform=\"translate\(([-0-9.]+),([-0-9.]+)\)\"><rect class=\"bg\" height=\"([0-9.]+)\"[^>]* width=\"([0-9.]+)\""s, svg)
+		x, y, h, w = parse.(Float64, box.captures)
+		@test x >= 0 && y >= 0 && x + w <= W && y + h <= H
+	end
+end
+
+@testset "savefig: each colorbar of a plot area draws its own math title" begin
+	# Two bars in one plot area (a heatmap and its contour lines) with math
+	# titles: each title is drawn at the left edge of its own bar.
+	xs = collect(range(0, 1; length = 30)); ys = collect(range(0, 1; length = 30))
+	U = [sin(4x) * cos(3y) for x in xs, y in ys]
+	fig = plot_heatmap(xs, ys, U; colorbar_title = "\$|E|\$")
+	plot_contour!(fig, xs, ys, U .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$")
+	svg = String(savefig(fig; format = "svg"))
+	bars = sort!([parse(Float64, m.captures[1]) + parse(Float64, m.captures[2]) for m in
+		eachmatch(r"<g class=\"cbt\d+ colorbar\" transform=\"translate\(([-0-9.]+),[-0-9.]+\)\">.*?<rect class=\"cboutline\"[^>]* x=\"([-0-9.]+)\""s, svg)])
+	notes = sort!([parse(Float64, m.captures[1]) for m in
+		eachmatch(r"<g class=\"annotation\".*?<g class=\"cursor-pointer\" transform=\"translate\(([-0-9.]+),[-0-9.]+\)\">"s, svg)])
+	@test length(bars) == 2 && length(notes) == 2 && all(abs.(notes .- bars) .<= 3)
+end
+
+@testset "savefig: a legend of groups is no taller than its estimate" begin
+	# plotly.js keeps 10 px between the groups of a vertical legend (the
+	# stems of plot_stem are groups): the estimate missed them.
+	fig = plot_stem(1:5, [collect(1.0:5), collect(2.0:6), collect(3.0:7)]; legend = ["a", "b", "c"])
+	set_legend!(fig; position = :outside_right)
+	svg = String(savefig(fig; format = "svg"))
+	drawn = parse(Float64, match(r"<g class=\"legend\"[^>]*>\s*<rect class=\"bg\" height=\"([0-9.]+)\"", svg).captures[1])
+	@test drawn <= PlotlySupply._legend_box_height(PlotlySupply._plot_obj(fig), "legend")
+end
+
+@testset "savefig: literal dollars in colorbar tick labels are drawn as text" begin
+	# Two literal dollars in a colorbar tick label made plotly.js hand the label
+	# to MathJax, which never finishes a colorbar tick label: the export waited
+	# for its timeout and failed. They are written as `&#36;` and drawn as text.
+	fig = plot_heatmap(1:3, 1:3, [1.0 2 3; 2 3 4; 3 4 5]; colorbar_ticks = [2.0, 4.0],
+		colorbar_ticklabels = ["\\\$1k to \\\$2k", "\\\$2k+"])
+	svg = String(savefig(fig; format = "svg", timeout = 60))
+	@test occursin(">\$1k to \$2k</text>", svg) && occursin(">\$2k+</text>", svg)
+	@test !occursin("MathJax_SVG_glyphs", svg)
+end

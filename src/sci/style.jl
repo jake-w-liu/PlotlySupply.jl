@@ -3107,12 +3107,20 @@ end
 # A figure-wide `set_fonts!` on a figure that carries a style also makes the
 # sizes it sets the sizes of that recorded style, so what reads the style
 # later (the log-axis label size, style-02; a legend or colorbar a later call
-# adds) follows the call instead of undoing it.
+# adds) follows the call instead of undoing it. The family it sets becomes
+# the style's family too: the text estimates measure in the family of the
+# style in scope (`_text_scope_family`), and a long x title set in Courier
+# New was measured in the style's Times, left unbroken and drawn past the
+# page edges.
 function _set_fonts_record!(layout_updates::AbstractDict, p::Plot, roles::_FontRoles)
 	style = _figure_recorded_style(p)
 	style === nothing && return nothing
 	updated = copy(style)
 	changed = false
+	if !isempty(roles.family) && roles.family != style.font_family
+		updated.font_family = roles.family
+		changed = true
+	end
 	for (name, value) in (
 		(:fontsize, roles.size), (:title_fontsize, roles.title), (:label_fontsize, roles.label),
 		(:tick_fontsize, roles.tick), (:legend_fontsize, roles.legend),

@@ -425,6 +425,88 @@ end
 	@test occursin("no coloured trace", _c_msg(() -> colorbar!(plot_scatter(1:3, 1:3))))
 end
 
+@testset "each bar of a plot area keeps its own math title" begin
+	# The first bar of a plot area shown without a title of its own draws its
+	# math title as "plotlysupply:colorbar_title:<area>:<side>", any other bar
+	# of the area as "...:<area>#<n>:<side>" (n kept in its trace's meta).
+	# With one annotation per area, a second math title replaced the first and
+	# was drawn at the first bar; the second bar had none.
+	xs = collect(range(0, 1; length = 30)); ys = collect(range(0, 1; length = 30))
+	U = [sin(4x) * cos(3y) for x in xs, y in ys]
+	prefix = "plotlysupply:colorbar_title:"
+	titles(f) = Dict(String(a[:name])[(length(prefix) + 1):end] => a
+		for a in _c_sd.(get(_c_layout(f), :annotations, Any[])) if startswith(string(get(a, :name, "")), prefix))
+	fig = plot_heatmap(xs, ys, U; colorbar_title = "\$|E|\$")
+	plot_contour!(fig, xs, ys, U .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$")
+	t = titles(fig)
+	@test sort!(collect(keys(t))) == ["x#2:top", "x:top"]
+	@test t["x:top"][:text] == "\$|E|\$" && t["x:top"][:x] == _c_bar(fig.data[1])[:x]
+	@test t["x#2:top"][:text] == "\$\\phi\$" && t["x#2:top"][:x] == _c_bar(fig.data[2])[:x]
+	@test _c_bar(fig.data[1])[:x] < _c_bar(fig.data[2])[:x]
+	before = _c_json(fig)
+	@test !_C._finalize_figure!(fig) && _c_json(fig) == before
+	# moved bars take their own titles along
+	colorbar!(fig; side = :bottom)
+	t = titles(fig)
+	@test sort!(collect(keys(t))) == ["x#2:top", "x:top"]
+	@test t["x:top"][:y] == _c_bar(fig.data[1])[:y] && t["x#2:top"][:y] == _c_bar(fig.data[2])[:y]
+	@test _c_bar(fig.data[1])[:y] != _c_bar(fig.data[2])[:y]
+	# the title stays with its bar when another trace goes, and goes with its own
+	deletetraces!(fig, 1)
+	t = titles(fig)
+	@test collect(keys(t)) == ["x#2:top"] && t["x#2:top"][:text] == "\$\\phi\$" && t["x#2:top"][:y] == _c_bar(fig.data[1])[:y]
+	# a plain title goes on the bar, and the annotation goes
+	colorbar!(fig; title = "phase")
+	@test isempty(titles(fig)) && _c_sd(_c_bar(fig.data[1])[:title])[:text] == "phase"
+	# a titled contour over an untitled heatmap labels its own bar
+	g = plot_heatmap(xs, ys, U)
+	plot_contour!(g, xs, ys, U .^ 2; coloring = "lines", colorbar_title = "\$\\phi\$")
+	@test collect(keys(titles(g))) == ["x#2:top"] && titles(g)["x#2:top"][:x] == _c_bar(g.data[2])[:x]
+	# shared_colorbar! draws one bar with the first title; the bars' own titles go
+	shared_colorbar!(fig)
+	@test isempty(filter(k -> startswith(k, "x"), collect(keys(titles(fig)))))
+	h = plot_heatmap(xs, ys, U; colorbar_title = "\$|E|\$")
+	plot_heatmap!(h, xs, ys, 2 .* U; colorbar_title = "\$|H|\$")
+	shared_colorbar!(h)
+	@test collect(keys(titles(h))) == ["coloraxis:top"] && titles(h)["coloraxis:top"][:text] == "\$|E|\$"
+	# a field's tag sits in a meta mapping that keeps the field's kind
+	l = plot_heatmap(xs, ys, U; colorbar_title = "\$|E|\$")
+	plot_heatmap!(l, xs, ys, 2 .* U; colorbar_title = "\$|H|\$", tight = false)
+	@test sort!(collect(keys(titles(l)))) == ["x#2:top", "x:top"]
+	@test _C._fin_field_kind(_C._plot_obj(l).data[1]) === :tight && _C._fin_field_kind(_C._plot_obj(l).data[2]) === :loose
+	# one bar: the name it always had
+	@test collect(keys(titles(plot_heatmap(U; colorbar_title = "\$u\$")))) == ["x:top"]
+end
+
+@testset "math titles beside a horizontal bar or of a bar placed by the user get room" begin
+	# A math title at the end of a horizontal bar is upright: it reaches its
+	# text width past the bar, not its height (a :ieee contour's 124 px title
+	# was given 24 px of margin and drawn off the page). A bar placed with
+	# `x`/`y` is the user's: plotly pushes the margins for the bar but not for
+	# its title, which was cut at the page bottom.
+	U = [sin(a) * cos(b) for a in range(0, 3; length = 20), b in range(0, 3; length = 20)]
+	note(f) = only(a for a in _c_sd.(get(_c_layout(f), :annotations, Any[]))
+		if startswith(string(get(a, :name, "")), "plotlysupply:colorbar_title:"))
+	margin(f) = _c_sd(_c_layout(f)[:margin])
+	font(f) = _C._fin_font_size(_C._plot_obj(f).layout)
+	fig = with_style(() -> plot_contour(U), :ieee)
+	colorbar!(fig; side = :bottom, title = "\$|E|^2\$ normalised intensity", title_side = :right)
+	a = note(fig)
+	# (measured in the figure's own style, as the finalizer measures it)
+	width = _C._with_figure_style(() -> _C._text_extent(a[:text], font(fig))[1], _C._plot_obj(fig))
+	@test a[:x] == 1 && margin(fig)[:r] >= a[:xshift] + width
+	before = _c_json(fig)
+	@test !_C._finalize_figure!(fig) && _c_json(fig) == before
+	g = plot_heatmap(U)
+	colorbar!(g; side = :bottom, y = -0.3, title = "\$|E|\$", title_side = :bottom)
+	a, m = note(g), margin(g)
+	Hp = something(get(_c_layout(g), :height, nothing), 500) - m[:t] - m[:b]
+	# the title's top lies -y * Hp - yshift px below the plot area; one row more
+	@test m[:b] >= -a[:y] * Hp - a[:yshift] + 1.6 * font(g)
+	before = _c_json(g)
+	@test !_C._finalize_figure!(g) && _c_json(g) == before
+end
+
 @testset "shared_colorbar!" begin
 	sf, values = _c_heatmap_grid(1, 3; scale = 5.0)
 	@test shared_colorbar!(sf; title = "I", colorscale = "viridis") === sf

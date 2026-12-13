@@ -85,6 +85,12 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 			# several lines become an array
 			"(a) Mixed strain\n\$-u_2(0,1)=0.17\$" => "\$\\begin{array}{c}{\\text{(a) Mixed strain}}\\\\{-u_2(0,1)=0.17}\\end{array}\$",
 			"\$x\$\n\$[0,1]\$" => "\$\\begin{array}{c}{x}\\\\{[0,1]}\\end{array}\$",
+			# a <br> tag inside the math breaks the line too (a tag named br or br/)
+			"\$a<br>b\$" => "\$\\begin{array}{c}{a}\\\\{b}\\end{array}\$",
+			"x \$a<br/>b\$" => "\$\\begin{array}{c}{\\text{x }a}\\\\{b}\\end{array}\$",
+			"\$a<BR />b\$ c" => "\$\\begin{array}{c}{a}\\\\{b\\text{ c}}\\end{array}\$",
+			# other < and > stay math
+			"\$a<b, c>d\$" => "\$a<b, c>d\$",
 		]
 		for (input, want) in cases
 			@test mathtext(input) == want
@@ -98,7 +104,8 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test mathtext("plain"; size = "\\large") == "plain"
 		@test mathtext(mathtext("Time \$t\$"; size = "\\large"); size = "\\large") == "\$\\large{\\text{Time }t}\$"
 		# converting a converted label again changes nothing
-		for s in ("(a) Mesh, \$\\lambda\$", "cost \\\$5 and \\\$10", "a < b, \$x\$", "&amp;lt; \$x\$", "\$x\$\n\$[0,1]\$")
+		for s in ("(a) Mesh, \$\\lambda\$", "cost \\\$5 and \\\$10", "a < b, \$x\$", "&amp;lt; \$x\$", "\$x\$\n\$[0,1]\$",
+				"\$a<br>b\$")
 			once = mathtext(s)
 			@test mathtext(once) == once
 		end
@@ -158,6 +165,54 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		s = plot_surface([1.0, 2.0], [1.0, 2.0], U; xlabel = "\$\\Delta T\$ (K)", ylabel = "\$k_0 a\$")
 		@test _lookup(s.layout, :scene, :xaxis, :title, :text) == "\u0394T (K)"
 		@test _lookup(s.layout, :scene, :yaxis, :title, :text) == "k<sub>0</sub>a"
+		# A literal dollar is written as the entity plotly decodes, never as `$`:
+		# plotly hands any SVG text with two `$` to MathJax, and colorbar tick
+		# labels "\$1k to \$2k" were typeset (the export waited for its timeout).
+		escaped = "\\\$1k to \\\$2k"
+		@test PS._label_plain(escaped) == "&#36;1k to &#36;2k"
+		@test PS._label_plain(PS._label_plain(escaped)) == PS._label_plain(escaped)
+		# a dollar sign the math converts to (`\unicode{36}`, `\text{\$}`) as well
+		@test PS._label_plain("\$\\unicode{36}5\$ or \$\\text{\\\$}x\$") == "&#36;5 or &#36;x"
+		dollars = ["&#36;1k to &#36;2k", "&#36;2k+"]
+		@test ticktext(plot_heatmap(U; colorbar_ticks = [1, 4], colorbar_ticklabels = [escaped, "\\\$2k+"]).data[1]) == dollars
+		fig = plot_contour(U)
+		colorbar!(fig; ticks = [1, 4], ticklabels = [escaped, "\\\$2k+"])
+		@test ticktext(fig.data[1]) == dollars
+		@test ticktext(plot_surface([1.0, 2.0], [1.0, 2.0], U; colorbar_ticks = [1, 4],
+			colorbar_ticklabels = [escaped, "\\\$2k+"]).data[1]) == dollars
+		@test pl(plot_bar(["a", "b"], [1, 2]; text = [escaped, "b"])).data[1][:text] == [dollars[1], "b"]
+		# WebGL scene text does not decode entities: a raw dollar there
+		s = plot_surface([1.0, 2.0], [1.0, 2.0], U; xlabel = escaped)
+		@test _lookup(s.layout, :scene, :xaxis, :title, :text) == "\$1k to \$2k"
+	end
+
+	@testset "text estimates count what plotly.js draws" begin
+		# plotly.js 2.35.2 (svg_text_utils) styles the tags sup, sub, s, u, b, i,
+		# a, span and em (bold italic) and decodes a few entities; any other
+		# `<…>` or `&…;` is drawn as written.
+		ext(s) = PS._text_extent(s, 12.0; family = "Arial")[1]
+		@test ext("p<0.05 (n>30)") ≈ ext("p&lt;0.05 (n&gt;30)")
+		@test ext("<strong>Proposed</strong>") ≈ ext("&lt;strong&gt;Proposed&lt;/strong&gt;")
+		@test ext("a<br/>b") ≈ ext("a&lt;br/&gt;b")                   # no line break for plotly
+		@test ext("A&mdash;B") ≈ ext("A&amp;mdash;B")
+		@test ext("&#X41;&AMP;") ≈ ext("&amp;#X41;&amp;AMP;")       # not entities (upper case)
+		@test ext("&#x41;&#65;&lt;") ≈ ext("AA<")
+		@test ext("a&nbsp;b") ≈ ext("a b") && ext("a&#160;b") ≈ ext("a b")
+		# the styled tags: bold, italic (wider than bold: the slant's ink), the
+		# rest plain; scripts shrink, nested ones again; a closing tag ends the
+		# innermost open one, and an open tag goes on over a line break
+		@test ext("<b>Proposed</b>") > ext("Proposed") && ext("<B>Proposed</B>") ≈ ext("<b>Proposed</b>")
+		@test ext("<i>Proposed</i>") > ext("<b>Proposed</b>")
+		@test ext("<em>Proposed</em>") ≈ ext("<b><i>Proposed</i></b>")
+		@test ext("<span style=\"color:red\">x</span><u>y</u><s>z</s><a href=\"#\">w</a>") ≈ ext("xyzw")
+		@test ext("x<sup>2</sup>") < ext("x2") && ext("<sup>a<sup>b</sup></sup>") < ext("<sup>ab</sup>")
+		@test ext("<b>a</i>b</b>c") ≈ ext("<b>a</b>bc")
+		@test ext("<b>x<br>Proposed</b>") ≈ ext("<b>Proposed</b>")
+		# never smaller than drawn: legend entries measured in the renderer
+		# (12 px, plotly's default font list)
+		for (text, drawn) in ("p<0.05 (n>30)" => 92.4, "<strong>Proposed</strong>" => 176.9, "<em>Proposed</em>" => 64.3)
+			@test PS._text_extent(text, 12.0)[1] >= drawn
+		end
 	end
 
 	@testset "title!: figure title" begin
@@ -795,6 +850,65 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		relayout!(f; template = PB.templates[:plotly_dark])
 		set_legend!(f; frame = true)
 		@test lg(f)[:bgcolor] == dark.bgcolor
+	end
+
+	@testset "legend estimates follow plotly.js" begin
+		# plotly.js 2.35.2 (legend/draw.js computeLegendDimensions) keeps
+		# `tracegroupgap` (10 px) between the groups of a vertical legend whose
+		# order is "grouped" - its default once a trace has a legendgroup, as
+		# the stems of plot_stem do.
+		f = plot_stem(1:5, [collect(1.0:5), collect(2.0:6), collect(3.0:7)]; legend = ["a", "b", "c"])
+		set_legend!(f; position = :outside_right)
+		grouped = PS._legend_box_height(pl(f), "legend")
+		relayout!(f; legend_traceorder = "normal")
+		@test grouped - PS._legend_box_height(pl(f), "legend") == 2 * 10
+		relayout!(f; legend_traceorder = "grouped", legend_tracegroupgap = 4)
+		@test grouped - PS._legend_box_height(pl(f), "legend") == 2 * (10 - 4)
+		# entries without a group form one group: no gap
+		g = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "b", "c"])
+		ungrouped = PS._legend_box_height(pl(g), "legend")
+		relayout!(g; legend_traceorder = "grouped")
+		@test PS._legend_box_height(pl(g), "legend") == ungrouped
+		# A title without a size of its own is drawn at Math.round(1.2 x) the
+		# entries' size (Lib.bigFont, a half rounds up): 8.75 px entries, 11 px.
+		fig = plot_scatter(1:3, [[1, 2, 3], [3, 2, 1]]; legend = ["a", "b"])
+		set_legend!(fig; fontsize = 8.75, title = "T")
+		@test PS._legend_title_size(pl(fig), lg(fig)) == 11
+		# A title left of column entries takes its drawn width (at the title
+		# size, in the legend's family) from the room the columns may use.
+		fig = plot_scatter(1:3, [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]; legend = ["alpha", "beta", "gamma", "delta"])
+		set_legend!(fig; position = :topright, title = "Simulation method", title_side = :left)
+		p, box = pl(fig), lg(fig)
+		widths = PS._legend_entry_widths(p, box, PS._legend_entry_indices(p, "legend"))
+		body = PS._legend_columns_width(widths, PS._legend_column_assignment(4, 4, 'c'), 0.0, 0.0)
+		title = PS._text_extent("Simulation method", PS._legend_title_size(p, box);
+			family = PS._legend_entry_font_family(p, box))[1] + 2 * PS._LEGEND_ITEM_GAP
+		area = body + title - 5
+		used = @test_logs (:warn, r"legend columns") PS._legend_apply_columns!(p, "legend", 4; area = area, who = "probe")
+		@test used < 4 && PS._legend_box_size(p, "legend")[1] <= area
+	end
+
+	@testset "set_fonts!: the family reaches the text estimates" begin
+		# The estimates measure in the family of the figure's style; set_fonts!
+		# recorded the sizes it set there but not the family, so a long x title
+		# under :publication was measured in Times after a switch to Courier New,
+		# left unbroken and drawn past both page edges.
+		long = "temperature of the sample measured at the probe position near the inlet of the channel (K)"
+		xtitle(f) = PS._fin_title_text(pl(f).layout.fields[:xaxis])
+		f = with_style(() -> plot_scatter(1:10, sin.(1:10); xlabel = long), :publication)
+		@test !occursin("<br>", xtitle(f))
+		set_fonts!(f; family = "Courier New")
+		@test PS._figure_recorded_style(pl(f)).font_family == "Courier New"
+		@test PS._with_figure_style(PS._text_scope_family, pl(f)) == "Courier New"
+		@test occursin("<br>", xtitle(f))
+		# a family without a table is estimated with the widest measured faces
+		set_fonts!(f; family = "Fira Mono")
+		@test PS._with_figure_style(() -> [m.name for m in PS._text_family_candidates(PS._text_scope_family())], pl(f)) ==
+			[PS._TEXT_FAMILY_DEFAULT.name]
+		# a call without a family keeps it; the sizes are recorded as before
+		set_fonts!(f; size = 9)
+		@test PS._figure_recorded_style(pl(f)).font_family == "Fira Mono" &&
+			PS._figure_recorded_style(pl(f)).fontsize == 9
 	end
 
 	@testset "default legend placement avoids the data" begin
