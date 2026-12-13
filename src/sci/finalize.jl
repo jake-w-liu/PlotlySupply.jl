@@ -1094,16 +1094,28 @@ function _fin_mapping_font_size(mapping, key::Symbol, default::Float64)
 	return _fin_isfinite_real(size) && size > 0 ? Float64(size) : default
 end
 
-# Visible characters of a tick or title text: HTML tags, `$` delimiters and
-# TeX braces/scripts dropped, a TeX command counted as one glyph, and an
-# entity plotly.js decodes (`_FIN_ENTITY`, `_text_entity_char`) as the one
-# character it stands for: the `&#36;` of an escaped dollar counted five.
+# Visible characters of a tick or title text: the tags plotly.js styles
+# (`_fin_markup_tag`), `$` delimiters and TeX braces/scripts dropped, a TeX
+# command counted as one glyph, and an entity plotly.js decodes
+# (`_FIN_ENTITY`, `_text_entity_char`) as the one character it stands for:
+# the `&#36;` of an escaped dollar counted five.
 function _fin_text_chars(text)
 	s = text isa AbstractString ? String(text) : string(text)
-	s = replace(s, r"<[^>]*>" => "")
+	occursin('<', s) && (s = replace(s, r"<[^<>]*>" => _fin_markup_tag))
 	occursin('&', s) && (s = replace(s, _FIN_ENTITY => _fin_entity_glyph))
 	s = replace(s, r"\\[A-Za-z]+" => "x", r"[\$\{\}\^_]" => "")
 	return length(s)
+end
+
+# A `<…>` holding no other `<` or `>` (plotly.js 2.35.2 svg_text_utils
+# SPLIT_TAGS) is dropped when plotly styles it, its name (after `<` or `</`,
+# up to a space or the `>`, in any case: ONE_TAG) one of
+# `_MATHTEXT_HTML_TAGS`, as `_text_plain_run` reads it; any other is drawn as
+# written: every `<…>` was dropped, and "p<0.05 (n>30)" counted 4 characters
+# for its 13.
+function _fin_markup_tag(tag::AbstractString)
+	m = match(r"^</?([^ >]*)", tag)
+	return m !== nothing && lowercase(m.captures[1]) in _MATHTEXT_HTML_TAGS ? "" : tag
 end
 
 # An HTML entity as plotly.js 2.35.2 reads one in SVG text (svg_text_utils

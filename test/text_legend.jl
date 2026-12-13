@@ -223,6 +223,11 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test PS._fin_text_chars("&#x24;&lt;") == 2 && PS._fin_text_chars("&nbsp;") == 1
 		# what plotly.js draws as written is counted as written
 		@test PS._fin_text_chars("&mdash;") == 7 && PS._fin_text_chars("&#X41;") == 6
+		# Only the tags plotly.js styles are markup; any other `<…>` is drawn
+		# as written ("p<0.05 (n>30)" counted 4 for its 13 characters).
+		@test PS._fin_text_chars("p<0.05 (n>30)") == 13 && PS._fin_text_chars("x <strong>y</strong>") == 20
+		@test PS._fin_text_chars("<b>bold</b> a<SUP>2</SUP>") == 7 && PS._fin_text_chars("a<br>b") == 2
+		@test PS._fin_text_chars("<span style=\"color:red\">red</span>") == 3
 		f = plot_scatter(1:2, [1.0, 2.0])
 		yticks!(f, [1, 2], ["\\\$1", "\\\$2"])
 		axis = pl(f).layout.fields[:yaxis]
