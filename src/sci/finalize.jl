@@ -3840,7 +3840,8 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		d = vertical ? _cmn_y_axis_domain(layout, key) : _fin_domain(layout, key)
 		centre = vertical ? m.b + (d[1] + d[2]) / 2 * Hp : m.l + (d[1] + d[2]) / 2 * Wp
 		extent = vertical ? H : W
-		width = _text_extent(plain, size)[1] * _FIN_WRAP_WIDTH_SHARE
+		drawn = _text_extent(plain, size)[1]
+		width = drawn * _FIN_WRAP_WIDTH_SHARE
 		offset, span = vertical ? (m.b, Hp) : (m.l, Wp)
 		# The cell bounds lie beyond the axis' own span: a title within it
 		# (most are) fits them, and they are not looked up (Q27).
@@ -3859,7 +3860,12 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		vertical && (hi_px = min(hi_px, extent - title_band))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
 		# (A font of 1e308 px leaves no room at all: errors-inputs-r2-03.)
-		chars = room / (_FIN_WRAP_CHAR_EM * size)
+		# A title whose characters are wider on average than
+		# `_FIN_WRAP_CHAR_EM` (a monospace family: Courier New's 0.6 em) is
+		# broken at its own average, or its lines ran past the page.
+		count = _fin_text_chars(plain)
+		char_em = count > 0 && size > 0 ? max(_FIN_WRAP_CHAR_EM, drawn / (count * size)) : _FIN_WRAP_CHAR_EM
+		chars = room / (char_em * size)
 		max_chars = chars >= 1 ? floor(Int, min(chars, Float64(typemax(Int32)))) : 1
 		# A title that fits is left on one line: the char count above errs on
 		# the large side (0.55 em against 0.46-0.5 drawn), so the width comes

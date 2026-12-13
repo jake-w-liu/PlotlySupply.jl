@@ -818,9 +818,19 @@ function _text_family_candidates(family::AbstractString)
 	end
 end
 
-# The text family of the style in scope (`_with_figure_style` puts a figure's
-# own style in scope for its mutators, the finalizer and exports).
-_text_scope_family() = _active_style().font_family
+# The `layout.font.family` of the figure whose mutator, finalize or export
+# runs (`_with_figure_style` scopes it), "" outside them or when it sets none.
+const _TEXT_FIGURE_FAMILY = Base.ScopedValues.ScopedValue{String}("")
+
+# The family the text estimates measure in: the figure's own
+# `layout.font.family`, in which plotly.js draws its text (`set_fonts!(fig;
+# family)` writes it, also on a figure without a style), else the family of
+# the style in scope (`_with_figure_style` puts a figure's own style in
+# scope for its mutators, the finalizer and exports).
+function _text_scope_family()
+	family = _TEXT_FIGURE_FAMILY[]
+	return isempty(strip(family)) ? _active_style().font_family : family
+end
 
 # Advance and ink overhangs (left, right; em) of `c` in family `m`. A
 # character the table does not list: nothing for a zero-width one, 1 em for a

@@ -2505,11 +2505,16 @@ ended. A mutation never changes the figure's style otherwise.
 function _with_figure_style(f, fig; adopt::Bool = false)
 	adopt && _style_adopt!(fig)
 	recorded = _figure_recorded_style(fig)
+	# The text estimates measure in the figure's own font family
+	# (`_text_scope_family`): one set on a figure without a style
+	# (`set_fonts!(fig; family)` on the default look) was ignored.
+	family = _figure_font_family(fig)
 	if recorded === nothing
 		# A mutator found the active style to be the default look (else the
 		# figure has just adopted it): it runs under that active style, also
 		# when it is the baseline a record-less figure's finalize scoped.
-		adopt && return f()
+		adopt && return family == _TEXT_FIGURE_FAMILY[] ? f() :
+			Base.ScopedValues.with(f, _TEXT_FIGURE_FAMILY => family)
 		# sm-11: a figure that carries no style carries the default look
 		# (`_style_record` writes nothing for it), so the finalizer, the raw
 		# verbs and an export read `PlotStyle()`, not a style active around
@@ -2517,8 +2522,15 @@ function _with_figure_style(f, fig; adopt::Bool = false)
 		# 3.5 in).
 		recorded = _STYLE_BASELINE
 	end
-	recorded === _STYLE_SCOPE[] && return f()
-	return Base.ScopedValues.with(f, _STYLE_SCOPE => recorded)
+	recorded === _STYLE_SCOPE[] && family == _TEXT_FIGURE_FAMILY[] && return f()
+	return Base.ScopedValues.with(f, _STYLE_SCOPE => recorded, _TEXT_FIGURE_FAMILY => family)
+end
+
+# The figure's own `layout.font.family` ("" when it sets none).
+function _figure_font_family(fig)
+	layout = fig isa PlotlyBase.Layout ? fig : _cmn_plot(fig).layout
+	family = _cmn_mapping_get(get(layout.fields, :font, nothing), :family)
+	return family isa AbstractString ? String(family) : ""
 end
 
 function _style_adopt!(fig)

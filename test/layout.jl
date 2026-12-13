@@ -1508,6 +1508,30 @@ end
     @test labels == ["0.01260"] && est(".4r", [0.0126]) == length(labels[1])
 end
 
+@testset "the text estimates of a figure without a style read its font family" begin
+    # The estimates measured text in the family of the figure's style; a
+    # figure without one (the default look) took plotly's default list
+    # whatever its `layout.font.family`: after set_fonts!(f; family = "Courier
+    # New") a 91-character x title was left on one line and drawn from -28 to
+    # 728 px on a 700 px page.
+    long = "temperature of the sample measured at the probe position near the inlet of the channel (K)"
+    f = plot_scatter(1:10, sin.(1:10); xlabel = long)
+    @test !occursin("<br>", _title_text(_ax(f, :xaxis)))
+    set_fonts!(f; family = "Courier New")
+    p = _lplot(f)
+    @test _LY._with_figure_style(_LY._text_scope_family, p) == "Courier New"
+    @test occursin("<br>", _title_text(_ax(f, :xaxis))) && _settled(f)
+    box = only(_svg_boxes(f, Dict("x" => "g.g-xtitle"))["x"])
+    @test box[1] >= 0 && box[3] <= 700
+    # The figure still carries no style, and math is drawn as before (it
+    # inherits the text font only under a style that sets one).
+    @test _LY._figure_recorded_style(p) === nothing
+    @test _LY._with_figure_style(_LY._text_inherits_text_font, p) == false
+    # Without a family of its own nothing changes.
+    plain = plot_scatter(1:10, sin.(1:10); xlabel = "x")
+    @test _LY._with_figure_style(_LY._text_scope_family, _lplot(plain)) == ""
+end
+
 @testset "a title is not broken narrower than its widest word" begin
     # A word wider than the room keeps a row of its own; breaking the other
     # rows narrower than it adds rows and no width. In a crowded 2 x 3 :aps
