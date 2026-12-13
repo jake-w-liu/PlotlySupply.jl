@@ -492,6 +492,36 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		kd = plot_scatter(x, [x, 2x]; legend = ["same", "same"], color = ["black", "black"])
 		set_legend!(kd; dedupe = false)
 		@test shown(kd.data[2])
+		# merges are made again from the traces present: an entry whose listed
+		# trace was deleted or renamed is listed again ...
+		md = plot_scatter(x, [x, 2x, 3x]; legend = ["a", "a", "b"], color = "red")
+		set_legend!(md)
+		deletetraces!(md, 1)
+		set_legend!(md)
+		@test all(shown, md.data) && !any(t -> haskey(t.fields, :legendgroup), md.data)
+		mr = plot_scatter(x, [x, 2x]; legend = ["a", "a"], color = "red")
+		set_legend!(mr)
+		restyle!(mr, 1; name = "renamed")
+		set_legend!(mr)
+		@test all(shown, mr.data) && !any(t -> haskey(t.fields, :legendgroup), mr.data)
+		ms = plot_scatter(x, [x, 2x]; legend = ["a", "a"], color = "red")
+		set_legend!(ms)
+		restyle!(ms, 1; line_color = "blue")
+		set_legend!(ms)
+		@test all(shown, ms.data) && !any(t -> haskey(t.fields, :legendgroup), ms.data)
+		# ... and every merge has its own group, whatever indices insertions
+		# or deletions gave the traces of earlier merges
+		mg = plot_scatter(x, [x, 2x, 3x, 4x]; legend = ["a", "a", "b", "b"], color = ["red", "red", "blue", "blue"])
+		set_legend!(mg)
+		deletetraces!(mg, 1, 2)
+		plot_scatter!(mg, x, [5x, 6x]; legend = ["c", "c"], color = "green")
+		set_legend!(mg)
+		merged = [t.fields[:legendgroup] for t in mg.data]
+		@test merged[1] == merged[2] && merged[3] == merged[4] && merged[1] != merged[3]
+		@test [shown(t) for t in mg.data] == [true, false, true, false]
+		settled = data_json(mg)
+		set_legend!(mg)
+		@test data_json(mg) == settled
 		# a style sizes the legend title like the legend; a user size is kept
 		f = with_style(:nature) do
 			g = plot_scatter(x, [x, 2x]; legend = ["alpha", "beta"])
@@ -637,6 +667,19 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test lg(sf, id22)[:visible] === false
 		@test set_legend!(sf; showlegend = false) === sf
 		@test pl(sf).layout.fields[:showlegend] === false
+		# keywords left at their defaults keep a legend the user hid, in both modes
+		set_legend!(sf; ncols = 2)
+		subplot_legends!(sf; position = :bottomleft)
+		set_legend!(sf; row = 1, col = 2, fontsize = 9)
+		@test pl(sf).layout.fields[:showlegend] === false
+		hidden_figure_legend = subplots(1, 2; sync = false, per_subplot_legends = false)
+		plot_scatter!(hidden_figure_legend, x, x; legend = "a", row = 1, col = 1)
+		relayout!(hidden_figure_legend; showlegend = false)
+		set_legend!(hidden_figure_legend; fontsize = 10)
+		set_legend!(hidden_figure_legend; position = :outside_bottom)
+		@test pl(hidden_figure_legend).layout.fields[:showlegend] === false
+		set_legend!(hidden_figure_legend; showlegend = true)
+		@test pl(hidden_figure_legend).layout.fields[:showlegend] === true
 		# an outside position merges the cell legends into one deduplicated figure legend ...
 		sm = subplots(1, 3; sync = false)
 		for c in 1:3
@@ -650,6 +693,17 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		set_legend!(sm; legend_target = :cell, position = :topleft)
 		@test sm.per_subplot_legends && count(shown, pl(sm).data) == 6
 		@test length(unique(t.fields[:legend] for t in pl(sm).data)) == 3
+		# a merge made after traces were inserted before the merged ones gets
+		# its own group (a click on "c" does not hide "a")
+		fm = subplots(1, 2; sync = false, per_subplot_legends = false)
+		plot_scatter!(fm, x, x; legend = "a", color = "red", row = 1, col = 1)
+		plot_scatter!(fm, x, 2x; legend = "a", color = "red", row = 1, col = 2)
+		set_legend!(fm)
+		addtraces!(fm, 1, PB.scatter(x = x, y = 3x, name = "c", line_color = "green"),
+			PB.scatter(x = x, y = 4x, name = "c", line_color = "green"); row = 1, col = 1)
+		set_legend!(fm)
+		fg = [t.fields[:legendgroup] for t in pl(fm).data]
+		@test fg[1] == fg[2] && fg[3] == fg[4] && fg[1] != fg[3] && count(shown, pl(fm).data) == 2
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]
 		s3 = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))
@@ -803,6 +857,22 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test corner(ref) == ("right", "top")
 		vline!(ref, 185; dash = "dot", legend = "event")
 		@test corner(ref) != ("right", "top")
+		# an explicit range on a date axis is the window scored, as a numeric
+		# one is: a curve that rises, then stays at its top, leaves only the
+		# bottom of its second half free
+		year = collect(Dates.Date(2020, 1, 1):Dates.Day(1):Dates.Date(2020, 12, 31))
+		plateau = min.(1.0, range(0.0, 2.0; length = length(year)))
+		@test corner(plot_scatter(collect(1.0:366.0), plateau; legend = "plateau", xrange = (183, 366))) == ("left", "bottom")
+		for half in ((Dates.Date(2020, 7, 1), Dates.Date(2020, 12, 31)), (Dates.DateTime(2020, 7, 1), Dates.DateTime(2020, 12, 31)),
+				("2020-07-01", "2020-12-31"), (Dates.Date(2020, 7, 1), nothing))
+			@test corner(plot_scatter(year, plateau; legend = "plateau", xrange = half)) == ("left", "bottom")
+			cell = subplots(1, 1; sync = false)
+			plot_scatter!(cell, year, plateau; legend = "plateau", xrange = half)
+			@test corner(cell) == ("left", "bottom")
+		end
+		partial = plot_scatter(year, plateau; legend = "plateau")
+		relayout!(partial; xaxis_range = ["2020-07-01", nothing], xaxis_autorange = "max")
+		@test PS._scat_best_legend_position(pl(partial)) === :bottomleft
 		# numeric strings are placed as the numbers plotly.js draws
 		years = ["2019", "2020", "2021", "2022", "2023"]
 		stacks = [[12.0, 15, 18, 22, 25], [5.0, 6, 8, 9, 12]]
@@ -845,6 +915,25 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		gr = range(-2, 2; length = 9)
 		X = [a for a in gr, b in gr]; Y = [b for a in gr, b in gr]
 		@test lg(plot_quiver(X, Y, -Y, X; sizeref = 1.0, legend = "F", colorby = :magnitude, style = :triangle))[:x] > 1
+		# a legend wider than the plot area the axis labels leave goes outside
+		# (a journal style's margins are a few px: the y tick labels and a long,
+		# wrapped y title take a third of an :aps figure)
+		xs1 = collect(range(0.0, 1000.0; length = 30))
+		names3 = ["a 1", "a long legend entry name for a series 2", "\$\\alpha = 0.5\$ 3"]
+		aps(ylabel, names) = with_style(:aps) do
+			plot_scatter([xs1 for _ in names], [100.0 .* (xs1 .^ k .+ 1) for k in 1:length(names)];
+				xlabel = "x", ylabel = ylabel, title = "Title", legend = names)
+		end
+		wide = aps("normalised transmitted power through the device (a.u.)", names3)
+		w, h = PS._scat_legend_plot_px(pl(wide))
+		@test PS._legend_box_size(pl(wide), "legend")[1] > w && w < 200
+		@test lg(wide)[:yref] == "container" && lg(wide)[:yanchor] == "bottom"
+		PS._finalize_figure!(wide)
+		W, H = PS._fin_layout_size(pl(wide).layout)
+		m = sd(PS._finalize_export_copy(pl(wide), (width = W, height = H)).layout.fields[:margin])
+		@test m[:r] < 20 && W - m[:l] - m[:r] > 100                      # no room beside the axes is taken
+		# a legend the plot area holds stays inside it
+		@test 0 <= lg(aps("power (a.u.)", ["a", "b", "c"]))[:x] <= 1
 		# a very long name: below the axes while its entry fits, else inside; a plot area is kept
 		p = plot_scatter([1.0, 2, 3], [1.0, 4, 9]; legend = repeat("abcdefghij", 10))
 		@test lg(p)[:yref] == "container" && lg(p)[:y] == 0

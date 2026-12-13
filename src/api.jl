@@ -1970,13 +1970,14 @@ function _legend_anchor_fields(opts)
 end
 
 # Visible-legend flag after a legend pass: an explicit choice wins; otherwise
-# `true` once any trace shows an entry (written only when unset unless
-# `replace`, so a `relayout!(fig; showlegend=false)` survives later appends).
-function _legend_set_showlegend!(p::Plot, showlegend, replace::Bool)
+# `true` once any trace shows an entry, written only when unset, so a
+# `relayout!(fig; showlegend=false)` survives later appends and every
+# `set_legend!`/`subplot_legends!` call that leaves `showlegend` at `nothing`.
+function _legend_set_showlegend!(p::Plot, showlegend)
 	if showlegend isa Bool
 		p.layout.fields[:showlegend] = showlegend
 	elseif any(trace -> trace isa GenericTrace && _trace_will_showlegend(trace), p.data)
-		replace ? (p.layout.fields[:showlegend] = true) : get!(p.layout.fields, :showlegend, true)
+		get!(p.layout.fields, :showlegend, true)
 	end
 	return nothing
 end
@@ -2194,25 +2195,100 @@ function _legend_style_signature(p::Plot, index::Int, trace::GenericTrace)
 	return Tuple(sig)
 end
 
-# Trace indices (1-based) sharing one legend entry, per legend id; only groups
-# with more than one trace are returned, members in trace order.
-function _legend_dedupe_groups(p::Plot; legend_ids = nothing)
-	groups = Dict{Any, Vector{Int}}()
-	order = Any[]
-	for (index, trace) in enumerate(p.data)
-		trace isa GenericTrace || continue
-		_trace_has_slice_legend(trace) && continue
-		(_trace_has_legend_label(trace) && _trace_will_showlegend(trace)) || continue
-		legend_id = _legend_trace_legend_id(trace)
-		legend_ids === nothing || legend_id in legend_ids || continue
-		key = (legend_id, _legend_style_signature(p, index, trace))
-		members = get!(groups, key) do
-			push!(order, key)
-			Int[]
-		end
-		push!(members, index)
+# Whether `group` is a legend group `_legend_dedupe!` generated (user legend
+# groups are never renamed).
+_legend_is_dedupe_group(group) =
+	group isa AbstractString && startswith(group, _LEGEND_DEDUPE_GROUP_PREFIX)
+
+# Name of the merge group of the entry trace `index` lists in legend
+# `legend_id`: `plotlysupply:dedupe:<legend>:<index>` (the name a legend column
+# links that entry back to, `_legend_clear_column_groups!`), or, when traces
+# outside the merge use that name already (indices shift with insertions and
+# deletions), the first free `…:<index>.<k>`.
+function _legend_dedupe_group_name(legend_id::AbstractString, index::Int, used::Set{String})
+	name = string(_LEGEND_DEDUPE_GROUP_PREFIX, legend_id, ":", index)
+	name in used || return name
+	k = 1
+	while string(name, ".", k) in used
+		k += 1
 	end
-	return [groups[key] for key in order if length(groups[key]) > 1]
+	return string(name, ".", k)
+end
+
+"""
+	_legend_dedupe_plan(p; legend_ids = nothing) -> Vector{Tuple{Int, Any, Any}}
+
+What `_legend_dedupe!` writes to the traces of the legends `legend_ids` (every
+legend when `nothing`): `(index, legendgroup, showlegend)` for each trace whose
+fields change, `nothing` removing the key. Pure.
+
+Merges are made from the traces as they are now: the groups an earlier pass
+generated (`_legend_is_dedupe_group`) and the `showlegend = false` of their
+members are set aside first, so a member whose listed entry was deleted,
+renamed or restyled is listed again (or by the next identical trace), and
+traces that look alike only now are merged. Each merge gets a group name no
+other trace uses (`_legend_dedupe_group_name`), whatever indices later
+insertions or deletions gave the traces of earlier merges.
+"""
+function _legend_dedupe_plan(p::Plot; legend_ids = nothing)
+	data = p.data
+	n = length(data)
+	# Group and `showlegend` of each trace once earlier merges are set aside
+	# (`nothing`: no key); every other trace keeps its fields.
+	groups = Vector{Any}(nothing, n)
+	shows = Vector{Any}(nothing, n)
+	scope = falses(n)
+	used = Set{String}()
+	for (index, trace) in enumerate(data)
+		trace isa GenericTrace || continue
+		group = get(trace.fields, :legendgroup, nothing)
+		show = get(trace.fields, :showlegend, nothing)
+		scope[index] = legend_ids === nothing || _legend_trace_legend_id(trace) in legend_ids
+		if scope[index] && _legend_is_dedupe_group(group)
+			group = nothing
+			show === false && (show = nothing)
+		end
+		groups[index] = group
+		shows[index] = show
+		group isa AbstractString && push!(used, String(group))
+	end
+	# Entries that look identical (`_legend_style_signature`), per legend, in
+	# trace order: listed traces with a label, as `_trace_will_showlegend`
+	# reads them once earlier merges are set aside.
+	members_of = Dict{Any, Vector{Int}}()
+	order = Any[]
+	for (index, trace) in enumerate(data)
+		(scope[index] && trace isa GenericTrace) || continue
+		_trace_has_slice_legend(trace) && continue
+		_trace_has_legend_label(trace) || continue
+		(shows[index] === nothing || shows[index] == true) || continue
+		key = (_legend_trace_legend_id(trace), _legend_style_signature(p, index, trace))
+		push!(get!(() -> (push!(order, key); Int[]), members_of, key), index)
+	end
+	for key in order
+		members = members_of[key]
+		length(members) > 1 || continue
+		lead = members[1]
+		group = groups[lead]
+		in_column = _legend_is_column_group(group)
+		if !(group isa AbstractString) || isempty(group) || in_column
+			group = _legend_dedupe_group_name(key[1], lead, used)
+			push!(used, group)
+		end
+		for (k, index) in enumerate(members)
+			(k == 1 && in_column) && continue
+			groups[index] = group
+			k > 1 && (shows[index] = false)
+		end
+	end
+	plan = Tuple{Int, Any, Any}[]
+	for (index, trace) in enumerate(data)
+		(scope[index] && trace isa GenericTrace) || continue
+		isequal(get(trace.fields, :legendgroup, nothing), groups[index]) &&
+			isequal(get(trace.fields, :showlegend, nothing), shows[index]) && continue
+		push!(plan, (index, groups[index], shows[index]))
+	end
+	return plan
 end
 
 """
@@ -2223,29 +2299,21 @@ Merge legend entries that look identical (same name and style, see
 `legendgroup` (the first member's own group, else a generated one) so a click
 toggles them together, and only the first keeps `showlegend`. A first member
 that sits in a legend column (`_legend_apply_columns!`) keeps its column group
-and the hidden members get a generated group. When a legend had no user
-legend groups, its `traceorder` is pinned to "normal" so the new groups do
-not switch plotly to grouped spacing. Returns whether anything changed.
+and the hidden members get a generated group. Merges of earlier passes are
+made again from the traces present (`_legend_dedupe_plan`). When a legend had
+no user legend groups, its `traceorder` is pinned to "normal" so the new
+groups do not switch plotly to grouped spacing. Returns whether anything
+changed.
 """
 function _legend_dedupe!(p::Plot; legend_ids = nothing)
-	groups = _legend_dedupe_groups(p; legend_ids = legend_ids)
-	isempty(groups) && return false
+	plan = _legend_dedupe_plan(p; legend_ids = legend_ids)
+	isempty(plan) && return false
 	touched = Set{String}()
-	for members in groups
-		first_trace = p.data[members[1]]
-		legend_id = _legend_trace_legend_id(first_trace)
-		group = get(first_trace.fields, :legendgroup, "")
-		in_column = _legend_is_column_group(group)
-		if !(group isa AbstractString) || isempty(group) || in_column
-			group = _LEGEND_DEDUPE_GROUP_PREFIX * legend_id * ":" * string(members[1])
-		end
-		for (k, index) in enumerate(members)
-			(k == 1 && in_column) && continue
-			trace = p.data[index]
-			trace.fields[:legendgroup] = group
-			k > 1 && (trace.fields[:showlegend] = false)
-		end
-		push!(touched, legend_id)
+	for (index, group, show) in plan
+		fields = p.data[index].fields
+		group === nothing ? delete!(fields, :legendgroup) : (fields[:legendgroup] = group)
+		show === nothing ? delete!(fields, :showlegend) : (fields[:showlegend] = show)
+		_legend_is_dedupe_group(group) && push!(touched, _legend_trace_legend_id(p.data[index]))
 	end
 	for legend_id in touched
 		user_groups = any(p.data) do trace
@@ -2553,7 +2621,7 @@ function _apply_subplot_legends!(
 	end
 	# Entries that joined a column legend (`ncols`) take a column.
 	_legend_extend_columns!(p)
-	_legend_set_showlegend!(p, nothing, overwrite)
+	_legend_set_showlegend!(p, nothing)
 	_legend_stack!(p)
 
 	return p
@@ -2619,7 +2687,7 @@ function _apply_figure_legend!(
 	# New entries of a column legend (`ncols`) take a column; earlier traces
 	# are not touched (append-only path).
 	_legend_extend_columns!(p; first = start)
-	_legend_set_showlegend!(p, nothing, explicit)
+	_legend_set_showlegend!(p, nothing)
 	_legend_stack!(p)
 	return p
 end
@@ -2795,7 +2863,7 @@ function _legend_apply_plot!(fig, opts; traces::Bool)
 	end
 	traces && opts.dedupe && _legend_dedupe!(p)
 	traces && _legend_relayout_columns!(p, "legend", opts)
-	_legend_set_showlegend!(p, opts.showlegend, false)
+	_legend_set_showlegend!(p, opts.showlegend)
 	_legend_stack!(p)
 	_refresh!(fig)
 	return fig
@@ -2896,8 +2964,9 @@ current position.
 - `dedupe::Bool = true`: entries with the same name and identical style
   (same line/marker/fill, same colour) in one legend are merged: they join one
   `legendgroup` (clicking toggles all of them) and only the first is listed.
-  Applies to the traces present when `set_legend!` runs; `false` leaves entries
-  as they are.
+  Applies to the traces present when `set_legend!` runs: entries merged by an
+  earlier call are merged again from them (a merged entry whose listed trace
+  was deleted is listed by the next one). `false` leaves entries as they are.
 
 # SubplotFigure
 - `row`, `col`: place only that cell's legend (per-subplot legends must be on,
@@ -2972,7 +3041,7 @@ function set_legend!(
 	# legend groups on the traces.
 	needs_trace_edits =
 		any(_legend_hides_unnamed, p.data) ||
-		(options.dedupe && !isempty(_legend_dedupe_groups(p))) ||
+		(options.dedupe && !isempty(_legend_dedupe_plan(p))) ||
 		options.ncols > 0 || _legend_column_layout(p, "legend") !== nothing
 	return _transactional_high_level_plot_mutation!(
 		needs_trace_edits ? _set_legend_traces_impl! : _set_legend_impl!,
@@ -4103,7 +4172,8 @@ with `plot_*!` get a colorbar next to their own cell (see
 
 Every option except `app` is validated before the figure (or window) is
 created; invalid values throw an `ArgumentError`. Figure-level settings are not changed by the
-per-cell `plot_*!` mutators: set them here or with `relayout!(sf; ...)`.
+per-cell `plot_*!` mutators (their `title`, `width`, `height` and `fontsize` keywords are ignored
+with a warning): set them here or with `relayout!(sf; ...)`.
 
 # Example
 ```julia
@@ -4171,10 +4241,11 @@ function subplots(
 		"subplots: `legend_borderwidth` must be a finite number ≥ 0; got " *
 		"$(repr(legend_borderwidth)).",
 	))
-	# A count past Int (typemax(Int128)) is rejected, not an InexactError
-	# (errors-inputs-r2-03).
+	# A count outside Int (typemax(Int128), -typemax(Int128)) is rejected
+	# before the conversion, not an InexactError (errors-inputs-r2-03).
 	for (name, value) in (("rows", rows), ("cols", cols))
-		value isa Integer && value > typemax(Int) && throw(ArgumentError(
+		value < 1 && throw(ArgumentError("subplots: `$(name)` must be positive; got $(value)."))
+		value > typemax(Int) && throw(ArgumentError(
 			"subplots: `$(name)` = $(value) exceeds $(typemax(Int)).",
 		))
 	end
@@ -4532,6 +4603,9 @@ function _subplot_layout_object_update!(
 	(row === nothing) == (col === nothing) || throw(ArgumentError(
 		"$(who): `row` and `col` must be provided together.",
 	))
+	# PlotlyBase's updater would write `show` into the cell's object; the
+	# whole-figure call rejects it too.
+	_verb_reject_show(who, kwargs)
 	_warn_ignored_subplot_domain(who, with, kwargs)
 	return _transactional_subplot_mutation!(
 		_subplot_layout_object_update_impl!,
@@ -4732,6 +4806,22 @@ function _subplot_layout_vector_update_impl!(
 	return sf
 end
 
+# Keywords a cell update of `layout.annotations`/`shapes`/`images` rejects
+# instead of writing them into the entries (PlotlyBase writes every keyword as
+# an attribute, G26): `show`, as the whole-figure call does, and the cell
+# selectors other than `row` and `col`, which already select the entries on
+# every axis of the cell.
+function _subplot_layout_vector_check(who::AbstractString, kwargs)
+	_verb_reject_show(who, kwargs)
+	for key in (:secondary_y, :inset)
+		haskey(kwargs, key) && throw(ArgumentError(
+			"$(who): `$(key)` does not select entries here; `row` and `col` select " *
+			"the entries on that cell's axes (its secondary y axis included).",
+		))
+	end
+	return nothing
+end
+
 for (updater, vector_key) in (
 	(:update_annotations!, :annotations),
 	(:update_shapes!, :shapes),
@@ -4769,6 +4859,7 @@ for (updater, vector_key) in (
 			(row === nothing || col === nothing) && throw(ArgumentError(
 				$(who * ": `row` and `col` must be provided together."),
 			))
+			_subplot_layout_vector_check($who, kwargs)
 			return _transactional_subplot_mutation!(
 				_subplot_layout_vector_update_impl!,
 				sf,
@@ -4949,9 +5040,9 @@ function _verb_layout_items(verb::Symbol, who::AbstractString, args, kwargs)
 		elseif verb === :add_vline!
 			PlotlyBase.vline(args[1])
 		elseif verb === :add_hrect!
-			PlotlyBase.rect(0, 1, args[1], args[2])
+			Any[PlotlyBase.rect(0, 1, lo, hi) for (lo, hi) in _verb_rect_bounds(args, names, who)]
 		else
-			PlotlyBase.rect(args[1], args[2], 0, 1)
+			Any[PlotlyBase.rect(lo, hi, 0, 1) for (lo, hi) in _verb_rect_bounds(args, names, who)]
 		end
 	end
 	raw = base isa AbstractVector ? base : (base,)
@@ -4960,6 +5051,29 @@ function _verb_layout_items(verb::Symbol, who::AbstractString, args, kwargs)
 		_merge_plotly_attributes!(item.fields, deepcopy(style))
 	end
 	return key, direction, collect(Any, raw)
+end
+
+# The (start, end) pairs of the bands of add_hrect!/add_vrect!: one band for
+# two values, one per entry for two vectors of one length, or one per entry
+# of a vector paired with a value every band shares. PlotlyBase's `rect`
+# recycles the shorter of two vectors (`[0.1, 0.5]` and `[0.2]` gave the
+# bands 0.1-0.2 and 0.5-0.2), walks the characters of a string paired with a
+# vector and fails on a date paired with one, so the pairs are formed here;
+# vectors of different lengths are an ArgumentError.
+function _verb_rect_bounds(args, names, who::AbstractString)
+	lo, hi = args[1], args[2]
+	if lo isa AbstractVector && hi isa AbstractVector
+		length(lo) == length(hi) || throw(ArgumentError(
+			"$(who): `$(names[1])` has $(length(lo)) values but `$(names[2])` has " *
+			"$(length(hi)); give one of each per band, or one value for every band.",
+		))
+		return collect(zip(lo, hi))
+	elseif lo isa AbstractVector
+		return [(value, hi) for value in lo]
+	elseif hi isa AbstractVector
+		return [(lo, value) for value in hi]
+	end
+	return [(lo, hi)]
 end
 
 _verb_domain_ref(current, axis::AbstractString) =
@@ -6747,8 +6861,10 @@ function _subplot_remap_axis_refs(
 end
 
 # Root layout keys of a scratch figure that `_apply_source_layout_to_added_traces!`
-# merges into the target figure: `font`, `coloraxis` and the numbered colour
-# axes (`coloraxis2`, ...) in index order.
+# merges into the target figure: `coloraxis` and the numbered colour axes
+# (`coloraxis2`, ...) in index order. The root `font` is figure-level and is
+# not merged: a per-cell mutator does not change it (`subplots`; its
+# `fontsize` is ignored with a warning, `_subplot_delegate_mutator_impl!`).
 const _SUBPLOT_NUMBERED_COLORAXIS_KEY = r"^coloraxis([2-9]|[1-9][0-9]+)$"
 
 function _subplot_transplanted_root_keys(source::Plot)
@@ -6759,7 +6875,7 @@ function _subplot_transplanted_root_keys(source::Plot)
 		push!(numbered, (parse(Int, m.captures[1]), Symbol(key)))
 	end
 	sort!(numbered)
-	return (:font, :coloraxis, (key for (_, key) in numbered)...)
+	return (:coloraxis, (key for (_, key) in numbered)...)
 end
 
 function _apply_source_layout_to_added_traces!(
@@ -6962,8 +7078,8 @@ function _apply_source_layout_to_added_traces!(
 		end
 	end
 
-	# The root font and every colour axis the mutator wrote ("coloraxis",
-	# "coloraxis2", ...): traces keep the colour-axis id the mutator gave them.
+	# Every colour axis the mutator wrote ("coloraxis", "coloraxis2", ...):
+	# traces keep the colour-axis id the mutator gave them.
 	for key in _subplot_transplanted_root_keys(source)
 		record_change!(
 			key,
@@ -7314,14 +7430,26 @@ function _subplot_delegate_mutator_impl!(
 	# Resolve the target axes first: an empty cell or a missing secondary axis
 	# fails before any trace is built.
 	axis_keys = _subplot_delegate_axis_keys(p, r, c, inset_target, secondary_y, who)
-	# `title`/`width`/`height` are figure-level, not per-cell: the delegate only
-	# transplants traces + per-axis layout, so these would be silently dropped.
-	# Warn instead of leaving the caller wondering why nothing changed.
+	# `title`/`width`/`height`/`fontsize` are figure-level, not per-cell
+	# (`subplots`: per-cell mutators do not change figure-level settings): the
+	# delegate only transplants traces + per-axis layout, so these would be
+	# silently dropped. Warn instead of leaving the caller wondering why
+	# nothing changed. A `fontsize` is checked here and the mutator gets 0:
+	# applied to the scratch figure, it was merged into the figure's root
+	# font and changed the text of every cell.
+	call_kwargs = values(kwargs)
 	let kw = values(kwargs)
 		dropped = Symbol[]
 		get(kw, :title, "") != "" && push!(dropped, :title)
 		get(kw, :width, 0) != 0 && push!(dropped, :width)
 		get(kw, :height, 0) != 0 && push!(dropped, :height)
+		if haskey(kw, :fontsize)
+			_require_size_option(kw[:fontsize], who, "fontsize")
+			if kw[:fontsize] != 0
+				push!(dropped, :fontsize)
+				call_kwargs = merge(kw, (fontsize = 0,))
+			end
+		end
 		isempty(dropped) || @warn "$(who): per-subplot plot_*! ignores figure-level keyword(s) $(dropped); set them on the `subplots(...)` call or via `relayout!(sf; ...)`."
 	end
 	tmp = Plot(Vector{GenericTrace}(undef, 0), Layout())
@@ -7338,7 +7466,7 @@ function _subplot_delegate_mutator_impl!(
 	# dash/marker cycle continues from the traces already in the cell.
 	Base.ScopedValues.with(_CBAR_DEFER_MATH_TITLES => true, _STYLE_CELL => cell_scope) do
 		_with_style_trace_offset(p) do
-			mutator(_StagedPlotMutation(tmp), args...; kwargs...)
+			mutator(_StagedPlotMutation(tmp), args...; call_kwargs...)
 		end
 	end
 	removed = _subplot_unseed_scratch_axes!(tmp, seeded)
@@ -7441,8 +7569,10 @@ figure. Changes to a shared axis act on its group (`_subplot_match_sync!`). The 
 (`row`/`col`, default the active cell; `secondary_y`; or inset `inset` of
 `sf.insets`), the scratch axes' changes are merged into the cell's axes
 (axis references such as `scaleanchor` retargeted to the cell), every
-`coloraxis*` layout object and `font` are merged into the figure, colorbars
-are placed next to the cell and the legends refreshed. Figure-wide
+`coloraxis*` layout object is merged into the figure, colorbars are placed
+next to the cell and the legends refreshed. Figure-level settings are not
+changed (`subplots`): a `title`, `width`, `height` or `fontsize` keyword is
+ignored with a warning. Figure-wide
 `barmode`/`boxmode`/`violinmode` and the bar/box/violin gaps (`bargap`, ...)
 reach the root only when passed explicitly (an automatic box/violin mode
 fills an unset root). `delegate_who` names the public function in the
@@ -10497,6 +10627,26 @@ end
 # These coordinates all reach plotly.js as JSON null.
 _scat_coordinate_is_gap(v) = v === missing || v === nothing || (v isa AbstractFloat && !isfinite(v))
 
+# The constructors accept `Rational` values as real numbers, but JSON.jl 1.x
+# writes a Rational as its exact form, an object `{"num":1,"den":2}`, which
+# plotly.js does not read as a number: Rational coordinates, error bars, bar
+# bases, colour values, shape bounds and ranges reached it as objects (a
+# scatter of Rational y drew empty axes, without an error). `Irrational`,
+# `BigFloat`, `Float16` and the integer types are written as numbers. The
+# JSON PlotlySupply sends to plotly.js and writes out (windows and their
+# updates, exports, `json`, HTML) is written with this style, under which a
+# Rational is its `Float64` value; the figure keeps the caller's vectors, as
+# for any other data.
+if isdefined(PlotlyBase.JSON, :JSONStyle)
+	struct _PlotlyJSONStyle <: PlotlyBase.JSON.JSONStyle end
+	PlotlyBase.JSON.lower(::_PlotlyJSONStyle, x::Rational) = Float64(x)
+	# Splatted into the keywords of every `JSON.json` call that writes for plotly.js.
+	const _PLOTLY_JSON_STYLE = (style = _PlotlyJSONStyle(),)
+else
+	# JSON.jl before 1.0 writes every Real as a number.
+	const _PLOTLY_JSON_STYLE = NamedTuple()
+end
+
 function _scat_check_values(v::AbstractArray, who::AbstractString, name::Symbol)
 	T = eltype(v)
 	T <: Real && return nothing
@@ -11154,7 +11304,9 @@ end
 # another trace, a box or violin over log positions or a violin over log
 # values, a multicategory axis) makes the data extent
 # unknown: the legend then goes to,
-# or stays at, the default top-right corner. SubplotFigure cell legends follow
+# or stays at, the default top-right corner. A legend wider or taller than the
+# plot area the axes' tick labels and titles leave (`_scat_legend_plot_px`)
+# goes outside it whatever the data. SubplotFigure cell legends follow
 # the same rule per cell (`_legend_best_cell_position`). Known limit: a legend
 # the user puts exactly where the rule would put it is indistinguishable from
 # an automatic one and follows the data too.
@@ -11334,21 +11486,31 @@ end
 # range, else the extent of `values` (the coordinates drawn on it) widened as
 # plotly's autorange does when `padded` (plotly pads every scatter y axis, and
 # the x axis of traces with markers, text or y error bars). With `tight_zero`,
-# an extreme at exactly 0 is not padded.
+# an extreme at exactly 0 is not padded. On a date axis (`date`) the
+# coordinates are milliseconds since 1970 (`_scat_legend_axis_coords`), so a
+# bound given as a date (`xrange` stores `Date`/`DateTime` bounds; a date
+# string) is read in milliseconds too; scored against the whole data extent
+# instead, the legend went to a corner that was free only outside the range.
 function _scat_legend_window(
 	layout,
 	key::Symbol,
 	values;
 	padded::Bool,
 	tight_zero::Bool = false,
+	date::Bool = false,
 )::Union{Nothing, Tuple{Float64, Float64}}
 	axis = get(layout.fields, key, nothing)
 	range = _cmn_mapping_get(axis, :range)
 	autorange = _cmn_mapping_get(axis, :autorange)
-	is_bound(bound) = bound isa Real && !(bound isa Bool) && isfinite(bound)
+	# A bound in axis units: a finite number, or a date on a date axis;
+	# `nothing` for anything else (an open end, a value plotly cannot read).
+	bound_value(bound)::Union{Nothing, Float64} =
+		bound isa Real && !(bound isa Bool) ? (isfinite(bound) ? Float64(bound) : nothing) :
+		date ? _scat_legend_date_ms(bound) : nothing
 	explicit = autorange !== true && range isa AbstractVector && length(range) == 2
-	if explicit && all(is_bound, range) && range[1] != range[2]
-		return Float64(range[1]), Float64(range[2])
+	bounds = explicit ? (bound_value(range[1]), bound_value(range[2])) : (nothing, nothing)
+	if bounds[1] !== nothing && bounds[2] !== nothing && bounds[1] != bounds[2]
+		return bounds[1], bounds[2]
 	end
 	# One typed pass over the finite values. `values` is one coordinate vector
 	# or a collection of them (a million points each: nothing is chained or
@@ -11372,9 +11534,9 @@ function _scat_legend_window(
 	# read too. A data extent that does not reach past the fixed bound leaves
 	# the data-only window.
 	fixed_min, fixed_max = layout isa Layout ? _stored_axis_limits(layout, key) : (nothing, nothing)
-	if explicit && count(is_bound, range) == 1 && any(isnothing, range)
-		is_bound(range[1]) && (fixed_min = range[1])
-		is_bound(range[2]) && (fixed_max = range[2])
+	if explicit && count(!isnothing, bounds) == 1 && any(isnothing, range)
+		bounds[1] === nothing || (fixed_min = bounds[1])
+		bounds[2] === nothing || (fixed_max = bounds[2])
 	end
 	(fixed_min !== nothing && hi > fixed_min) && (lo = Float64(fixed_min)::Float64)
 	(fixed_max !== nothing && lo < fixed_max) && (hi = Float64(fixed_max)::Float64)
@@ -11387,7 +11549,6 @@ end
 # not model (another trace type, another x axis, a stacked fill or a fill to
 # another trace) or non-numeric coordinates.
 function _scat_best_legend_position(p::Plot)
-	width_px, height_px = _scat_legend_figure_px(p.layout)
 	# The legend box as its font and entries make it (the rough per-entry
 	# estimate assumes a 12 px font: far too small for a long label or large
 	# fonts, and too large for a journal style's 8 pt text).
@@ -11399,14 +11560,34 @@ function _scat_best_legend_position(p::Plot)
 	polar = _scat_legend_polar_subplot(p)
 	if polar !== nothing
 		box === nothing && return nothing
-		w, h = _scat_legend_polar_area_px(p, width_px, height_px)
+		w, h = _scat_legend_polar_area_px(p, _scat_legend_figure_px(p.layout)...)
 		# beside the disk when no corner is free: below it, the legend would
 		# meet the angular tick labels plotly.js draws under the disk
 		return _legend_best_polar_position(p, eachindex(p.data), polar, w, h, box; outside = :outside_right)
 	end
+	width_px, height_px = _scat_legend_plot_px(p)
 	figure_width = _scat_layout_px(p.layout, :width, Float64(_style_default_figure_size()[1]))
+	outside = _scat_outside_legend_fit(width_px, figure_width, box)
+	# A legend wider or taller than the plot area covers it wherever it is put
+	# inside, and plotly.js gives such a legend no room: it goes outside, as a
+	# cell legend does (`_legend_best_cell_position`).
+	box !== nothing && outside !== nothing && (box[1] > width_px || box[2] > height_px) && return outside
 	return _scat_best_legend_position(p, eachindex(p.data), :xaxis, "x", width_px, height_px, box;
-		outside = _scat_outside_legend_fit(width_px, figure_width, box))
+		outside = outside)
+end
+
+# The plot area (px) of the Cartesian axes of `p` as the layout engine lays the
+# figure out: its size (`_fin_layout_size`: `layout.width`/`height`, else its
+# style's) less the margins grown by the room the axes' tick labels and
+# titles push them by (`_fin_margins`, the estimate the finalizer fits the
+# axes and wraps their titles with). The layout margins alone are a journal
+# style's few px: an :aps figure with a long y title has a plot area 181 px
+# wide, not 317 px, and with a 232 px legend put inside it the exported plot
+# area was 64 px wide and the y tick labels ran off the page.
+function _scat_legend_plot_px(p::Plot)
+	width, height = _fin_layout_size(p.layout)
+	margins = _fin_margins(p.layout, _fin_collect_axes(p), width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	return max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
 end
 
 # The plot area (px) of `p`, `width_px` x `height_px` now, once the finalizer
@@ -12124,8 +12305,12 @@ function _scat_legend_scores(
 	# Shapes drawn on these axes widen the autorange like data (plotly.js
 	# `shapes/calc_autorange`): their extents join the windows.
 	shape_x, shape_y = _scat_legend_shape_extents(layout, xref, xlog)
+	is_date(key::Symbol, letter::Symbol) = let axis = axis_of(key, letter)
+		axis !== nothing && axis.kind === :date
+	end
 	xwindow = isempty(series) ? (0.0, 1.0) : _scat_legend_window(
 		layout, xkey, push!(Vector{Float64}[s[2] for s in series], shape_x); padded = xpadded, tight_zero = xzero,
+		date = is_date(xkey, :x),
 	)
 	xwindow === nothing && return nothing
 	# Concretely typed, so the scoring loop below is type-stable (with `Any`
@@ -12144,6 +12329,7 @@ function _scat_legend_scores(
 			);
 			padded = get(ypads, key, true),
 			tight_zero = filled || key in yzeros,
+			date = is_date(key, :y),
 		)
 		ywindows[key] = window === nothing ? nothing : (Float64(window[1]), Float64(window[2]))
 	end
@@ -14054,7 +14240,11 @@ function _stem_impl!(
 		else
 			# A constructor's figure carries PlotlyBase's own template until
 			# `_apply_default_template!` runs: the active style's one decides.
-			ink = constructor ? _template_ink(_style_template()) : _style_ink(fig)
+			# A SubplotFigure call builds its traces in a scratch figure
+			# without a template: the target figure's template decides.
+			context = _SCAT_SUBPLOT_CONTEXT[]
+			ink = constructor ? _template_ink(_style_template()) :
+				_style_ink(context === nothing ? fig : _plot_obj(context.figure))
 			# The 1.x spelling on light templates.
 			ink == _DEFAULT_AXIS_LINECOLOR ? "black" : ink
 		end

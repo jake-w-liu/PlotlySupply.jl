@@ -640,6 +640,20 @@ end
     @test json(sf.plot) == before
     @test relayout!(sf; title_text = "t") === sf && sf.plot.layout.fields[:title][:text] == "t"
     @test update_xaxes!(sf; showgrid = false) === sf
+    # A cell update rejects `show` as the whole-figure call does; the vector
+    # updaters also reject the cell selectors they would write into entries.
+    add_hline!(sf, 1.5; row = 1, col = 1)
+    relayout!(sf; annotations = [attr(text = "a", x = 1, y = 1, xref = "x", yref = "y")])
+    before = json(sf.plot)
+    for (f, kw) in ((update_xaxes!, (show = true,)), (update_yaxes!, (show = true,)),
+            (update_shapes!, (show = true,)), (update_shapes!, (inset = 1,)), (update_shapes!, (secondary_y = true,)),
+            (update_annotations!, (show = true, font_color = "red")), (update_images!, (show = true,)))
+        err = _mu_error(() -> f(sf; row = 1, col = 1, kw...))
+        @test err isa ArgumentError && startswith(err.msg, "$(nameof(f)):") && occursin("`$(first(keys(kw)))`", err.msg)
+    end
+    @test json(sf.plot) == before
+    @test update_shapes!(sf; row = 1, col = 1, line_width = 3) === sf
+    @test _mu_fields(_mu_fields(only(sf.plot.layout.fields[:shapes]))[:line])[:width] == 3
 end
 
 @testset "shape and image verbs" begin
@@ -865,6 +879,23 @@ end
         @test _mu_fields(s[:line])[:color] == "red" && s[:opacity] == 0.5
         @test PlotlySupply._finalize_figure!(fig) === false
     end
+    # Band edges: vectors of one length pair up, a value is shared by every
+    # band, vectors of different lengths are rejected (not recycled).
+    bands(fig) = [(s[:y0], s[:y1], s[:x0], s[:x1]) for s in map(_mu_fields, PlotlySupply._plot_obj(fig).layout.fields[:shapes])]
+    for fig in (plot_scatter(1:3, [1.0, 2.0, 3.0]), subplots(1, 1; sync = false))
+        @test _mu_atomic(fig, () -> add_hrect!(fig, [0.1, 0.5], [0.2]), "add_hrect!: `y0` has 2 values but `y1` has 1")
+        @test _mu_atomic(fig, () -> add_vrect!(fig, [1, 2, 3], [1.5, 2.5]), "add_vrect!: `x0` has 3 values but `x1` has 2")
+        add_hrect!(fig, [0.1, 0.5], [0.2, 0.9])
+        add_hrect!(fig, [0.1, 0.5], 0.95)
+        add_vrect!(fig, 1, [1.5, 2.5])
+        @test bands(fig) == [(0.1, 0.2, 0, 1), (0.5, 0.9, 0, 1), (0.1, 0.95, 0, 1), (0.5, 0.95, 0, 1), (0, 1, 1, 1.5), (0, 1, 1, 2.5)]
+    end
+    days = [PlotlySupply.Dates.Date(2020, 1, 1), PlotlySupply.Dates.Date(2020, 2, 1)]
+    dated_bands = plot_scatter(days, [1.0, 2.0])
+    add_vrect!(dated_bands, days, "2020-03-01")
+    add_vrect!(dated_bands, days, PlotlySupply.Dates.Date(2020, 3, 1))
+    @test [(b[3], b[4]) for b in bands(dated_bands)] == [(days[1], "2020-03-01"), (days[2], "2020-03-01"),
+        (days[1], PlotlySupply.Dates.Date(2020, 3, 1)), (days[2], PlotlySupply.Dates.Date(2020, 3, 1))]
     dates = PlotlySupply.Dates.Date(2007, 1, 1):PlotlySupply.Dates.Month(1):PlotlySupply.Dates.Date(2010, 12, 1)
     pr = plot_scatter(collect(dates), rand(length(dates)))
     for kw in ((fillcolor = "nocolor",), (opacity = 2,), (line_bogus = 1,))

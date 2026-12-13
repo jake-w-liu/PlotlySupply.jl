@@ -299,6 +299,21 @@ end
     for bad in ((; baseline = Inf), (; marker_symbol = "nope"), (; linewidth = -1))
         @test _pt_err(() -> plot_stem(1:3, y; bad...)) isa ArgumentError
     end
+    # Stems take the ink of the figure's template, also in a SubplotFigure
+    # cell (whose traces are built in a scratch figure without a template).
+    stem_ink(p) = [_pt_line_color(t) for t in p.data if get(t.fields, :hoverinfo, nothing) == "skip"]
+    dark = plot_scatter(1:3, y)
+    set_template!(dark, :plotly_dark)
+    plot_stem!(dark, 1:3, y)
+    ink = PlotlySupply._style_ink(dark)
+    @test ink == "#f2f5fa" && stem_ink(dark) == [ink]
+    sf = subplots(1, 2; sync = false)
+    set_template!(sf, :plotly_dark)
+    plot_stem!(sf, 1:3, y; row = 1, col = 2)
+    @test stem_ink(sf.plot) == [ink]
+    light = subplots(1, 1; sync = false)
+    plot_stem!(light, 1:3, y)
+    @test stem_ink(light.plot) == ["black"]
 end
 
 @testset "plot_area" begin
@@ -1459,6 +1474,40 @@ end
     categories = ["first", "second", "third"]
     @test only(plot_scatter(dates, categories).data).fields[:x] === dates
     @test only(plot_bar(categories, x).data).fields[:x] === categories
+end
+
+@testset "rational data reach plotly.js as numbers" begin
+    # JSON.jl writes a Rational as {"num": .., "den": ..}, which plotly.js
+    # cannot draw; every figure PlotlySupply writes has numbers instead.
+    q = [1 // 2, 1 // 3, 1 // 4]
+    rational_json(s) = occursin("\"num\"", s) || occursin("\"den\"", s)
+    figures = Any[
+        plot_scatter(1:3, q), plot_scatter(q, 1:3), plot_scatter(1:3, Real[1, 1 // 2, 2.0]),
+        plot_scatter(1:3, [1.0, 2.0, 3.0]; error_y = [1 // 10, 1 // 10, 1 // 10], error_x = (q, q)),
+        plot_stem(1:3, q), plot_area(1:3, q), plot_scatterpolar(q, [0, 90, 180]),
+        plot_bar([1, 2, 3], q; base = 1 // 2, error_y = q), plot_histogram(q), plot_box(q), plot_violin([q; 1 // 5]),
+        plot_heatmap([1 // 2 1 // 3; 1 // 4 1 // 5]), plot_contour([1 // 2 1 // 3 1; 1 // 4 1 // 5 2; 1 2 3]),
+        plot_surface([1 // 2 1 // 3; 1 // 4 1 // 5]), plot_scatter3d(q, q, q), plot_pie(q),
+        plot_candlestick([1, 2], [1 // 2, 1], [2, 3], [0, 1 // 3], [1, 2]),
+    ]
+    for fig in figures
+        p = _pt_plot(fig)
+        @test !rational_json(json(fig)) && !rational_json(PlotlySupply._json_js(p.data))
+        @test !rational_json(String(savefig(fig; format = "json")))
+    end
+    fig = plot_scatter(1:3, q; xrange = (1 // 2, 7 // 2))
+    add_hrect!(fig, 1 // 4, 3 // 4)
+    wire = _pt_wire(_pt_plot(fig))
+    @test wire["data"][1]["y"] == [0.5, 1 / 3, 0.25] && wire["layout"]["xaxis"]["range"] == [0.5, 3.5]
+    @test (wire["layout"]["shapes"][1]["y0"], wire["layout"]["shapes"][1]["y1"]) == (0.25, 0.75)
+    @test _pt_plot(fig).data[1][:y] === q                          # the figure keeps the caller's vector
+    model = tempname()
+    try
+        PlotlySupply._write_syncplot_model(model, _pt_plot(fig))
+        @test !rational_json(read(model, String))
+    finally
+        rm(model; force = true)
+    end
 end
 
 @testset "contours over huge spans, marker symbols of plotly.js 2.35.2" begin
