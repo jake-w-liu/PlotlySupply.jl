@@ -472,21 +472,12 @@ function _normalize_export_timeout(value)
 	return seconds
 end
 
-const _CSS_HEX_COLOUR = r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
-const _CSS_FUNCTIONAL_COLOUR =
-	r"^(?:rgba?|hsla?|hsva?)\(\s*([-+0-9.e%]+)\s*,\s*([-+0-9.e%]+)\s*,\s*([-+0-9.e%]+)\s*(?:,\s*([-+0-9.e%]+)\s*)?\)$"i
-
-function _is_export_colour(colour::String)
-	occursin(_CSS_HEX_COLOUR, colour) && return true
-	components = match(_CSS_FUNCTIONAL_COLOUR, colour)
-	components === nothing || return all(
-		part -> part === nothing || _parse_rgb_component(part, false) !== nothing,
-		components.captures,
-	)
-	return occursin(r"^[A-Za-z]+$", colour) &&
-		   haskey(PlotlyBase.Colors.color_names, lowercase(colour))
-end
-
+# The paper colour of an export: the colours the colour keywords take
+# (`_parse_color`), written as plotly.js reads them (`_plotly_colour_text`). A
+# check of its own took every Colors.jl name and wrote it as given, and
+# plotly.js drew "navyblue", an X11 name it does not know, in its white
+# default; "rgb(1.0, 0, 0)" reached plotly.js, which reads the channel 1.0 as
+# 100 %, unchanged.
 function _normalize_export_background(background)
 	background === nothing && return nothing
 	text = if background isa Symbol
@@ -500,11 +491,17 @@ function _normalize_export_background(background)
 		))
 	end
 	lowercase(text) in ("transparent", "none") && return _TRANSPARENT_BACKGROUND
-	_is_export_colour(text) || throw(ArgumentError(
-		"savefig: `background` $(repr(background)) is not a colour; use a CSS " *
-		"name (\"white\"), \"#rrggbb\", \"rgb(r,g,b)\"/\"rgba(r,g,b,a)\" or :transparent.",
-	))
-	return text
+	parsed = try
+		_parse_color(text, "savefig")
+	catch err
+		err isa ArgumentError || rethrow()
+		throw(ArgumentError(
+			"savefig: `background` $(repr(background)) is not a colour; use a colour " *
+			"name (\"white\"), \"#rrggbb\", \"rgb(r,g,b)\"/\"rgba(r,g,b,a)\", a grey " *
+			"level such as \"0.9\" or :transparent.",
+		))
+	end
+	return _plotly_colour_text(text, parsed)
 end
 
 # layout.width/height when they hold a size plotly.js would honour, else `default`.
@@ -2731,8 +2728,9 @@ What each file contains:
   image export. Anti-aliased edge pixels in that bitmap can vary between
   exports, so files containing it may differ.
 - `background = nothing`: figure background. `nothing` keeps the figure's own
-  colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`)
-  sets the paper background; `:transparent` clears the paper, plot-area and
+  colours; a colour (`"white"`, `:black`, `"#ffeedd"`, `"rgba(0,0,0,0.5)"`, or
+  any other colour a `color` keyword takes) sets the paper background;
+  `:transparent` clears the paper, plot-area and
   3-D scene/polar/ternary/geo backgrounds, and leaves out the 3-D axis panes
   (`showbackground`), so nothing opaque remains behind the data (useful for
   png and svg).

@@ -497,15 +497,33 @@ end
 			(; width = 10, height = 10, scale = 700))
 		@test_throws ArgumentError PlotlySupply._prepare_savefig(p, "tiff",
 			(; width = 300_000, height = 300_000, dpi = 0.0004))
-		for background in ("RGBA(100%,0%,5%,.5)", "hsl(240,100%,50%)", "hsv(240,100%,50%)")
-			doc = _EX_JSON.parse(String(savefig(p; format = :json, background)))
-			@test doc["layout"]["paper_bgcolor"] == background
-		end
 		# Without Ghostscript, EPS and outlined PDF text are refused up front.
 		withenv("PATH" => dir) do
 			@test occursin("EPS", _ex_err(() -> savefig(p; format = :eps)).msg)
 			@test occursin("outline", _ex_err(() -> savefig(p; format = :pdf, fonts = :outline)).msg)
 		end
+	end
+end
+
+@testset "savefig: a background colour is drawn as the colour it names" begin
+	# `background` took every Colors.jl name and wrote it as given: plotly.js
+	# drew "navyblue", an X11 name it does not know, in its white default.
+	# It takes the colours the colour keywords take, converted as they are.
+	p = plot_scatter(1:3, [1.0, 3.0, 2.0])
+	paper(svg) = match(r"class=\"main-svg\"[^>]*><rect [^>]*style=\"fill: (rgb\([^)]*\))", svg)[1]
+	@test paper(String(savefig(p; format = "svg", width = 300, height = 200, background = "navyblue"))) == "rgb(0, 0, 128)"
+	written(c) = _EX_JSON.parse(String(savefig(p; format = :json, background = c)))["layout"]["paper_bgcolor"]
+	for (given, text) in ("navyblue" => "#000080", :NavyBlue => "#000080", "0.35" => "#595959",
+			"rgb(1.0, 0, 0)" => "#010000", "hsl(240,100%,50%)" => "#0000FF",
+			"RGBA(100%,0%,5%,.5)" => "rgba(255,0,13,0.5)", "red" => "red", :white => "white",
+			" #123456 " => "#123456", "rgba(0,0,0,0.5)" => "rgba(0,0,0,0.5)")
+		@test written(given) == text
+	end
+	html = String(savefig(p; format = "html", background = "navyblue"))
+	@test occursin("\"paper_bgcolor\":\"#000080\"", html) && !occursin("navyblue", html)
+	# A colour the keywords refuse is refused here too (CSS has no hsv()).
+	for bad in ("hsv(240,100%,50%)", "notacolour", "1.5")
+		@test startswith(_ex_err(() -> savefig(p; format = :json, background = bad)).msg, "savefig: `background`")
 	end
 end
 
