@@ -830,6 +830,18 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		c3 = cols()
 		set_legend!(c3; ncols = 1)
 		@test c3.data[1].fields[:legendgroup] == c3.data[2].fields[:legendgroup] && [shown(t) for t in c3.data] == [true, false, true]
+		# its listed column entry deleted, the merge's next trace is listed at
+		# once, also when it was the legend's only entry (it was then taken
+		# for an entry the user hid, and never listed again)
+		for names in (["a", "a", "a", "b"], ["a", "a", "a"])
+			c4 = plot_scatter(x, [k .* x for k in eachindex(names)]; legend = names,
+				color = [n == "a" ? "black" : "red" for n in names])
+			set_legend!(c4; ncols = 2)
+			deletetraces!(c4, 1)
+			@test count(t -> shown(t) && t.fields[:name] == "a", c4.data) == 1
+			set_legend!(c4; ncols = 2)
+			@test count(t -> shown(t) && t.fields[:name] == "a", c4.data) == 1
+		end
 		# identical entries of 3-D cells merge too
 		zs = [exp(-(a^2 + b^2)) for a in -1:0.5:1, b in -1:0.5:1]
 		s3 = subplots(1, 3; sync = false, specs = fill(Spec(kind = "scene"), 1, 3))

@@ -2279,22 +2279,39 @@ function _legend_dedupe_user_hidden(p::Plot, scope)
 	return hidden
 end
 
-# The listed trace of a merge (`_legend_dedupe!`, in the merge's group) that
-# is deleted hands the listing to the first trace of the merge left: the
-# others are hidden by the merge, so its entry vanished, and a merge with no
-# listed trace is one the user hid (`_legend_dedupe_user_hidden`). `inds` are
-# the trace indices about to be deleted.
+# The listed trace of a merge (`_legend_dedupe!`) that is deleted hands the
+# listing to the first trace of the merge left: the others are hidden by the
+# merge, so its entry vanished, and a merge with no listed trace is one the
+# user hid (`_legend_dedupe_user_hidden`). The listed trace sits in the
+# merge's group, or, in a legend split into columns, in a column group of its
+# own; the merge's other traces are then those of a generated group with its
+# legend and style (in a legend whose only entry it was, the merge was then
+# taken for a hidden one and never listed again). `inds` are the trace
+# indices about to be deleted.
 function _legend_relist_deleted!(p::Plot, inds)
 	gone = Set{Int}(inds)
+	listed(i) = get(p.data[i].fields, :showlegend, nothing) !== false
 	for d in sort!(collect(gone))
 		trace = p.data[d]
 		trace isa GenericTrace || continue
-		get(trace.fields, :showlegend, nothing) === false && continue
+		listed(d) || continue
 		group = get(trace.fields, :legendgroup, nothing)
+		if _legend_is_column_group(group)
+			key = (_legend_trace_legend_id(trace), _legend_style_signature(p, d, trace))
+			group = nothing
+			for (i, t) in enumerate(p.data)
+				(i in gone || !(t isa GenericTrace)) && continue
+				g = get(t.fields, :legendgroup, nothing)
+				_legend_is_dedupe_group(g) || continue
+				(_legend_trace_legend_id(t), _legend_style_signature(p, i, t)) == key || continue
+				group = g
+				break
+			end
+		end
 		_legend_is_dedupe_group(group) || continue
 		rest = Int[i for (i, t) in enumerate(p.data) if !(i in gone) && t isa GenericTrace &&
 			isequal(get(t.fields, :legendgroup, nothing), group)]
-		(isempty(rest) || any(i -> get(p.data[i].fields, :showlegend, nothing) !== false, rest)) && continue
+		(isempty(rest) || any(listed, rest)) && continue
 		delete!(p.data[rest[1]].fields, :showlegend)
 	end
 	return nothing
