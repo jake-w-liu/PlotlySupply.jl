@@ -514,6 +514,9 @@ end
     @test (_rf(a, :x), _rf(a, :y), _rf(a, :ax), _rf(a, :ay)) == (9.0, 2.0, 1.0, 1.0)   # tip at the end point
     @test (_rf(a, :axref), _rf(a, :ayref), _rf(a, :showarrow), _rf(a, :arrowside)) == ("x", "y", true, "end")
     @test (_rf(a, :arrowcolor), _rf(a, :arrowwidth)) == ("#000000", 1.0)
+    # No box around the empty text: plotly's default 1 px pad and 1 px
+    # border started the shaft 1.5 px after the start point.
+    @test (_rf(a, :borderpad), _rf(a, :borderwidth)) == (0, 0)
     arrow!(fig, 1, 1, 9, 2; head = :start, headsize = 2, linewidth = 3, color = :red)
     a = _annots(fig)[end]
     @test (_rf(a, :arrowside), _rf(a, :startarrowsize), _rf(a, :arrowwidth), _rf(a, :arrowcolor)) == ("start", 2.0, 3.0, "#FF0000")

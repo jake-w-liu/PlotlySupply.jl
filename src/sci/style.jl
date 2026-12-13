@@ -246,8 +246,9 @@ function _style_font_size(value, who::AbstractString, name::AbstractString)
 	return v
 end
 
-# Parse a CSS/plotly colour string. Returns `nothing` when Colors cannot parse
-# it; only Colors' own ArgumentError is treated as "not a colour".
+# Parse a template's CSS/plotly colour string. Returns `nothing` when Colors
+# cannot parse it; only Colors' own ArgumentError is treated as "not a
+# colour". User colours go through `_style_color` instead.
 function _style_try_parse_color(value::AbstractString)
 	try
 		return PlotlyBase.Colors.parse(PlotlyBase.Colors.Colorant, String(value))
@@ -257,21 +258,16 @@ function _style_try_parse_color(value::AbstractString)
 	end
 end
 
-function _style_colorant_string(c::PlotlyBase.Colors.Colorant)
-	rgba = convert(PlotlyBase.Colors.RGBA{Float64}, c)
-	if rgba.alpha >= 1
-		return "#" * PlotlyBase.Colors.hex(convert(PlotlyBase.Colors.RGB{Float64}, rgba))
-	end
-	r, g, b = (round(Int, 255 * clamp(u, 0, 1)) for u in (rgba.r, rgba.g, rgba.b))
-	return "rgba($(r),$(g),$(b),$(round(rgba.alpha; digits = 4)))"
-end
-
-# Validate a user colour. `""` means unset. Strings and Symbols are passed
-# through unchanged (after checking they parse), except matplotlib grey levels
-# ("0.35"), which become "#RRGGBB"; Colorants become hex/rgba.
+# Validate a user colour. `""` means unset. Strings and Symbols are parsed as
+# every colour keyword parses them (`_parse_color`, so "rgba(1,2,3)" is an
+# error) and kept as written when plotly.js reads them so ("red"); any other
+# colour (a matplotlib grey level "0.35", a Colors.jl-only name "navyblue",
+# which plotly.js would replace by its default) becomes "#RRGGBB"/"rgba(...)"
+# (`_color_option_scalar`). Colorants become hex/rgba as for every colour
+# keyword (`_color_hex`); one with a non-finite channel is an error.
 function _style_color(value, who::AbstractString, name::AbstractString; allow_empty::Bool = true)
 	if value isa PlotlyBase.Colors.Colorant
-		return _style_colorant_string(value)
+		return String(_color_option_scalar(value, who, name))
 	end
 	(value isa AbstractString || value isa Symbol) ||
 		throw(ArgumentError(
@@ -282,22 +278,7 @@ function _style_color(value, who::AbstractString, name::AbstractString; allow_em
 		allow_empty && return ""
 		throw(ArgumentError("$(who): `$(name)` must not be empty."))
 	end
-	# A number is a matplotlib grey level ("0.35" == "#595959", A1/G16). CSS
-	# and plotly.js know no numeric colours, so it is converted to hex here
-	# rather than passed through (plotly.js would silently use its default).
-	level = tryparse(Float64, strip(s))
-	if level !== nothing
-		(isfinite(level) && 0 <= level <= 1) ||
-			throw(ArgumentError(
-				"$(who): `$(name)` = $(repr(s)) is a matplotlib grey level and must lie in [0, 1].",
-			))
-		return _color_hex(s; who = who)
-	end
-	_style_try_parse_color(s) === nothing &&
-		throw(ArgumentError(
-			"$(who): `$(name)` is not a recognised colour: $(repr(s)).",
-		))
-	return s
+	return String(_color_option_scalar(s, who, name))
 end
 
 # Relative luminance (WCAG 2.x) of a colour composited over white, so a
@@ -797,11 +778,11 @@ function _style_colorway(value, who::AbstractString)
 				"`PlotlySupply.COLOR_CYCLES` ($(join(repr.(sort!(collect(keys(COLOR_CYCLES)))), ", "))) " *
 				"or `PlotlyBase.colors` (e.g. :tab10), a vector of colours, or a ColorScheme.",
 			))
-		return String[_style_colorant_string(c) for c in PlotlyBase.colors.all[value].colors]
+		return String[_color_hex(c; who = who) for c in PlotlyBase.colors.all[value].colors]
 	elseif value isa PlotlyBase.ColorSchemes.ColorScheme
 		isempty(value.colors) &&
 			throw(ArgumentError("$(who): `colorway` ColorScheme has no colours."))
-		return String[_style_colorant_string(c) for c in value.colors]
+		return String[_style_color(c, who, "colorway[$(i)]") for (i, c) in enumerate(value.colors)]
 	elseif value isa AbstractVector
 		isempty(value) &&
 			throw(ArgumentError("$(who): `colorway` must contain at least one colour."))
@@ -1119,17 +1100,23 @@ function _journal_spec(name, who::AbstractString)
 	))
 end
 
-# Width in CSS px (unrounded) of `columns` columns of `spec`.
-function _journal_width_px(spec::_JournalSpec, columns, who::AbstractString)
+# Published width `(value, unit)` of `columns` columns of `spec`.
+function _journal_column_width(spec::_JournalSpec, columns, who::AbstractString)
 	(columns isa Real && !(columns isa Bool)) ||
 		throw(ArgumentError("$(who): `columns` must be a number; got $(repr(columns))."))
 	for (count, value, unit) in spec.columns
-		count == columns && return value * _STYLE_PX_PER_UNIT[unit]
+		count == columns && return (value, unit)
 	end
 	available = join((_style_number(count) for (count, _, _) in spec.columns), ", ")
 	throw(ArgumentError(
 		"$(who): $(repr(spec.name)) defines figure widths for $(available) column(s); got `columns` = $(repr(columns)).",
 	))
+end
+
+# Width in CSS px (unrounded) of `columns` columns of `spec`.
+function _journal_width_px(spec::_JournalSpec, columns, who::AbstractString)
+	value, unit = _journal_column_width(spec, columns, who)
+	return value * _STYLE_PX_PER_UNIT[unit]
 end
 
 const _PT_PX = 96.0 / 72.0
@@ -1338,7 +1325,7 @@ register_style!(:talk, PlotStyle(; fontsize = 18, tick_fontsize = 16, linewidth 
 set_default_style!(:talk)
 ```
 """
-register_style!(name::AbstractString, style::PlotStyle) = register_style!(Symbol(name), style)
+register_style!(name::AbstractString, style::PlotStyle; kwargs...) = register_style!(Symbol(name), style; kwargs...)
 
 function register_style!(name::Symbol, style::PlotStyle; kwargs...)
 	_reject_keywords("register_style!", kwargs)
@@ -1926,13 +1913,18 @@ function _apply_style_trace_defaults!(
 	# All updates are computed first, then committed.
 	pending = Tuple{Int, Dict{Symbol, Any}}[]
 	offset = _STYLE_TRACE_OFFSET[]
-	for index in unique(indices)
+	targets = unique(indices)
+	# Rank of each trace among the line-style traces up to it, from one
+	# running count (counting the traces before every trace again made
+	# styling n traces quadratic in n).
+	line_ranks = _style_line_ranks(data, maximum(targets; init = 0))
+	for index in targets
 		trace = data[index]
 		trace isa GenericTrace || continue
 		where = "$(who): data[$(index)]"
 		updates = Dict{Symbol, Any}()
 		if _style_is_line_trace(trace)
-			position = offset + count(_style_is_line_trace, view(data, 1:index))
+			position = offset + line_ranks[index]
 			merge!(updates, _style_trace_default_updates(
 				trace,
 				_style_trace_defaults(style, position),
@@ -1957,6 +1949,18 @@ function _apply_style_trace_defaults!(
 		end
 	end
 	return nothing
+end
+
+# `ranks[i]`: the number of line-style traces among `data[1:i]`, for `i` in
+# `1:n`, in one pass.
+function _style_line_ranks(data, n::Integer)
+	ranks = Vector{Int}(undef, n)
+	running = 0
+	for i in 1:n
+		_style_is_line_trace(data[i]) && (running += 1)
+		ranks[i] = running
+	end
+	return ranks
 end
 
 # Colorbar defaults of `style` for a trace: the tick-label and title sizes
@@ -3066,7 +3070,17 @@ function _set_fonts_roles(;
 	units isa Symbol ||
 		throw(ArgumentError("$(who): `units` must be :px or :pt; got $(repr(units))."))
 	scale = _style_px_per_unit(units, _SET_FONTS_UNITS, who)
-	px(value, name) = _style_font_size(_style_nonnegative(value, who, name) * scale, who, name)
+	# A size in `units` -> px: 0 (unset) or at least plotly's 1 px, an error
+	# quoting the size as the caller gave it ("got 0.5 pt", not its px value).
+	function px(value, name)
+		pixels = _style_nonnegative(value, who, name) * scale
+		(pixels == 0 || pixels >= 1) ||
+			throw(ArgumentError(
+				"$(who): `$(name)` must be 0 (unset) or at least " *
+				(units === :px ? "1 px; got $(value)." : "$(_style_number(1 / scale)) $(units) (1 px); got $(value) $(units)."),
+			))
+		return pixels
+	end
 	return _FontRoles(
 		String(family),
 		px(size, "size"),
@@ -3743,8 +3757,9 @@ With a `journal` (`:ieee`, `:aps`, `:nature`, `:elsevier`, `:springer`,
 width is the journal's published width for `columns` columns (every journal
 defines 1 and 2; `:elsevier` and `:springer` also 1.5). The height is
 `height` (in `units`, default inches) or `aspect × width` (`aspect` is height
-/ width, 0.01 to 100; default: the active style's aspect, 0.75 when it sets
-none); pass one of `height` and `aspect`, not both. Journals that publish a
+/ width, 0.01 to 100; default: the aspect of the style the figure carries,
+see [`with_style`](@ref), else of the active style, 0.75 when it sets none);
+pass one of `height` and `aspect`, not both. Journals that publish a
 maximum figure height (`:nature` 170 mm, `:springer` 234 mm, `:aip` 8.25 in)
 reject a taller figure.
 
@@ -3805,7 +3820,16 @@ end
 
 function _figsize_journal_check(journal; columns = 1, aspect = nothing, height = nothing, units = :in, kwargs...)
 	_figsize_reject_keywords("figsize!", kwargs)
-	_figsize_journal_px(journal, columns, aspect, height, units, "figsize!")
+	if aspect === nothing && height === nothing
+		# The height is then the aspect of the style the transaction runs
+		# under (the figure's own), not of a style active around this call,
+		# so `_figsize_journal_impl!` checks it there; the journal, columns
+		# and units are checked here.
+		_journal_width_px(_journal_spec(journal, "figsize!"), columns, "figsize!")
+		_figsize_scale(units, "figsize!")
+	else
+		_figsize_journal_px(journal, columns, aspect, height, units, "figsize!")
+	end
 	return nothing
 end
 
@@ -3847,5 +3871,9 @@ function journal_width(journal::Union{Symbol, AbstractString}; columns = 1, unit
 	_figsize_reject_keywords(who, kwargs)
 	spec = _journal_spec(journal, who)
 	scale = _figsize_scale(units, who)
-	return _journal_width_px(spec, columns, who) / scale
+	value, unit = _journal_column_width(spec, columns, who)
+	# In its own unit the published value itself (84 mm, not the
+	# 83.99999999999999 of a round trip through px).
+	units === unit && return value
+	return value * _STYLE_PX_PER_UNIT[unit] / scale
 end

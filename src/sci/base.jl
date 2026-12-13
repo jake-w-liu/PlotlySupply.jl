@@ -192,10 +192,25 @@ function _require_size_option(value, who::AbstractString, name::AbstractString)
 	return value
 end
 
+# A figure `width` / `height` keyword in CSS pixels: 0 leaves the dimension
+# automatic, any other size must be at least plotly's 10 px
+# (`_STYLE_MIN_FIGURE_PX`; plotly.js draws a smaller layout size at its
+# default, so `width = 5` exported 700 px wide), as for `figsize!` and
+# `PlotStyle(; width)`.
+function _require_figure_size_option(value, who::AbstractString, name::AbstractString)
+	_require_size_option(value, who, name)
+	(value == 0 || value >= _STYLE_MIN_FIGURE_PX) ||
+		throw(ArgumentError(
+			"$(who): `$(name)` must be 0 (automatic) or at least " *
+			"$(_style_number(_STYLE_MIN_FIGURE_PX)) px (plotly's smallest figure); got $(repr(value)).",
+		))
+	return value
+end
+
 # `width` / `height` in CSS pixels; 0 leaves the dimension automatic.
 function _apply_figure_size!(fig, who::AbstractString; width = 0, height = 0)
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
 	width > 0 && relayout!(fig, width = width)
 	height > 0 && relayout!(fig, height = height)
 	return nothing
@@ -212,8 +227,24 @@ end
 # no-op (the recorded base is then `fontsize`).
 const _FONTSIZE_ROLE_FIELDS = (:title_fontsize, :label_fontsize, :tick_fontsize, :legend_fontsize)
 
+# plotly.js's smallest font size: it draws a smaller `font.size` at its default.
+const _PLOTLY_MIN_FONT_PX = 1.0
+
+# The figure-wide `fontsize` keyword in px: 0 keeps the sizes of the style
+# (or template); any other size must be at least plotly's 1 px, whatever the
+# style (the check used to depend on the style and name its role sizes).
+function _require_fontsize_option(value, who::AbstractString, name::AbstractString)
+	_require_size_option(value, who, name)
+	(value == 0 || value >= _PLOTLY_MIN_FONT_PX) ||
+		throw(ArgumentError(
+			"$(who): `$(name)` must be 0 (keep the style's size) or at least " *
+			"$(_style_number(_PLOTLY_MIN_FONT_PX)) px (plotly's smallest font); got $(repr(value)).",
+		))
+	return value
+end
+
 function _apply_figure_fontsize!(fig, who::AbstractString, fontsize)
-	_require_size_option(fontsize, who, "fontsize")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	fontsize > 0 || return nothing
 	p = _cmn_plot(fig)
 	style = _figure_recorded_style(p)
@@ -222,7 +253,8 @@ function _apply_figure_fontsize!(fig, who::AbstractString, fontsize)
 		scaled = copy(style)
 		for name in _FONTSIZE_ROLE_FIELDS
 			size = getfield(style, name)
-			size > 0 && setproperty!(scaled, name, size * ratio)
+			# A role smaller than the base size may scale below plotly's 1 px.
+			size > 0 && setproperty!(scaled, name, max(size * ratio, _PLOTLY_MIN_FONT_PX))
 		end
 		scaled.fontsize = fontsize
 		roles = _FontRoles(
@@ -1075,9 +1107,9 @@ function _validate_cartesian_options(
 	_require_axis_scale(yscale, who, "yscale")
 	_require_axis_range(fig, :x, xrange, xscale, who)
 	_require_axis_range(fig, :y, yrange, yscale, who)
-	_require_size_option(width, who, "width")
-	_require_size_option(height, who, "height")
-	_require_size_option(fontsize, who, "fontsize")
+	_require_figure_size_option(width, who, "width")
+	_require_figure_size_option(height, who, "height")
+	_require_fontsize_option(fontsize, who, "fontsize")
 	_require_grid_option(grid, who)
 	return nothing
 end

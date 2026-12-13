@@ -37,6 +37,19 @@ function _a_rejects(f, fig, needle)
 end
 _a_line(t) = _a_sd(get(t.fields, :line, Dict{Symbol, Any}()))
 
+# Trace attributes that count how often the trace type is read.
+struct _ACountingFields <: AbstractDict{Symbol, Any}
+	fields::Dict{Symbol, Any}
+	type_reads::Base.RefValue{Int}
+end
+Base.get(f::_ACountingFields, key, default) = (key === :type && (f.type_reads[] += 1); get(f.fields, key, default))
+Base.getindex(f::_ACountingFields, key) = f.fields[key]
+Base.setindex!(f::_ACountingFields, value, key) = (f.fields[key] = value; f)
+Base.haskey(f::_ACountingFields, key) = haskey(f.fields, key)
+Base.delete!(f::_ACountingFields, key) = (delete!(f.fields, key); f)
+Base.length(f::_ACountingFields) = length(f.fields)
+Base.iterate(f::_ACountingFields, state...) = iterate(f.fields, state...)
+
 function _a_grid(rows, cols)
 	sf = subplots(rows, cols; sync = false)
 	for r in 1:rows, c in 1:cols
@@ -636,9 +649,17 @@ end
 			((margin = -1,), "margin"), ((margin = (l = 1, q = 2),), "margin"), ((width = 5,), "`width`"),
 			((aspect = 101,), "`aspect`"), ((width = 10, aspect = 0.5), "height of 5.0 px"),
 			((mirror_ticks = 1,), "mirror_ticks"), ((log_ticks = :minor,), "log_ticks"),
-			((title_gap = -1,), "title_gap"), ((font_size = 9,), "unknown keyword(s) `font_size`"))
+			((title_gap = -1,), "title_gap"), ((font_size = 9,), "unknown keyword(s) `font_size`"),
+			((font_color = _A_PB.Colors.RGB(NaN, 0, 0),), "`font_color`: invalid colour"),
+			((colorway = ["red", _A_PB.Colors.RGBA(1, 0, 0, NaN)],), "`colorway[2]`: invalid colour"))
 		msg = _a_msg(() -> PlotStyle(; kw...))
 		@test startswith(msg, "PlotStyle") && occursin(needle, msg)
+	end
+	# Colorants are written as every colour keyword writes them (a NaN
+	# channel was black, or "rgba(255,0,0,NaN)" in a colorway).
+	for c in (_A_PB.Colors.RGB(1, 0, 0), _A_PB.Colors.RGBA(0, 0, 1, 0.5), _A_PB.Colors.RGBA(1, 0, 0, 0.99999),
+			_A_PB.Colors.Gray(0.5), _A_PB.Colors.RGBA(0, 0, 0, 0))
+		@test PlotStyle(; font_color = c).font_color == PlotStyle(; colorway = [c]).colorway[1] == _A._color_hex(c)
 	end
 	# Field assignment is validated; a failed one leaves the value.
 	s.fontsize = 12
@@ -712,6 +733,12 @@ end
 	for name in (:default, :publication, :ieee)
 		@test _a_err(() -> register_style!(name, PlotStyle())) isa ArgumentError
 	end
+	# A keyword is refused the same way for a Symbol and a String name (the
+	# String form threw a MethodError), and nothing is registered.
+	for name in (:axes_style_kw, "axes_style_kw")
+		@test startswith(_a_msg(() -> register_style!(name, PlotStyle(); foo = 1)), "register_style!: unsupported keyword argument(s) `foo`")
+	end
+	@test !haskey(_A._STYLE_REGISTRY, :axes_style_kw)
 	delete!(_A._STYLE_REGISTRY, :axes_style_test)
 end
 
@@ -736,6 +763,11 @@ end
 		end
 	end
 	@test journal_width(:ieee) == 3.5 && journal_width(:nature; units = :mm) ≈ 89 && journal_width(:aps; units = :cm) ≈ 8.6
+	# Every published width comes back exactly in its own unit (the round
+	# trip through px gave 83.99999999999999 mm for Springer, 3.3699999999999997 in for AIP).
+	for spec in _A._JOURNALS, (columns, value, unit) in spec.columns
+		@test journal_width(spec.name; columns, units = unit) === value
+	end
 	@test occursin("journal_width: unknown journal :optica", _a_msg(() -> journal_width(:optica)))
 	@test occursin(":ieee defines figure widths for 1, 2 column(s)", _a_msg(() -> journal_width(:ieee; columns = 1.5)))
 	@test occursin("journal_width: unsupported keyword argument(s) `column`", _a_msg(() -> journal_width(:ieee; column = 2)))
@@ -764,6 +796,73 @@ end
 	sf = subplots(2, 2; sync = false)
 	@test figsize!(sf, 6, 3; units = :in) === sf && (sf.layout.fields[:width], sf.layout.fields[:height]) == (576, 288)
 	@test _a_rejects(() -> figsize!(sf, 600, 400; row = 2, col = 2), sf, "figsize!:")
+end
+
+@testset "figure size and font size keywords" begin
+	# plotly.js draws a figure narrower or lower than 10 px at its default
+	# size (width = 5, height = 5 was exported 700 x 500 px), so the size
+	# keywords refuse it as figsize! and PlotStyle do; 0 stays automatic.
+	constructors = (
+		"plot_scatter" => kw -> plot_scatter(1:3, 1:3; kw...),
+		"plot_heatmap" => kw -> plot_heatmap([1.0 2; 3 4]; kw...),
+		"plot_pie" => kw -> plot_pie([1, 2]; kw...),
+		"plot_surface" => kw -> plot_surface([1.0 2; 3 4]; kw...),
+		"plot_scatterpolar" => kw -> plot_scatterpolar([0, 90], [1, 2]; kw...),
+		"subplots" => kw -> subplots(1, 1; sync = false, kw...),
+	)
+	for (who, make) in constructors
+		for kw in ((width = 5,), (height = 9.99,), (width = 0.5, height = 400))
+			name = first(k for (k, v) in pairs(kw) if v < 10)
+			@test occursin("$(who): `$(name)` must be 0 (automatic) or at least 10 px", _a_msg(() -> make(kw)))
+		end
+		@test _a_err(() -> make((width = 10, height = 10))) === nothing
+		@test _a_err(() -> make((width = 0, height = 0))) === nothing
+	end
+	fig = plot_scatter(1:3, 1:3)
+	@test _a_rejects(() -> plot_scatter!(fig, 1:3, 1:3; height = 5), fig, "plot_scatter!: `height` must be 0 (automatic) or at least 10 px")
+	# `fontsize` is 0 (the style's sizes) or at least plotly's 1 px under
+	# every style, and an error names it: under :publication fontsize = 1
+	# threw about `tick_fontsize`, under :default 0.5 was written.
+	for style in (:default, :publication, :ieee), (who, make) in constructors
+		who == "subplots" && continue
+		@test occursin("$(who): `fontsize` must be 0 (keep the style's size) or at least 1 px",
+			with_style(() -> _a_msg(() -> make((fontsize = 0.5,))), style))
+		@test with_style(() -> _a_err(() -> make((fontsize = 1,))), style) === nothing
+	end
+	# Role sizes scaled below 1 px stop at plotly's 1 px, also on a mutator.
+	tiny = with_style(() -> plot_scatter(1:3, 1:3; fontsize = 1, xlabel = "x", title = "t"), :publication)
+	sizes = (_a_ax(tiny, :xaxis, :tickfont, :size), _a_ax(tiny, :xaxis, :title, :font, :size), _a_ax(tiny, :title, :font, :size))
+	@test _a_ax(tiny, :font, :size) == 1 && sizes[1] == 1 && all(>=(1), sizes)
+	pub = with_style(() -> plot_scatter(1:3, 1:3; xlabel = "x"), :publication)
+	@test _a_err(() -> plot_scatter!(pub, 1:3, 3:-1:1; fontsize = 1)) === nothing && _a_ax(pub, :xaxis, :tickfont, :size) == 1
+	@test _a_rejects(() -> plot_scatter!(pub, 1:3, 1:3; fontsize = 0.5), pub, "plot_scatter!: `fontsize` must be 0")
+end
+
+@testset "figsize! with a journal sizes a grid like a plot" begin
+	# The default height is the aspect of the style the figure carries, for a
+	# SubplotFigure as for a Plot. The grid's check read the style active
+	# around the call instead: inside with_style(:nature; aspect = 2.5) an
+	# :ieee grid was refused as 222.5 mm high, though it is drawn 66.75 mm.
+	mm = 96 / 25.4
+	grid() = (sf = subplots(1, 2; sync = false); plot_scatter!(sf, 1:3, 1:3; row = 1, col = 1); sf)
+	single() = plot_scatter(1:3, 1:3)
+	size_mm(f) = (_a_layout(f)[:width] / mm, _a_layout(f)[:height] / mm)
+	for (carried, height) in ((f -> with_style(f, :ieee), 66.75), (f -> with_style(f, :nature; aspect = 1.2), 106.8))
+		p, g = carried(single), carried(grid)
+		figsize!(p, 300, 200); figsize!(g, 300, 200)
+		@test _a_err(() -> with_style(() -> (figsize!(p, :nature); figsize!(g, :nature)), :nature; aspect = 2.5)) === nothing
+		@test all(isapprox.(size_mm(g), (89, height); atol = 1e-9)) && all(isapprox.(size_mm(p), (89, height); atol = 1e-9))
+	end
+	# A figure that carries a too tall aspect is refused either way, before
+	# anything changes.
+	tall_plot = with_style(single, :nature; aspect = 2.5)
+	tall_grid = with_style(grid, :nature; aspect = 2.5)
+	@test _a_rejects(() -> figsize!(tall_plot, :nature), tall_plot, "Nature figures may be at most 170 mm high; the height is 222.5 mm")
+	@test _a_rejects(() -> figsize!(tall_grid, :nature), tall_grid, "Nature figures may be at most 170 mm high; the height is 222.5 mm")
+	# Explicit heights and the other checks still come before the transaction.
+	@test _a_rejects(() -> figsize!(tall_grid, :nature; height = 171, units = :mm), tall_grid, "at most 170 mm high")
+	@test _a_rejects(() -> figsize!(tall_grid, :optica), tall_grid, "unknown journal :optica")
+	@test figsize!(tall_grid, :nature; aspect = 0.5) === tall_grid && all(isapprox.(size_mm(tall_grid), (89, 44.5); atol = 1e-9))
 end
 
 @testset "the active style on new figures" begin
@@ -862,6 +961,29 @@ end
 	@test !haskey(_a_line(with_style(() -> plot_band(1:3, 0, [1, 2, 3]); cycle = :dash_marker).data[1]), :dash)
 end
 
+@testset "style trace defaults take one pass over the figure" begin
+	# The cycle position of each trace was found by counting the line traces
+	# before it again, so styling n traces read about n^2/2 trace types
+	# (4000 traces took 1.3 s). The traces here count those reads.
+	ieee = with_style(_A._active_style, :ieee)
+	function styled(types; indices = eachindex(types))
+		reads = Ref(0)
+		traces = [_A_PB.GenericTrace(_ACountingFields(Dict{Symbol, Any}(:type => type, :mode => "lines",
+			:x => [1.0, 2.0], :y => [1.0, 2.0]), reads)) for type in types]
+		plot = _A_PB.Plot(traces, _A_PB.Layout())
+		_A._apply_style_trace_defaults!(plot, indices; style = ieee)
+		return reads[], [get(_a_line(t), :dash, nothing) for t in plot.data]
+	end
+	@test first(styled(fill("scatter", 400))) <= 2.1 * first(styled(fill("scatter", 200)))
+	# A trace's position is its rank among the line traces, for any order or
+	# repetition of the indices; other trace types take no position.
+	@test last(styled(fill("scatter", 6))) == ["solid", "dash", "dot", "dashdot", "solid", "dash"]
+	@test last(styled(fill("scatter", 9); indices = [9, 3, 5, 1, 3])) ==
+		["solid", nothing, "dot", nothing, "solid", nothing, nothing, nothing, "solid"]
+	@test last(styled(["scatter", "bar", "scatter", "pie", "scatter"])) == ["solid", nothing, "dash", nothing, "dot"]
+	@test last(styled(["bar", "scatter", "scatter"]; indices = 3)) == [nothing, nothing, "dash"]
+end
+
 @testset "a figure carries its style" begin
 	x = collect(range(1.0, 1000.0; length = 12)); y = sqrt.(x)
 	build() = plot_scatter(x, y; xscale = "log", yscale = "log", xlabel = "x", legend = "a")
@@ -907,6 +1029,14 @@ end
 	scene = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "polar")])
 	set_fonts!(scene; label = 15, tick = 9)
 	@test _a_ax(scene, :scene, :zaxis, :title, :font, :size) == 15 && _a_ax(scene, :polar, :angularaxis, :tickfont, :size) == 9
+	# A size below 1 px is reported in the caller's units (0.5 pt was
+	# reported as "got 0.6666666666666666").
+	@test _a_rejects(() -> set_fonts!(fig; tick = 0.5, units = :pt), fig,
+		"set_fonts!: `tick` must be 0 (unset) or at least 0.75 pt (1 px); got 0.5 pt.")
+	@test _a_rejects(() -> set_fonts!(fig; tick = 0.5), fig, "set_fonts!: `tick` must be 0 (unset) or at least 1 px; got 0.5.")
+	@test _a_rejects(() -> set_fonts!(cells; row = 1, col = 2, label = 0.6, units = :pt), cells,
+		"set_fonts!: `label` must be 0 (unset) or at least 0.75 pt (1 px); got 0.6 pt.")
+	@test set_fonts!(fig; tick = 0.75, units = :pt) === nothing && _a_ax(fig, :xaxis, :tickfont, :size) == 1
 	for (kw, needle) in (((size = -1,), "set_fonts!"), ((tick = 0.5,), "set_fonts!"), ((label = 12, units = :cm), "set_fonts!"),
 			((color = "notacolor",), "set_fonts!"), ((tick = 10, row = 1, col = 1), "set_fonts!"),
 			((ticks = 9,), "set_fonts!: unsupported keyword argument(s) `ticks`"))

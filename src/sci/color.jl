@@ -188,13 +188,66 @@ function _blend_over(c, alpha::Real, background = "#ffffff"; who::AbstractString
 	return _rgba_string((blend(sr, br), blend(sg, bg), blend(sb, bb), out_alpha))
 end
 
+# Colour names plotly.js 2.35.2 reads: the `names` table of the tinycolor copy
+# in the bundled plotly.min.js (the 148 CSS Color 4 names and "burntsienna";
+# test/color.jl compares it with the bundle). Colors.jl knows 518 names more
+# (X11 names such as "navyblue", "gray80", "red3"), which plotly.js replaces
+# by its default colour.
+const _PLOTLYJS_COLOR_NAMES = Set{String}(split("""
+	aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
+	blueviolet brown burlywood burntsienna cadetblue chartreuse chocolate coral
+	cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray
+	darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid
+	darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey
+	darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick
+	floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green
+	greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender
+	lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+	lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon
+	lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow
+	lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid
+	mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise
+	mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace
+	olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise
+	palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple
+	red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna
+	silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal
+	thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen
+	"""))
+
+# Hex colours and rgb()/rgba() with whole-number channels and a plain decimal
+# alpha. tinycolor (plotly.js's colour parser) reads these exactly as
+# `_parse_color` does; it reads other forms differently from CSS: a channel
+# "1.0" as 100 %, an alpha in percent or below 0 as 1, a hue above 360 as 360.
+const _PLOTLYJS_PLAIN_COLOUR = r"^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|rgb\(\s*[0-9]+\s*,\s*[0-9]+\s*,\s*[0-9]+\s*\)|rgba\(\s*[0-9]+\s*,\s*[0-9]+\s*,\s*[0-9]+\s*,\s*(?:[0-9]*\.)?[0-9]+\s*\))$"
+
+# `true` when plotly.js reads the colour text `text` (which `_parse_color`
+# accepts) as the colour `_parse_color` gives: a plotly.js colour name,
+# "transparent" or a `_PLOTLYJS_PLAIN_COLOUR` form. Like tinycolor, the test
+# ignores case and surrounding white space.
+function _plotlyjs_reads_colour(text::AbstractString)
+	s = lowercase(strip(text))
+	return s in _PLOTLYJS_COLOR_NAMES || s == "transparent" || occursin(_PLOTLYJS_PLAIN_COLOUR, s)
+end
+
+# The text written into a plotly attribute for the colour text `text` that
+# `_parse_color` parsed as `parsed`: `text` itself when plotly.js reads it
+# as `parsed` ("red", "#1f77b4" stay byte-identical), else the canonical
+# "#RRGGBB"/"rgba(r,g,b,a)" of `parsed`.
+function _plotly_colour_text(text::AbstractString, parsed::_RGBA4)
+	return _plotlyjs_reads_colour(text) ? String(text) : _rgba_string(parsed)
+end
+
 # A colour keyword value ready to be written into a plotly attribute (G16).
-# plotly.js does not know matplotlib grey levels ("0.35") and silently draws
-# its default colour instead, so they are converted here:
+# plotly.js draws its default colour for a colour it cannot read (matplotlib
+# grey levels such as "0.35", Colors.jl-only names such as "navyblue") or
+# reads differently from CSS ("rgb(1.0, 0, 0)"), so those are converted here:
 # - `nothing`, `missing` and `""` (unset sentinels) are returned unchanged;
-# - a grey-level string becomes "#RRGGBB" ("0.35" -> "#595959");
-# - any other valid colour string or Symbol is returned as a `String`,
-#   unchanged ("red" stays "red", so 1.x output is byte-identical);
+# - a colour string or Symbol plotly.js reads as written is returned as a
+#   `String`, unchanged ("red" stays "red", so 1.x output is byte-identical;
+#   `_plotlyjs_reads_colour`);
+# - any other colour string becomes "#RRGGBB" or "rgba(r,g,b,a)" ("0.35" ->
+#   "#595959", "navyblue" -> "#000080");
 # - a Colors.jl `Colorant` becomes "#RRGGBB" or "rgba(r,g,b,a)";
 # - a `Real` is a colorscale value and is returned unchanged;
 # - a vector (per-point or per-trace colours) is converted element by element
@@ -211,9 +264,11 @@ end
 function _color_option_scalar(value, who::AbstractString, name::AbstractString)
 	(value === nothing || value === missing) && return value
 	value isa Real && !(value isa Bool) && return value
-	if value isa AbstractString || value isa Symbol
-		text = String(value)
-		isempty(text) && return ""
+	is_text = value isa AbstractString || value isa Symbol
+	if is_text || value isa Colors.Colorant
+		is_text && isempty(String(value)) && return ""
+		# A Colorant with a non-finite channel is as invalid as an unknown
+		# name, and both errors name the keyword.
 		parsed = try
 			_parse_color(value, who)
 		catch err
@@ -221,9 +276,8 @@ function _color_option_scalar(value, who::AbstractString, name::AbstractString)
 			message = startswith(err.msg, "$(who): ") ? err.msg[(ncodeunits(who) + 3):end] : err.msg
 			throw(ArgumentError("$(who): `$(name)`: $(message)"))
 		end
-		return tryparse(Float64, strip(text)) === nothing ? text : _rgba_string(parsed)
+		return is_text ? _plotly_colour_text(String(value), parsed) : _rgba_string(parsed)
 	end
-	value isa Colors.Colorant && return _color_hex(value; who = who)
 	throw(ArgumentError(
 		"$(who): `$(name)` must be a colour (string, Symbol or Colorant) or a number; got $(typeof(value)).",
 	))
@@ -257,10 +311,13 @@ validated when the map is used.
 
 # Choosing a map for print
 "Greyscale-safe" means the CIELAB lightness L* changes monotonically from one
-end to the other, so the order of values survives a black-and-white print;
-"uniform" means the map was designed so that equal steps in value look like
-equal steps in colour (matplotlib's perceptually uniform maps; measured here
-as nearly constant L* steps). Both properties are checked by the test suite.
+end to the other, so the order of values survives a black-and-white print
+(the 8-bit colours keep that order up to rounding: a step may go back by at
+most 0.05 L*, far below a visible difference); "uniform" means the map was
+designed so that equal steps in value look like equal steps in colour
+(matplotlib's perceptually uniform maps; measured here as nearly constant L*
+steps: between 11 evenly spaced samples the largest step is at most twice the
+smallest). The test suite checks both properties of every map in the table.
 
 | class | maps | uniform | greyscale-safe |
 |:--|:--|:--|:--|
@@ -281,8 +338,13 @@ not monotonic, so they invent bands and do not survive greyscale.
 """
 const COLORMAPS = Dict{String,Vector{String}}()
 
-# Print properties of the built-in maps. `uniform` identifies matplotlib's
-# perceptually uniform maps. `greyscale` means CIELAB L* is strictly monotonic.
+# Print properties of the built-in maps, as the table of the COLORMAPS
+# docstring states them (test/color.jl checks the table, and the properties
+# on the colours). `uniform` identifies matplotlib's perceptually uniform
+# maps. `greyscale` means CIELAB L* is monotonic up to the 8-bit rounding of
+# the published (float) data: the rounding turns four steps of viridis back
+# by at most 0.032 L* and leaves three steps of cividis flat, so the test
+# allows a step back of at most 0.05 L* rather than strict monotonicity.
 const _COLORMAP_PRINT_CLASSES = Dict{String, NamedTuple{(:class, :uniform, :greyscale), Tuple{Symbol, Bool, Bool}}}(
 	(name => (class = :sequential, uniform = true, greyscale = true)
 		for name in ("viridis", "plasma", "inferno", "magma", "cividis"))...,
@@ -821,6 +883,9 @@ function colormap_colors(
 	kwargs...,
 )
 	_reject_keywords("colormap_colors", kwargs; accepted = (:reverse, :range))
+	# A Bool is an Integer to Julia but no colour count (`colormap` refuses
+	# it as its `n` too).
+	n isa Bool && throw(ArgumentError("colormap_colors: `n` must be an integer (at least 1); got $(n)."))
 	n >= 1 || throw(ArgumentError("colormap_colors: `n` must be at least 1; got $(n)."))
 	# errors-inputs-10: a count beyond Int (typemax(Int128)) or one no memory
 	# holds is an ArgumentError, not an InexactError or an exhausted machine.
