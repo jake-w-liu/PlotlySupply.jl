@@ -1099,8 +1099,9 @@ function _cmn_array_tickvals(axis_entry)
 end
 
 # Explicit minor tick values for log axis `key` whose major ticks are the array
-# `majors`: mantissas 1..9 per decade over the explicit range, otherwise over
-# the span of the majors and the data extent. `nothing` when the axis is not
+# `majors`: mantissas 1..9 per decade over the explicit range of its `matches`
+# group (the root's), otherwise over the span of the majors and the data
+# extent of every member of the group. `nothing` when the axis is not
 # logarithmic or `majors` holds no positive number (Plotly's automatic minor
 # ticks are then correct).
 function _cmn_log_minor_tickvals(fig, key::Symbol, majors, who::AbstractString)
@@ -1112,10 +1113,11 @@ function _cmn_log_minor_tickvals(fig, key::Symbol, majors, who::AbstractString)
 			if v isa Real && !(v isa Bool) && isfinite(v) && v > 0
 		]
 	isempty(numeric_majors) && return nothing
-	limits = _from_axis_range(layout, key)
+	root = _axes_match_root(fig, key, who)
+	limits = _from_axis_range(layout, root)
 	if limits === nothing
 		lower, upper = extrema(numeric_majors)
-		extent = _axis_data_extent(fig, key)
+		extent = _axes_group_extent(fig, root, who)
 		if extent !== nothing
 			lower = min(lower, extent[1])
 			upper = max(upper, extent[2])
@@ -1278,8 +1280,9 @@ axis is touched.
   keeps its exponent format, and gets `exponentformat="power"` when it has
   none (C17), and an earlier automatic "~g" is removed. Stale `ticktext` from
   an earlier call is removed.
-- `subs`: log axes only; ticks are `log_ticks` over the explicit range, else
-  over the data extent (`ArgumentError` if neither exists, or if no tick falls
+- `subs`: log axes only; ticks are `log_ticks` over the explicit range of the
+  axis's `matches` group (its root's), else over the data extent of every
+  member of the group (`ArgumentError` if neither exists, or if no tick falls
   inside). Mutually exclusive with `values`.
 - `format`: d3 `tickformat`; `exponentformat` in
   ("none", "e", "E", "power", "SI", "B"). A d3 `tickformat` takes precedence
@@ -1355,8 +1358,12 @@ function _apply_ticks!(
 			"$(who): `subs` places ticks per decade and needs a logarithmic " *
 			"axis; $(repr(key)) has type $(repr(_axis_type(layout, key))).",
 		))
-		limits = _from_axis_range(layout, key)
-		limits === nothing && (limits = _axis_data_extent(fig, key))
+		# A shared axis shows the range of its `matches` group: the root's
+		# range, else the data of every member (plotly.js autoranges the group
+		# over all of them).
+		root = _axes_match_root(fig, key, who)
+		limits = _from_axis_range(layout, root)
+		limits === nothing && (limits = _axes_group_extent(fig, root, who))
 		limits === nothing && throw(ArgumentError(
 			"$(who): `subs` needs the extent of $(repr(key)); set an explicit " *
 			"range or add data first.",

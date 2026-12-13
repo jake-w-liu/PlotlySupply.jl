@@ -1149,6 +1149,73 @@ end
 # What the finalizer settles: field ranges, equal aspect, room, margins
 # ---------------------------------------------------------------------------
 
+@testset "the range estimate of a shared axis is the group's" begin
+    # The first cell's own y data stay in 0..1; the group shows up to 2×10⁴.
+    sy = subplots(1, 2; sync = false, shared_yaxes = true)
+    plot_scatter!(sy, [0.0, 1.0], [0.0, 1.0]; row = 1, col = 1)
+    plot_scatter!(sy, [0.0, 1.0], [0.0, 2e4]; row = 1, col = 2)
+    p = _lplot(sy)
+    accs = _LY._fin_collect_axes(p)
+    for key in (:yaxis, :yaxis2)
+        lo, hi = _LY._fin_shown_range(p.layout, key, accs)
+        @test lo ≈ -1000 && hi ≈ 21000
+    end
+end
+
+@testset "a thinned horizontal colorbar settles" begin
+    # The thinning measures plotly's automatic labels ("0.15", "0.25"), also
+    # while the bar holds the two values it wrote: measured on those, a pass
+    # found the automatic count fitting, handed the bar back, and the next
+    # thinned it again (every finalize wrote, 4 rounds each).
+    z = reshape(collect(range(0.12, 0.28; length = 100)), 10, 10)
+    for len in (0.18, 0.19, 0.2, 0.21)
+        fig = plot_heatmap(z)
+        colorbar!(fig; side = :bottom, len = len)
+        before = _json(fig)
+        @test _settled(fig) && _json(fig) == before
+        @test _LY._FIN_LAST_ROUNDS[] == 1
+        values = get(_bar(fig.data[1]), :tickvals, nothing)
+        @test values isa AbstractVector && length(values) >= 2 && issubset(values, [0.15, 0.2, 0.25])
+    end
+    # Explicit values are labelled with their own decimals (an array tick is
+    # formatted on a step a hundred times finer, trailing zeros dropped):
+    # "0.125" is 5 characters, "0.25" 4.
+    est(values) = _LY._fin_tick_chars(Dict{Symbol, Any}(:tickvals => values), 0.0, 0.5, 300.0, false, true)
+    @test est([0, 0.125, 0.25, 0.375, 0.5]) == 5
+    @test est([0.15, 0.25]) == 4 && est([0.2, 0.4]) == 3 && est([1, 2]) == 1
+end
+
+@testset "a short colorbar shows two tick labels" begin
+    # plotly.js rounds the rough tick step up to the next of 2, 5, 10 x 10^k
+    # strictly above it (Lib.roundUp): nticks = 2 over [0.25, 1.25] gives a
+    # step of 1 and one label, so the bar gets two values instead.
+    @test _LY._fin_auto_tick_step(0.25, 1.25, 2) == 1.0
+    @test _LY._fin_auto_tick_count(0.25, 1.25, 2) == 1
+    # Render probes: a y axis over [0, 2.5] at 100 px is labelled 0/1/2, an x
+    # axis over [0, 10] at 300 px 0/5/10.
+    @test _LY._fin_nice_step(2.5, 100.0, true) == 1.0
+    @test _LY._fin_nice_step(10.0, 300.0, false) == 5.0
+    fig = plot_heatmap([0.0, 1.0, 2.0], [0.0, 1.0], [0.25 1.25; 0.75 0.25; 1.25 0.25]; colorbar_title = "c")
+    figsize!(fig, 300, 140)
+    @test _settled(fig)
+    svg = String(savefig(fig; format = "svg"))
+    labels = [m.captures[1] for m in eachmatch(r"<g class=\"[xy]cb[^\"]*tick\"><text[^>]*>([^<]*)</text>", svg)]
+    @test length(labels) >= 2
+end
+
+@testset "tick label estimates: huge decades and unabbreviated numbers" begin
+    # Decades past 1e308 (10^p overflows Float64) are counted from p.
+    big = plot_scatter([1.0, 2.0], [1.0, 1e300]; yscale = "log")
+    @test yticks!(big; format = ".1e") === nothing
+    @test _settled(big)
+    @test _LY._fin_log_label_chars(309, "none", 3.0) > 300
+    # exponentformat "none" writes every digit with thousands separators
+    # (numSeparate): "50,000" and "100,000" where B writes "50k".
+    est(format, lo, hi) = _LY._fin_tick_chars(Dict{Symbol, Any}(:exponentformat => format), lo, hi, 300.0, false, true)
+    @test est("none", 0.0, 50000.0) == 6 && est("B", 0.0, 50000.0) == 3
+    @test _LY._fin_log_label_chars(5, "none", 3.0) == 7 && _LY._fin_log_label_chars(5, "B", 3.0) == 4
+end
+
 @testset "a settled figure is not changed by a second finalize" begin
     # Constructors and mutators leave figures settled (one representative per
     # layout feature: titles, log colour, polar legend, scene, map, grid with

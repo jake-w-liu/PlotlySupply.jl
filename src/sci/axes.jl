@@ -1045,8 +1045,8 @@ const _AXES_TICKS_DOC_KEYWORDS = """
 - `exponentformat::AbstractString = ""`: one of `"none"`, `"e"`, `"E"`,
   `"power"`, `"SI"`, `"B"`.
 - `subs = nothing`: log axes only; mantissas per decade (`(1, 2, 5)`, `1:9`);
-  ticks are `log_ticks` over the explicit range, else the data extent.
-  Mutually exclusive with `values`.
+  ticks are `log_ticks` over the explicit range, else the data extent (of
+  every cell sharing the axis). Mutually exclusive with `values`.
 - `minor::Union{Nothing,Bool} = nothing`: `true` draws minor ticks (0.6 of
   the major length, on the side of the major ticks; on a log axis with
   explicit major ticks at mantissas 1..9 of every decade); `false` removes
@@ -1304,13 +1304,18 @@ const _AXES_AUTORANGE_PAD = 0.05 / 0.9
 _axes_real_value_or(value, default) =
 	(value isa Real && !(value isa Bool) && isfinite(value)) ? Float64(value) : default
 
-# Whether an axis's `minor` entry states anything (`relayout!` leaves removed
-# attributes behind as `nothing`).
+# Entries of an axis's `minor` mapping that style its grid lines
+# (`grid!(...; which = :minor)`): they place no tick and label nothing.
+const _AXES_MINOR_GRID_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash)
+
+# Whether an axis's `minor` entry states a tick setting (`relayout!` leaves
+# removed attributes behind as `nothing`; minor grid lines are none, so a
+# paper style still labels the decades of an axis whose minor grid is on).
 function _axes_minor_stated(minor)
 	minor === nothing && return false
 	minor isa PlotlyBase.PlotlyAttribute && (minor = minor.fields)
 	minor isa AbstractDict || return true
-	return any(v -> v !== nothing, values(minor))
+	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_GRID_KEYS), minor)
 end
 
 _axes_is_whole_number(value, low::Real) =
@@ -1378,8 +1383,9 @@ _axes_power_decade(n::Int, exponentformat) =
 
 # Text of the label of decade `n` (plotly formatLog / numFormat): "10ⁿ" in
 # the power format (1 and 10 written out); "1e+n" in the "e"/"E" formats past
-# two digits; an SI prefix ("1k", "100μ") in "B"/"SI" from the thousands on;
-# else the number.
+# two digits; an SI prefix ("10k", "100μ") in "B"/"SI" past 10^±3 (plotly's
+# default `minexponent`: 10³ is drawn "1000", 10⁻³ "0.001"); else the number
+# written out (`_axes_decade_number`).
 function _axes_decade_label(n::Int, exponentformat)
 	if _axes_power_decade(n, exponentformat)
 		n == 0 && return "1"
@@ -1389,14 +1395,25 @@ function _axes_decade_label(n::Int, exponentformat)
 	if exponentformat in ("e", "E") && abs(n) > 2
 		return "1" * exponentformat * (n > 0 ? "+" : "−") * string(abs(n))
 	end
-	if (exponentformat === nothing || exponentformat in ("B", "SI")) && abs(n) >= 3
+	if (exponentformat === nothing || exponentformat in ("B", "SI")) && abs(n) > 3
 		group = fld(n, 3)
 		prefixes = Dict(-5 => "f", -4 => "p", -3 => "n", -2 => "μ", -1 => "m", 1 => "k", 2 => "M",
 			3 => exponentformat == "SI" ? "G" : "B", 4 => "T")
 		prefix = get(prefixes, group, nothing)
 		prefix === nothing || return "1" * "0"^(n - 3 * group) * prefix
 	end
-	return _axes_format_number(exp10(Float64(n)))
+	return _axes_decade_number(n)
+end
+
+# 10ⁿ written out as plotly.js writes it (numFormat, numSeparate): every
+# digit, "0.00001" below 1, thousands separators past four digits
+# ("10,000"); built from `n`, as 10ⁿ overflows Float64 past n = 308.
+function _axes_decade_number(n::Int)
+	n < 0 && return "0." * "0"^(-n - 1) * "1"
+	digits = "1" * "0"^n
+	n < 4 && return digits
+	head = mod1(n + 1, 3)
+	return join(vcat(digits[1:head], [digits[i:(i + 2)] for i in (head + 1):3:(n + 1)]), ",")
 end
 
 # Font size (px) plotly draws the label of decade `n` at: 1.25 x the tick
@@ -1875,6 +1892,31 @@ function _axes_bar_category_excess(layout::Layout, plan::_AxesFitPlan, trace)
 	return max(0.0, widest - estimated)
 end
 
+# The `include` values the bar-label room wrote, kept in `layout.meta` under
+# `_AXES_BAR_ROOM_META_KEY` as `axis key => [values]` (the bookkeeping of
+# `_ROOM_RECORD_KEY`): an `include` that still equals its record is
+# PlotlySupply's and follows the figure size; any other, such as
+# `relayout!(fig; yaxis_autorangeoptions_include = [200])`, is the user's and
+# stays, and its entry goes.
+const _AXES_BAR_ROOM_META_KEY = Symbol("plotlysupply:barroom")
+
+function _axes_bar_room_record(layout::Layout)
+	raw = _fin_meta_get(layout, _AXES_BAR_ROOM_META_KEY)
+	raw isa PlotlyBase.PlotlyAttribute && (raw = raw.fields)
+	out = Dict{String, Vector{Float64}}()
+	raw isa AbstractDict || return out
+	for (k, v) in raw
+		(v isa AbstractVector && !isempty(v) && all(_fin_isfinite_real, v)) || continue
+		out[String(k)] = Float64.(v)
+	end
+	return out
+end
+
+# Whether `values` (an axis's `include`) are `want`, each within `rtol`.
+_axes_same_values(values, want::Vector{Float64}; rtol::Float64) =
+	(values isa AbstractVector || values isa Tuple) && length(values) == length(want) &&
+	all(i -> _fin_isfinite_real(values[i]) && isapprox(Float64(values[i]), want[i]; rtol = rtol), eachindex(want))
+
 function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_AxesFitPlan)
 	layout = p.layout
 	fields = layout.fields
@@ -1910,6 +1952,8 @@ function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Ax
 			needs[key] = (lo, hi, pos, room)
 		end
 	end
+	record = _axes_bar_room_record(layout)
+	fresh = copy(record)
 	for (key, (lo, hi, pos, room)) in needs
 		axis = get(fields, key, nothing)
 		# Only an automatic range of an axis that is its own root.
@@ -1919,26 +1963,33 @@ function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Ax
 		explicit && continue
 		options = _cmn_mapping_get(axis, :autorangeoptions)
 		options isa PlotlyBase.PlotlyAttribute && (options = options.fields)
-		# Only autorange options this fit wrote are replaced: an `include`
-		# alone, every value beyond the bars and 0 (a field's tight range, or
-		# options of the user's, are kept).
+		name = String(key)
+		# Only the autorange options this fit wrote are replaced: an `include`
+		# alone that still holds the recorded values (a field's tight range,
+		# and options of the user's, are kept).
 		current = nothing
 		if options !== nothing
-			options isa AbstractDict && length(options) == 1 || continue
-			current = _cmn_mapping_get(options, :include)
-			(current isa AbstractVector && !isempty(current) &&
-				all(v -> v isa Real && !(v isa Bool) && (v > max(hi, 0.0) || v < min(lo, 0.0)), current)) || continue
+			current = options isa AbstractDict && length(options) == 1 ? _cmn_mapping_get(options, :include) : nothing
+			rec = get(record, name, nothing)
+			if rec === nothing || !_axes_same_values(current, rec; rtol = 1e-9)
+				delete!(fresh, name)
+				continue
+			end
 		end
 		wanted = _axes_bar_label_include(layout, plan, key, lo, hi, pos, room; short = get(short, key, 0.0))
 		if wanted === nothing
 			# The labels no longer fit (or need no room): plotly's range.
 			current === nothing || (updates[Symbol(key, :_autorangeoptions)] = nothing)
+			delete!(fresh, name)
 			continue
 		end
-		same = current isa AbstractVector && length(current) == length(wanted) &&
-			all(i -> isapprox(Float64(current[i]), wanted[i]; rtol = 1e-6), eachindex(wanted))
+		same = current !== nothing && _axes_same_values(current, wanted; rtol = 1e-6)
 		same || (updates[Symbol(key, :_autorangeoptions_include)] = wanted)
+		fresh[name] = same ? Float64[Float64(v) for v in current] : copy(wanted)
 	end
+	# Bookkeeping, written in place as the title-gap record is.
+	fresh == record || _fin_meta_set!(layout, _AXES_BAR_ROOM_META_KEY,
+		isempty(fresh) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v...] for (k, v) in fresh))
 	return updates
 end
 
@@ -2174,13 +2225,13 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_axis_type(layout, key) == "log" && continue
 		minor = _cmn_mapping_get(axis, :minor)
 		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
-		if _axes_is_decades_signature(axis)
+		style === nothing && (style = something(_figure_recorded_style(layout), false))
+		if _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
 			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
 				updates[Symbol(key, :_, name)] = nothing
 			end
 		end
-		style === nothing && (style = something(_figure_recorded_style(layout), false))
 		style === false && continue
 		tick = style.tick_fontsize
 		current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
@@ -2191,44 +2242,38 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 end
 
 # The decade signature (`_axes_is_fitted_decades`) with or without the
-# `tickmode = "linear"` of the `:decades` preset.
-# The preset variant also needs a mark of the log axis it was written for (a
-# minor "D1" step or the preset's own power format), so linear ticks a user
-# states with the same numbers are never taken for it.
-function _axes_is_decades_signature(axis)
-	_cmn_mapping_get(axis, :tickmode) === nothing && return _axes_is_fitted_decades(axis)
-	_axes_is_fitted_decades(axis; linear_mode = true) || return false
-	return _cmn_mapping_get(_cmn_mapping_get(axis, :minor), :dtick) == "D1" ||
-		_cmn_mapping_get(axis, :exponentformat) == "power"
+# `tickmode = "linear"` of the `:decades` preset, on an axis that also bears a
+# mark of the log axis it was written for: a minor "D1" step (decades of
+# one), the power format of the axis itself (`xscale = "log"` and the preset
+# write it) or the tick font a style gives decade labels (style-02; `tick`
+# is the style's tick size, 0 without a style). Linear ticks a user states
+# with the same numbers (`tick0 = 0`, `dtick = 2`, linear minor ticks every
+# 1) bear none, so they are never taken for it.
+function _axes_is_decades_signature(axis, tick::Float64 = 0.0)
+	linear_mode = _cmn_mapping_get(axis, :tickmode) !== nothing
+	_axes_is_fitted_decades(axis; linear_mode = linear_mode) || return false
+	_cmn_mapping_get(_cmn_mapping_get(axis, :minor), :dtick) == "D1" && return true
+	_cmn_mapping_get(axis, :exponentformat) == "power" && return true
+	current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
+	return tick > 0 && current isa Real && isapprox(current, tick / _AXES_LOG_DECADE_FONT; rtol = 1e-9)
 end
 
 # Visible range (log10) of the log axis group `root` with `members`: the
-# group's fixed range or clip, else the data extent of its members widened by
-# the padding plotly gives an autorange (5 % of the axis length on each side,
-# so the data fills 90 %); `nothing` without data.
+# group's fixed range or clip, else the data extent of all its members
+# widened by the padding plotly gives an autorange (5 % of the axis length on
+# each side, so the data fills 90 %), with the group's one-sided limits
+# (`_fin_shown_range`); `nothing` without data. Every log member reads the
+# same range (the group's), so the first one answers.
 function _axes_log_view(layout::Layout, root::Symbol, members, accs)
-	shown = nothing
 	for m in (root, members...)
-		shown = _fin_shown_range(layout, m, accs)
-		shown === nothing || break
+		_fin_axis_type(layout, m) == "log" || continue
+		shown = _fin_shown_range(layout, m, accs; pad = _AXES_AUTORANGE_PAD)
+		shown === nothing && return nothing
+		a, b = shown
+		(isfinite(a) && isfinite(b) && b - a > 1e-9) || return nothing
+		return (a, b)
 	end
-	shown === nothing && return nothing
-	a, b = shown
-	(isfinite(a) && isfinite(b) && b - a > 1e-9) || return nothing
-	axis = get(layout.fields, root, nothing)
-	auto = _fin_field(axis, :autorange)
-	fixed = _fin_range_pair(_fin_field(axis, :range)) !== nothing && (auto === false || auto === nothing)
-	if !fixed && _fin_sticky_clip(axis) === nothing
-		# `_fin_shown_range` already widened the data extent by its own pad
-		# (`_FIN_AUTORANGE_PAD` of the extent on each side): take that back
-		# and apply plotly's exact one.
-		extent = (b - a) / (1 + 2 * _FIN_AUTORANGE_PAD)
-		a += _FIN_AUTORANGE_PAD * extent
-		b -= _FIN_AUTORANGE_PAD * extent
-		pad = _AXES_AUTORANGE_PAD * extent
-		a, b = a - pad, b + pad
-	end
-	return (a, b)
+	return nothing
 end
 
 # Add to `updates` what axis `key` (state `:auto` or `:fitted`) needs to show

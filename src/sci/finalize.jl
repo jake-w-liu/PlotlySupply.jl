@@ -1012,18 +1012,39 @@ function _fin_text_chars(text)
 	return length(s)
 end
 
-# Characters of a tick label of value `v` printed with `decimals` decimals
-# (plotly's default exponent format abbreviates 10^4 and up as k, M, G).
-function _fin_number_chars(v::Float64, decimals::Int)
+# Characters of a tick label of value `v` printed with `decimals` decimals:
+# plotly's default exponent format abbreviates 10^4 and up as k, M, G;
+# `abbreviate = false` (exponentformat "none") writes every digit. A number
+# written out gets the thousands separators of plotly.js numSeparate when it
+# has more than four digits, or four and decimals ("50,000", "1,234.5").
+function _fin_number_chars(v::Float64, decimals::Int; abbreviate::Bool = true)
 	a = abs(v)
 	sign = v < 0 ? 1 : 0
-	if a >= 1e4
+	# plotly writes "Infinity".
+	isfinite(a) || return sign + 8
+	if a >= 1e4 && abbreviate
 		digits = floor(Int, log10(a)) + 1
 		return sign + (digits - 1) % 3 + 2
 	end
 	whole = a < 1 ? 1 : floor(Int, log10(a)) + 1
-	return sign + whole + (decimals > 0 ? decimals + 1 : 0)
+	separators = whole > 4 || decimals > 0 ? div(whole - 1, 3) : 0
+	return sign + whole + separators + (decimals > 0 ? decimals + 1 : 0)
 end
+
+# Characters of the decade 10^p written out ("0.001", "1000", "10,000",
+# separators as `_fin_number_chars`), or, with `abbreviate`, abbreviated from
+# 10^4 on as `_fin_number_chars` counts it ("10k"). Counted from p: 10^p
+# overflows Float64 past p = 308 (a log axis over data up to 1e300 is padded
+# to 10^317).
+_fin_decade_chars(p::Int; abbreviate::Bool = false) =
+	abbreviate && p >= 4 ? p % 3 + 2 : p < 0 ? 2 - p : p + 1 + (p > 3 ? div(p, 3) : 0)
+
+# Decimals of plotly's label of an explicit tick value `v`: plotly.js 2.35.2
+# formats array ticks on a step a hundred times finer than the automatic one
+# (axes.js prepTicks) and numFormat drops trailing zeros, so each value
+# shows the decimals it has ("0.125" next to "0.25"), at most 6 here.
+_fin_value_decimals(v::Float64) =
+	isinteger(v) ? 0 : something(findfirst(k -> isapprox(round(v; digits = k), v; rtol = 1e-9), 1:6), 6)
 
 # Characters of plotly's power-format label of `v` on a linear axis whose
 # largest |value| shown is `top` ("−0.25×10⁴": plotly.js 2.35 axes.js
@@ -1042,17 +1063,26 @@ function _fin_power_chars(v::Float64, top::Float64, minexponent::Float64)
 		ceil(Int, 0.7 * (ndigits(abs(e)) + (e < 0)))
 end
 
-# Rough plotly tick step: about one tick per 40 px on a vertical axis and per
-# 80 px on a horizontal one (4 to 10 ticks), rounded up to 1, 2 or 5 x 10^k.
+# plotly's automatic tick step: about one tick per 40 px on a vertical axis
+# and per 80 px on a horizontal one (4 to 10 ticks, axes.js prepTicks), the
+# rough step rounded up as plotly rounds it (`_fin_plotly_step`).
 function _fin_nice_step(span::Float64, len_px::Float64, vertical::Bool)
 	count = clamp(len_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	rough = span / count
-	rough > 0 || return 1.0
-	base = exp10(floor(log10(rough)))
-	for mult in (1.0, 2.0, 5.0, 10.0)
-		mult * base >= rough * (1 - 1e-9) && return mult * base
-	end
-	return 10.0 * base
+	(rough > 0 && isfinite(rough)) || return 1.0
+	return _fin_plotly_step(rough)
+end
+
+# plotly.js 2.35.2 (axes.js autoTicks with Lib.roundUp) rounds a rough tick
+# step to the first of 2, 5 and 10 times the power of ten at or below it
+# that is STRICTLY greater, so a rough step of exactly 0.5 becomes 1 (render
+# probes: a y axis over [0, 2.5] at 100 px, five ticks asked, is labelled
+# 0/1/2; a colour bar over [0.25, 1.25] asked for two ticks showed "1"
+# alone). The power of ten is computed as plotly computes it (log / LN10).
+function _fin_plotly_step(rough::Float64)
+	base = 10.0^floor(log(rough) / log(10.0))
+	ratio = rough / base
+	return (ratio < 2 ? 2.0 : ratio < 5 ? 5.0 : 10.0) * base
 end
 
 # Characters (at the tick font size) of plotly's label of the decade 10^p on
@@ -1060,8 +1090,8 @@ end
 # "10<sup>−p</sup>" drawn at 1.25 font sizes, the exponent at 70 %, for
 # exponentformat "power" (and "SI"/"B" past 10^14 / 10^-15); "1e−p" for
 # "e"/"E" past 10^±2; a number of at most three digits with an SI suffix
-# ("100µ", "10k") for "SI"/"B" past 10^±minexponent; else the plain number
-# ("none": 10^-15 is "0.000000000000001").
+# ("100µ", "10k") for "SI"/"B" past 10^±minexponent; else the number written
+# out ("none": 10^-15 is "0.000000000000001", 10^5 is "100,000").
 function _fin_log_label_chars(p::Int, format::AbstractString, minexponent::Float64)
 	si = format == "SI" || format == "B"
 	if format == "power" || (si && (p > 14 || p < -15))
@@ -1073,7 +1103,7 @@ function _fin_log_label_chars(p::Int, format::AbstractString, minexponent::Float
 	elseif si && abs(p) > minexponent
 		return 4
 	end
-	return _fin_number_chars(exp10(p), max(0, -p))
+	return _fin_decade_chars(p)
 end
 
 # Widest tick label (characters) of an axis or colorbar mapping showing
@@ -1095,7 +1125,7 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	minexponent = _cmn_mapping_get(mapping, :minexponent)
 	minexponent = _fin_isfinite_real(minexponent) ? Float64(minexponent) : 3.0
 	label_chars(v, decimals, top) = begin
-		plain = _fin_number_chars(v, decimals)
+		plain = _fin_number_chars(v, decimals; abbreviate = format != "none")
 		power = format in (nothing, "power") ? _fin_power_chars(v, top, minexponent) : nothing
 		power === nothing ? plain : format === nothing ? max(power, plain) : power
 	end
@@ -1103,9 +1133,8 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	if (values isa AbstractVector || values isa Tuple) && !isempty(values)
 		reals = [Float64(v) for v in values if _fin_isfinite_real(v)]
 		isempty(reals) && return 4 + extra
-		decimals = maximum(v -> v == round(v) ? 0 : clamp(ceil(Int, -log10(abs(v - round(v)) + eps())), 0, 6), reals)
 		top = maximum(abs, reals)
-		return maximum(v -> label_chars(v, decimals, top), reals) + extra
+		return maximum(v -> label_chars(v, _fin_value_decimals(v), top), reals) + extra
 	end
 	# errors-inputs-10: limits whose span overflows (+-1e308) estimate no labels.
 	(isfinite(lo) && isfinite(hi) && hi > lo && isfinite(hi - lo)) || return 4 + extra
@@ -1117,7 +1146,7 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 		dtick = _cmn_mapping_get(mapping, :dtick)
 		plain = (tickformat isa AbstractString && !isempty(tickformat)) ||
 			(dtick isa AbstractString && startswith(dtick, "L"))
-		plain && return maximum(e -> _fin_number_chars(exp10(e), max(0, -e)), decades) + extra
+		plain && return maximum(e -> _fin_decade_chars(e; abbreviate = format != "none"), decades) + extra
 		return maximum(e -> _fin_log_label_chars(e, something(format, "B"), minexponent), decades) + extra
 	end
 	dtick = _cmn_mapping_get(mapping, :dtick)
@@ -1189,13 +1218,22 @@ _fin_automargin(axis) = (v = _cmn_mapping_get(axis, :automargin);
 	v === true || (v isa AbstractString && !isempty(v) && v != "false"))
 
 # [lo, hi] in l-units shown by an axis: its fixed range, the sticky clip, or
-# the data extent collected for it with plotly's autorange padding; `nothing`
-# when unknown.
-function _fin_shown_range(layout::Layout, key::Symbol, accs)
+# the data extent of its `matches` group padded by `pad` of the extent on
+# each side (plotly's autorange padding), with the group's one-sided limits;
+# `nothing` when unknown. plotly.js 2.35.2 autoranges a group over the data
+# of all its members (axes.js `concatExtremes`), so a row of shared log axes
+# on 1..10 under a row on 1e-6..1e6 is drawn over those 13 decades too, and
+# puts the `autorangeoptions.minallowed`/`maxallowed` of a one-sided limit
+# (D11) in place of the padded end (`applyAutorangeOptions`):
+# `xrange!(fig, (1e-12, nothing))` starts the axis at 1e-12.
+function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN_AUTORANGE_PAD)
 	fields = layout.fields
-	root = something(_fin_match_root(fields, key), key)
-	axis = get(fields, root, nothing)
 	islog = _fin_axis_type(layout, key) == "log"
+	root = something(_fin_match_root(fields, key), key)
+	# plotly.js drops `matches` from an axis whose type differs from the
+	# root's: that axis ranges alone.
+	(_fin_axis_type(layout, root) == "log") == islog || (root = key)
+	axis = get(fields, root, nothing)
 	auto = _fin_field(axis, :autorange)
 	pair = _fin_range_pair(_fin_field(axis, :range))
 	if pair !== nothing && (auto === false || auto === nothing)
@@ -1207,18 +1245,73 @@ function _fin_shown_range(layout::Layout, key::Symbol, accs)
 	if clip !== nothing && !(islog && clip[1] <= 0)
 		return islog ? (log10(clip[1]), log10(clip[2])) : clip
 	end
-	acc = get(accs, key, nothing)
-	(acc === nothing || !(acc.lo < acc.hi)) && return nothing
-	islog && acc.lo <= 0 && return nothing
-	lo, hi = islog ? (log10(acc.lo), log10(acc.hi)) : (acc.lo, acc.hi)
+	members = _fin_match_members(layout, root, islog)
+	lo, hi = Inf, -Inf
+	for m in members
+		acc = get(accs, m, nothing)
+		acc === nothing && continue
+		lo = min(lo, acc.lo)
+		hi = max(hi, acc.hi)
+	end
+	lo < hi || return nothing
+	islog && lo <= 0 && return nothing
+	lo, hi = islog ? (log10(lo), log10(hi)) : (lo, hi)
 	# plotly.js pads the autorange of padded traces (scatter, bars) by 5 % of
 	# the axis length on each side, which can add a longer tick label (data
 	# up to 975 shows a "1000" tick).
-	pad = _FIN_AUTORANGE_PAD * (hi - lo)
-	return (lo - pad, hi + pad)
+	margin = pad * (hi - lo)
+	lo, hi = lo - margin, hi + margin
+	lower, upper = _fin_group_limits(fields, root, members)
+	lower === nothing || (lo = lower)
+	upper === nothing || (hi = upper)
+	return minmax(lo, hi)
 end
 
 const _FIN_AUTORANGE_PAD = 0.05
+
+# The axes plotly.js autoranges together with `root`, the root of a `matches`
+# group: the root and every axis whose chain of `matches` ends there and
+# that is (`islog`) or is not logarithmic as the root. Only axes that state a
+# `matches` are followed, so a figure without shared axes costs one lookup
+# per layout entry.
+function _fin_match_members(layout::Layout, root::Symbol, islog::Bool)
+	fields = layout.fields
+	members = Symbol[root]
+	for (k, axis) in fields
+		k === root && continue
+		_fin_field(axis, :matches) === nothing && continue
+		(k isa Symbol && _fin_is_axis_key(k)) || continue
+		(_fin_axis_type(layout, k) == "log") == islog || continue
+		_fin_match_root(fields, k) === root && push!(members, k)
+	end
+	return members
+end
+
+# The one-sided limits (D11, range units) plotly.js applies to the group of
+# `root` with `members`: `autorangeoptions.minallowed`/`maxallowed` of its
+# first axis in axis order, the one `doAutoRangeAndConstraints` autoranges
+# before it gives the range to the others (the limits of the other members
+# are not read: render probe of the axes owner, wave 4 p04). `nothing` for
+# an open end; both `nothing` when the group's range is fixed (`autorange =
+# false`, which plotly.js copies from the root to the group) or the two
+# limits contradict each other, where plotly.js ignores them.
+function _fin_group_limits(fields::AbstractDict, root::Symbol, members)
+	_fin_field(get(fields, root, nothing), :autorange) === false && return (nothing, nothing)
+	first = members[1]
+	for m in members
+		_fin_axis_number(m) < _fin_axis_number(first) && (first = m)
+	end
+	options = _fin_field(get(fields, first, nothing), :autorangeoptions)
+	lower = _cmn_mapping_get(options, :minallowed)
+	upper = _cmn_mapping_get(options, :maxallowed)
+	lower = _fin_isfinite_real(lower) ? Float64(lower) : nothing
+	upper = _fin_isfinite_real(upper) ? Float64(upper) : nothing
+	(lower === nothing || upper === nothing || lower < upper) || return (nothing, nothing)
+	return (lower, upper)
+end
+
+# The index of an axis key (1 for `xaxis`, 3 for `yaxis3`).
+_fin_axis_number(key::Symbol) = (digits = String(key)[6:end]; isempty(digits) ? 1 : parse(Int, digits))
 
 _fin_domain(layout::Layout, key::Symbol) =
 	something(_layout_axis_domain(layout, key), (0.0, 1.0))
@@ -3364,6 +3457,11 @@ function _fin_bar_two_ticks_written(bar::Dict{Symbol, Any})
 	return (values isa AbstractVector || values isa Tuple) && length(values) >= 2
 end
 
+# `bar` without the tick values and count `_fin_thin_bar_ticks!` wrote: the
+# automatic ticks they stand in for.
+_fin_bar_without_written_ticks(bar::Dict{Symbol, Any}) =
+	filter(entry -> !(first(entry) in (:tickmode, :tickvals, :nticks)), bar)
+
 # `(automatic, ours)`: whether the ticks of `bar` are plotly's automatic ones,
 # and whether its `nticks` is ours (written with an explicit `tickmode =
 # "auto"` by `_fin_thin_bar_ticks!`; an `nticks` set without it is the user's).
@@ -3400,7 +3498,12 @@ function _fin_bar_nticks(layout::Layout, item::_FinBar, Wp::Float64, Hp::Float64
 		_FIN_BAR_TICK_SPACING_EM * font
 	else
 		lo, hi = item.range === nothing ? (NaN, NaN) : item.range
-		max(_fin_tick_chars(bar, lo, hi, axis_px, false, false), 1) * 0.6 * font + font
+		# The labels of the automatic ticks, also while the bar holds the two
+		# values `_fin_bar_two_ticks` wrote: measured on those (fewer
+		# decimals), a pass found plotly's own count fitting and handed the bar
+		# back, and the next pass thinned it again (a write on every finalize).
+		labels = _fin_bar_two_ticks_written(bar) ? _fin_bar_without_written_ticks(bar) : bar
+		max(_fin_tick_chars(labels, lo, hi, axis_px, false, false), 1) * 0.6 * font + font
 	end
 	default = clamp(axis_px / (vertical ? 40.0 : 80.0), 4.0, 9.0) + 1
 	# Two ticks at least: a bar shows where its colour range starts and how it grows.
@@ -3428,17 +3531,13 @@ end
 
 # The tick step plotly.js 2.35.2 (axes.js autoTicks, linear axis) takes for
 # a range [lo, hi] (finite, lo < hi) asked for `n` ticks: the rough step
-# (hi - lo) / n rounded UP to 2, 5 or 10 x 10^k.
-function _fin_auto_tick_step(lo::Float64, hi::Float64, n::Int)
-	rough = (hi - lo) / n
-	base = exp10(floor(log10(rough)))
-	x = rough / base
-	return (x <= 2 + 1e-9 ? 2.0 : x <= 5 + 1e-9 ? 5.0 : 10.0) * base
-end
+# (hi - lo) / n rounded up to the next of 2, 5 or 10 x 10^k
+# (`_fin_plotly_step`).
+_fin_auto_tick_step(lo::Float64, hi::Float64, n::Int) = _fin_plotly_step((hi - lo) / n)
 
 # How many labels plotly.js 2.35.2 (axes.js autoTicks, linear axis) draws on
 # a colour range [lo, hi] with `nticks = n`: the step is the rough step
-# (hi - lo) / n rounded UP to 2, 5 or 10 x 10^k, and only its multiples
+# (hi - lo) / n rounded up (`_fin_auto_tick_step`), and only its multiples
 # inside the range are labelled, so a short bar can show one (range 0.1-0.9,
 # n = 2: only 0.5) or none.
 function _fin_auto_tick_count(lo::Float64, hi::Float64, n::Int)
@@ -6838,17 +6937,15 @@ function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64;
 		tick, chars = 0.0, 0
 		if (values isa AbstractVector || values isa Tuple) && !isempty(values)
 			best = nothing
-			decimals = 0
 			for (i, v) in enumerate(values)
 				_fin_isfinite_real(v) || continue
-				decimals = max(decimals, v == round(v) ? 0 : clamp(ceil(Int, -log10(abs(v - round(v)) + eps())), 0, 6))
 				lo - 1e-9 * (hi - lo) <= v <= hi + 1e-9 * (hi - lo) || continue
 				(best === nothing || abs(right - v) < abs(right - best[2])) && (best = (i, Float64(v)))
 			end
 			best === nothing && continue
 			tick = best[2]
 			text = (texts isa AbstractVector || texts isa Tuple) && best[1] <= length(texts) ? string(texts[best[1]]) : nothing
-			chars = text === nothing ? _fin_number_chars(tick, decimals) + extra : _fin_text_chars(text)
+			chars = text === nothing ? _fin_number_chars(tick, _fin_value_decimals(tick)) + extra : _fin_text_chars(text)
 		else
 			dtick = _cmn_mapping_get(axis, :dtick)
 			step = _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), false)

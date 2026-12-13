@@ -263,6 +263,42 @@ end
 		_a_msg(() -> xticks!(plot_scatter3d([1.0, 2.0], [1.0, 2.0], [1.0, 2.0]), [1, 2])))
 end
 
+@testset "decade label text as plotly.js writes it" begin
+	# formatLog/numFormat: B and SI prefixes from |n| > minexponent (3) only,
+	# "none" writes every digit with thousands separators.
+	@test [_A._axes_decade_label(n, "SI") for n in (-4, -3, 3, 4)] == ["100μ", "0.001", "1000", "10k"]
+	@test [_A._axes_decade_label(n, "B") for n in (-3, 3, 9)] == ["0.001", "1000", "1B"]
+	@test [_A._axes_decade_label(n, "none") for n in (-2, 3, 4, 6)] == ["0.01", "1000", "10,000", "1,000,000"]
+	# Decades past 1e308 are written from n (10^n overflows Float64).
+	@test _A._axes_decade_label(320, "none") == "100" * repeat(",000", 106)
+end
+
+@testset "subs ticks on a shared axis cover the range of the group" begin
+	# The rows share x; the axis shows 1e-3..1e3 from the second row's data.
+	sh = subplots(2, 1; sync = false, shared_xaxes = true)
+	plot_scatter!(sh, [1.0, 10.0], [1.0, 2.0]; row = 1, col = 1, xscale = "log")
+	plot_scatter!(sh, [1e-3, 1e3], [1.0, 2.0]; row = 2, col = 1)
+	xticks!(sh; subs = (1, 2, 5), row = 1, col = 1)
+	want = vcat([m * exp10(k) for k in -3:2 for m in (1, 2, 5)], 1e3)
+	for k in (:xaxis, :xaxis2)
+		ticks = _a_ax(sh, k, :tickvals)
+		@test length(ticks) == length(want) && all(isapprox.(ticks, want; rtol = 1e-12))
+	end
+	# A fixed range on the group's root bounds them.
+	xrange!(sh, (1e-2, 1e2); row = 2, col = 1)
+	xticks!(sh; subs = (1, 5), row = 1, col = 1)
+	ticks = _a_ax(sh, :xaxis, :tickvals)
+	want = [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0]
+	@test length(ticks) == length(want) && all(isapprox.(ticks, want; rtol = 1e-12))
+	# The minor tick values of explicit major ticks span the group's range too.
+	sm = subplots(2, 1; sync = false, shared_xaxes = true)
+	plot_scatter!(sm, [1.0, 10.0], [1.0, 2.0]; row = 1, col = 1, xscale = "log")
+	plot_scatter!(sm, [1e-3, 1e3], [1.0, 2.0]; row = 2, col = 1)
+	xticks!(sm, [1e-2, 1, 1e2]; minor = true, row = 1, col = 1)
+	minor = _a_ax(sm, :xaxis, :minor, :tickvals)
+	@test minor[1] ≈ 1e-3 && minor[end] ≈ 1e3
+end
+
 @testset "tick offset (×10^k)" begin
 	notes(p) = [_a_sd(a) for a in get(_a_layout(p), :annotations, Any[]) if startswith(string(_a_get(a, :name)), "plotlysupply:offset:")]
 	f = plot_scatter(collect(1.0:10.0), 1e-6 .* collect(1.0:10.0))
@@ -425,6 +461,23 @@ end
 			((dash = "wiggly",), "`dash` must be one of"), ((alpha = 2,), "`alpha` must be a number in [0, 1]"),
 			((axis = :none, color = "red"), "`axis = :none` hides them all"), ((foo = 1,), "grid!: unsupported keyword argument(s)"))
 		@test _a_rejects(() -> grid!(fig; kw...), fig, needle)
+	end
+end
+
+@testset "minor grid lines keep the decade labels of a paper style" begin
+	# Grid lines are no tick setting: data reaching two decade ticks after
+	# grid!(...; which = :minor) get the decade labels as without it.
+	for gridded in (false, true)
+		f = with_style(() -> plot_scatter([2.0, 9.0], [1.0, 2.0]; xscale = "log"), :publication)
+		gridded && grid!(f; axis = :x, which = :minor)
+		plot_scatter!(f, [1e3], [3.0])
+		@test _a_ax(f, :xaxis, :dtick) == 1 && _a_ax(f, :xaxis, :minor, :dtick) == "D1"
+		@test _a_ax(f, :xaxis, :minor, :showgrid) === (gridded ? true : nothing)
+		@test _A._finalize_figure!(f) === false
+		# Back under two decade ticks: plotly's labels, the grid lines stay.
+		xrange!(f, (2, 9))
+		@test _a_ax(f, :xaxis, :dtick) === nothing && _a_ax(f, :xaxis, :minor, :tickmode) === nothing
+		@test _a_ax(f, :xaxis, :minor, :showgrid) === (gridded ? true : nothing)
 	end
 end
 
@@ -1185,6 +1238,80 @@ end
 	@test plot_complex!(sf, [1im, 1.0]; row = 1, col = 2, unit_circle = true) === sf
 	@test length(sf.plot.data) == 8 && all(t -> t[:xaxis] == "x2" && t[:yaxis] == "y2", sf.plot.data)
 	@test _a_rejects(() -> plot_ecdf!(sf, [1.0, 2.0]; row = 1, col = 2, show = true), sf, "show")
+end
+
+@testset "decade labels follow the range a log axis shows" begin
+	# plotly.js autoranges a shared axis over the data of every member
+	# (concatExtremes): a row on 1..10 under a row on 1e-6..1e6 shows those
+	# 13 decades too, so its axes get the step of two full rows.
+	shared(rows) = with_style(:ieee) do
+		s = subplots(2, 2; sync = false, shared_xaxes = true)
+		for c in 1:2, (r, (lo, hi)) in enumerate(rows)
+			plot_scatter!(s, [lo, hi], [1.0, 2.0]; row = r, col = c, xscale = "log")
+		end
+		s
+	end
+	keys4 = (:xaxis, :xaxis2, :xaxis3, :xaxis4)
+	full = shared([(1e-6, 1e6), (1e-6, 1e6)])
+	narrow = shared([(1e-6, 1e6), (1.0, 10.0)])
+	steps = [_a_ax(full, k, :dtick) for k in keys4]
+	@test all(s -> s isa Integer && s >= 2, steps)
+	@test [_a_ax(narrow, k, :dtick) for k in keys4] == steps
+	@test _A._finalize_figure!(narrow) === false
+	# A one-sided limit (`minallowed`) is where plotly starts the axis: the
+	# step is ceil(decades / 8) as on the two-sided range showing the same
+	# decades (1e-12 to the padded end of the data, 10^(1 + 0.05 / 0.9)).
+	one = with_style(() -> plot_scatter([1.0, 10.0], [1.0, 2.0]; xscale = "log"), :ieee)
+	xrange!(one, (1e-12, nothing))
+	two = with_style(() -> plot_scatter([1.0, 10.0], [1.0, 2.0]; xscale = "log"), :ieee)
+	xrange!(two, (1e-12, exp10(1 + 0.05 / 0.9)))
+	@test _a_ax(one, :xaxis, :dtick) == _a_ax(two, :xaxis, :dtick) == 2
+	@test _A._finalize_figure!(one) === false
+end
+
+@testset "linear tick settings of the user are not log-tick leftovers" begin
+	# Integer steps from 0 with linear minor ticks look like the decades the
+	# log-tick fit writes, but nothing marks this axis as ever logarithmic.
+	fig = plot_scatter(0:10, collect(0.0:0.1:1.0))
+	relayout!(fig; xaxis_tick0 = 0, xaxis_dtick = 2, xaxis_minor_tickmode = "linear", xaxis_minor_tick0 = 0,
+		xaxis_minor_dtick = 1, xaxis_minor_ticks = "outside")
+	@test _A._finalize_figure!(fig) === false
+	@test (_a_ax(fig, :xaxis, :tick0), _a_ax(fig, :xaxis, :dtick)) == (0, 2)
+	@test (_a_ax(fig, :xaxis, :minor, :tickmode), _a_ax(fig, :xaxis, :minor, :dtick)) == ("linear", 1)
+	# The decades the fit wrote still go when a log axis becomes linear
+	# (axes-ticks-03): one-decade ("D1" minor) and k-decade steps, through the
+	# `xscale` keyword and through a raw type change under a style.
+	for data in (exp10.(range(0, 5; length = 6)), exp10.(range(-6, 7; length = 14)))
+		f = with_style(() -> plot_scatter(data, 1:length(data); xscale = "log"), :ieee)
+		@test _a_ax(f, :xaxis, :dtick) isa Integer
+		plot_scatter!(f, [1.0], [1.0]; xscale = "linear")
+		@test _a_ax(f, :xaxis, :dtick) === nothing && _a_ax(f, :xaxis, :minor, :tickmode) === nothing
+		@test _A._finalize_figure!(f) === false
+		g = with_style(() -> plot_scatter(data, 1:length(data)), :ieee)
+		relayout!(g; xaxis_type = "log")
+		_A._finalize_figure!(g)
+		@test _a_ax(g, :xaxis, :minor, :dtick) == (_a_ax(g, :xaxis, :dtick) == 1 ? "D1" : 1)
+		relayout!(g; xaxis_type = "linear")
+		_A._finalize_figure!(g)
+		@test _a_ax(g, :xaxis, :dtick) === nothing && _a_ax(g, :xaxis, :minor, :tickmode) === nothing
+		@test _A._finalize_figure!(g) === false
+	end
+end
+
+@testset "the bar-label room replaces only the include the finalizer wrote" begin
+	bars() = plot_bar(["a", "b"], [100.0, 80.0]; text = ["100", "80"], textposition = "outside")
+	fig = bars()
+	@test only(_a_ax(fig, :yaxis, :autorangeoptions, :include)) > 100
+	relayout!(fig; yaxis_autorangeoptions_include = [200])
+	@test _A._finalize_figure!(fig) === false
+	@test _a_ax(fig, :yaxis, :autorangeoptions, :include) == [200]
+	# The room the finalizer wrote follows the figure size: a shorter axis
+	# needs a larger share of its range for the same label.
+	room = bars()
+	before = only(_a_ax(room, :yaxis, :autorangeoptions, :include))
+	figsize!(room, 700, 300)
+	@test only(_a_ax(room, :yaxis, :autorangeoptions, :include)) > before
+	@test _A._finalize_figure!(room) === false
 end
 
 @testset "equal-aspect fields on shared y axes, log axes after vector fields" begin
