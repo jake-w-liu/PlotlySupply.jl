@@ -1316,12 +1316,15 @@ function _fin_d3_spec(spec)
 		precision === nothing && (precision = "12")
 		trimmed, type = true, "g"
 	end
-	p = precision === nothing ? 6 : parse(Int, precision)
+	# A precision or width past Int is as clamped as d3 clamps it (a width
+	# beyond any label's: `_FIN_D3_MAX_WIDTH`).
+	p = precision === nothing ? 6 : something(tryparse(Int, precision), typemax(Int))
 	p = type in ("g", "r", "s", "p") ? clamp(p, 1, 21) : clamp(p, 0, 20)
+	w = width === nothing ? 0 : min(something(tryparse(Int, width), typemax(Int)), _FIN_D3_MAX_WIDTH)
 	return (type = type, precision = p, trimmed = trimmed, grouped = grouped,
-		sign = something(sign, "-"), currency = symbol == "\$",
-		width = width === nothing ? 0 : parse(Int, width))
+		sign = something(sign, "-"), currency = symbol == "\$", width = w)
 end
+const _FIN_D3_MAX_WIDTH = 10_000
 
 # Integer digits of `x >= 0`, at least one.
 _fin_int_digits(x::Float64) = x < 1 ? 1 : x < 1e15 ? ndigits(floor(Int, x)) : floor(Int, log10(x)) + 1
@@ -1366,8 +1369,12 @@ function _fin_d3_chars(v::Float64, spec)
 	type in ("%", "p") && (x *= 100)
 	zero = x == 0
 	intdig, suffix = 1, type in ("%", "p") ? 1 : 0
+	# A percentage past floatmax is written "Infinity%" (JavaScript's toFixed).
+	isfinite(x) || return max((v < 0) + 8 + suffix, spec.width)
 	if type in ("f", "%")
 		r = round(x; digits = p)
+		# Rounding a huge number to many decimals overflows; it has none.
+		isfinite(r) || (r = x)
 		zero = r == 0
 		d = trimmed ? _fin_trimmed_decimals(r, p) : p
 		intdig = _fin_int_digits(r)

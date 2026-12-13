@@ -1545,6 +1545,16 @@ end
     svg = String(savefig(f; format = "svg", width = 400, height = 300))
     labels = [m[1] for m in eachmatch(r"<g class=\"xtick\"><text[^>]*>([^<]*)</text>", svg)]
     @test labels == ["0.01260"] && est(".4r", [0.0126]) == length(labels[1])
+    # Extreme formats and values are counted, never thrown from the
+    # finalizer (the figure could not be changed or exported after): a
+    # percentage past floatmax, precision and width past Int.
+    big = plot_scatter(1:3, [1e306, 5e306, 1e307])
+    relayout!(big; yaxis_tickformat = ".0%")
+    @test _err(() -> plot_scatter!(big, 1:3, [2e306, 3e306, 4e306])) === nothing && _settled(big)
+    @test est(".0%", [1e307]) isa Int && est(".99999999999999999999f", [1.5]) isa Int &&
+        est("99999999999999999999.2f", [1.5]) isa Int && est(".2f", [1e308]) isa Int
+    wide = plot_scatter(1:3, [1.0, 2.0, 3.0])
+    @test _err(() -> yticks!(wide; format = ".99999999999999999999f")) === nothing
 end
 
 @testset "the text estimates of a figure without a style read its font family" begin
