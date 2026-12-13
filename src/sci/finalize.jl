@@ -1485,7 +1485,7 @@ _fin_automargin(axis) = (v = _cmn_mapping_get(axis, :automargin);
 function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN_AUTORANGE_PAD)
 	fields = layout.fields
 	islog = _fin_axis_type(layout, key) == "log"
-	root = something(_fin_match_root(fields, key), key)
+	root = something(_fin_match_root_of_run(layout, key, accs), key)
 	# plotly.js drops `matches` from an axis whose type differs from the
 	# root's: that axis ranges alone.
 	(_fin_axis_type(layout, root) == "log") == islog || (root = key)
@@ -1501,7 +1501,7 @@ function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN
 	if clip !== nothing && !(islog && clip[1] <= 0)
 		return islog ? (log10(clip[1]), log10(clip[2])) : clip
 	end
-	members = _fin_match_members(layout, root, islog)
+	members = _fin_match_members_of_run(layout, root, islog, accs)
 	lo, hi = Inf, -Inf
 	plo, phi = Inf, -Inf
 	for m in members
@@ -1532,6 +1532,24 @@ function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN
 end
 
 const _FIN_AUTORANGE_PAD = 0.05
+
+# `_fin_match_root(layout.fields, key)` and `_fin_match_members`, read once per
+# run when `accs` is the run's axes (`_FinAxes`, valid while the `matches` and
+# the axis types stay as they are, which the run does not change): a grid of
+# shared axes asked both for every axis in every margin estimate, each a scan
+# of the whole layout, and an 8 x 8 shared grid was built in 3 s (1.1 s in
+# 2.0.1).
+function _fin_match_root_of_run(layout::Layout, key::Symbol, accs)
+	accs isa _FinAxes || return _fin_match_root(layout.fields, key)
+	roots = get!(() -> Dict{Symbol, Union{Nothing, Symbol}}(), accs.memo, :match_roots)::Dict{Symbol, Union{Nothing, Symbol}}
+	return get!(() -> _fin_match_root(layout.fields, key), roots, key)
+end
+
+function _fin_match_members_of_run(layout::Layout, root::Symbol, islog::Bool, accs)
+	accs isa _FinAxes || return _fin_match_members(layout, root, islog)
+	groups = get!(() -> Dict{Tuple{Symbol, Bool}, Vector{Symbol}}(), accs.memo, :match_members)::Dict{Tuple{Symbol, Bool}, Vector{Symbol}}
+	return get!(() -> _fin_match_members(layout, root, islog), groups, (root, islog))
+end
 
 # The axes plotly.js autoranges together with `root`, the root of a `matches`
 # group: the root and every axis whose chain of `matches` ends there and

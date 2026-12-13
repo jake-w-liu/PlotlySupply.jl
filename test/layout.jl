@@ -1446,6 +1446,24 @@ end
     @test sort(_LY._fin_x_categories(big.layout, :xaxis, _LY._fin_collect_axes(big))) == ["alpha", "beta", "delta", "gamma"]
 end
 
+@testset "the shared groups of a grid are read once per finalize" begin
+    # A grid of shared axes asked for its `matches` groups for every axis in
+    # every margin estimate (each a scan of the whole layout: an 8 x 8 shared
+    # grid was built in 3 s, 1.1 s in 2.0.1); they are read once per run, with
+    # the same estimates.
+    sf = subplots(3, 3; sync = false, shared_xaxes = true, shared_yaxes = true)
+    for r in 1:3, c in 1:3
+        plot_scatter!(sf, collect(1.0:5.0) .* c, collect(1.0:5.0) .* 10.0^r; row = r, col = c)
+    end
+    p = _lplot(sf)
+    accs = _LY._fin_collect_axes(p)
+    keys9 = [k for k in keys(p.layout.fields) if occursin(r"^[xy]axis\d*$", String(k))]
+    plain = Dict(k => get(accs, k, nothing) for k in keys9 if get(accs, k, nothing) !== nothing)
+    @test all(_LY._fin_shown_range(p.layout, k, accs) == _LY._fin_shown_range(p.layout, k, plain) for k in keys9)
+    groups = accs.memo[:match_members]
+    @test 1 <= length(groups) <= 6 && all(m -> m isa Vector{Symbol}, values(groups))
+end
+
 @testset "the range estimate pads the traces plotly.js pads" begin
     # plotly.js 2.35.2 (scatter calcAxisExpansion) pads the x extremes of a
     # scatter only with markers, text or y error bars, and its y extremes
