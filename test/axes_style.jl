@@ -1388,6 +1388,39 @@ end
 		@test _a_ax(g, :xaxis, :dtick) === nothing && _a_ax(g, :xaxis, :minor, :tickmode) === nothing
 		@test _A._finalize_figure!(g) === false
 	end
+	# Under the default look a fit of labels every k >= 2 decades bears none
+	# of those marks (minor step 1, no power format, no style tick font); the
+	# record of the step it wrote tells it from the user's ticks (its
+	# `dtick = 4` stayed on the 1e-6..1e7 linear axis: 1001 ticks crammed at
+	# 0), and goes with the fit.
+	data = exp10.(range(-6, 7; length = 14))
+	g = plot_scatter(data, collect(1.0:14))
+	figsize!(g, 252, 200)
+	relayout!(g; xaxis_type = "log")
+	_A._finalize_figure!(g)
+	k = _a_ax(g, :xaxis, :dtick)
+	@test k isa Integer && k >= 2 && _a_ax(g, :xaxis, :minor, :dtick) == 1
+	@test _A._fin_meta_get(g.layout, _A._AXES_LOG_FIT_META_KEY)[:xaxis] == [k]
+	figsize!(g, 1400, 400)
+	@test _a_ax(g, :xaxis, :dtick) === nothing && _A._fin_meta_get(g.layout, _A._AXES_LOG_FIT_META_KEY) === nothing
+	figsize!(g, 252, 200)
+	@test _a_ax(g, :xaxis, :dtick) == k
+	relayout!(g; xaxis_type = "linear")
+	@test _A._finalize_figure!(g) === true
+	@test _a_ax(g, :xaxis, :dtick) === nothing && _a_ax(g, :xaxis, :tick0) === nothing &&
+		_a_ax(g, :xaxis, :minor, :tickmode) === nothing
+	@test _A._fin_meta_get(g.layout, _A._AXES_LOG_FIT_META_KEY) === nothing
+	@test _A._finalize_figure!(g) === false
+	# A cell of a grid, through the cell form of `update_xaxes!`.
+	sf = subplots(1, 2; sync = false)
+	plot_scatter!(sf, exp10.(range(-3, 6; length = 30)), collect(1.0:30.0); row = 1, col = 1)
+	plot_scatter!(sf, 1:30, collect(1.0:30.0); row = 1, col = 2)
+	figsize!(sf, :ieee)
+	update_xaxes!(sf; row = 1, col = 1, type = "log")
+	@test _a_ax(sf, :xaxis, :dtick) isa Integer && _a_ax(sf, :xaxis, :minor, :dtick) == 1
+	update_xaxes!(sf; row = 1, col = 1, type = "linear")
+	@test _a_ax(sf, :xaxis, :dtick) === nothing && _a_ax(sf, :xaxis, :minor, :tickmode) === nothing
+	@test _A._finalize_figure!(sf) === false
 end
 
 @testset "the bar-label room replaces only the include the finalizer wrote" begin

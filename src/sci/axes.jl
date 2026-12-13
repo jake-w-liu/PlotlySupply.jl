@@ -2069,9 +2069,14 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 	# style-02: the tick size of the figure's style (0: no compensation).
 	style = _figure_recorded_style(layout)
 	tick = style === nothing ? 0.0 : style.tick_fontsize
+	record = _axes_log_fit_record(layout)
+	fresh = copy(record)
 	for (root, members) in groups
 		(root in members || !haskey(fields, root)) || push!(members, root)
 		states = Dict(m => _axes_log_tick_state(get(fields, m, nothing)) for m in members)
+		for m in members
+			states[m] === :fitted || delete!(fresh, String(m))
+		end
 		writable = Symbol[m for m in members if states[m] !== :user]
 		view = _axes_log_view(layout, root, members, plan.accs)
 		# plotly's own dtick choice per axis (an Int: decade labels only).
@@ -2119,12 +2124,14 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			axis = get(fields, m, nothing)
 			if want
 				_axes_fitted_decades_updates!(updates, layout, m, axis, step)
+				fresh[String(m)] = step
 			elseif states[m] === :fitted
 				# plotly's own labels fit again (a wider figure, fewer decades):
 				# hand the axis back to them.
 				for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
 					updates[Symbol(m, :_, name)] = nothing
 				end
+				delete!(fresh, String(m))
 			end
 		end
 		tick > 0 || continue
@@ -2146,8 +2153,38 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			isapprox(current, target; rtol = 1e-9) || (updates[Symbol(m, :_tickfont_size)] = target)
 		end
 	end
+	_axes_log_fit_record_write!(layout, record, fresh)
 	return updates
 end
+
+# The decade steps the log-tick fit wrote, kept in `layout.meta` under
+# `_AXES_LOG_FIT_META_KEY` as `axis key => [dtick]` (the bookkeeping of
+# `_AXES_BAR_ROOM_META_KEY`). An axis switched to linear sheds the decades
+# the fit wrote (`_axes_log_leftover_updates!`), and before this record only
+# a mark of the log axis on the fit told them from linear ticks of the user's
+# (`_axes_is_decades_signature`): under the default look a fit of labels
+# every k >= 2 decades bears none (no "D1" minor step, no power format of
+# the axis's own, no style tick font), so its `dtick = k` stayed on the
+# linear axis, a tick every k units: 1001 crammed ticks (plotly's cap) on a
+# 1e-6..1e7 axis. A recorded axis whose fields still hold the recorded step
+# is the fit's.
+const _AXES_LOG_FIT_META_KEY = Symbol("plotlysupply:logfit")
+
+function _axes_log_fit_record(layout::Layout)
+	raw = _fin_meta_get(layout, _AXES_LOG_FIT_META_KEY)
+	raw isa PlotlyBase.PlotlyAttribute && (raw = raw.fields)
+	out = Dict{String, Int}()
+	raw isa AbstractDict || return out
+	for (k, v) in raw
+		(v isa AbstractVector && length(v) == 1 && _axes_is_whole_number(v[1], 1)) || continue
+		out[String(k)] = Int(v[1])
+	end
+	return out
+end
+
+_axes_log_fit_record_write!(layout::Layout, old::Dict{String, Int}, new::Dict{String, Int}) =
+	new == old ? false : _fin_meta_set!(layout, _AXES_LOG_FIT_META_KEY,
+		isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v] for (k, v) in new))
 
 # Exponent format of axis `key`: its own, else its template's (the package
 # templates state "power", D21), else `nothing` (plotly's "B").
@@ -2226,13 +2263,21 @@ end
 function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 	fields = layout.fields
 	style = nothing
+	record = _axes_log_fit_record(layout)
+	fresh = copy(record)
+	for name in keys(record)
+		key = Symbol(name)
+		(haskey(fields, key) && _fin_is_axis_key(key) && _fin_axis_type(layout, key) == "log") || delete!(fresh, name)
+	end
 	for (key, axis) in fields
 		_fin_is_axis_key(key) || continue
 		_fin_axis_type(layout, key) == "log" && continue
 		minor = _cmn_mapping_get(axis, :minor)
 		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
 		style === nothing && (style = something(_figure_recorded_style(layout), false))
-		if _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
+		step = get(record, String(key), nothing)
+		fitted = step !== nothing && _axes_is_fitted_decades(axis) && _cmn_mapping_get(axis, :dtick) == step
+		if fitted || _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
 			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
 				updates[Symbol(key, :_, name)] = nothing
@@ -2244,6 +2289,7 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		(tick > 0 && current isa Real && isapprox(current, tick / _AXES_LOG_DECADE_FONT; rtol = 1e-9)) &&
 			(updates[Symbol(key, :_tickfont_size)] = tick)
 	end
+	_axes_log_fit_record_write!(layout, record, fresh)
 	return updates
 end
 
