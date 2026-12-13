@@ -3521,15 +3521,19 @@ const _FIN_WRAP_WIDTH_SHARE = 0.98
 # Markup other than line breaks: such a title is left as written.
 const _FIN_WRAP_MARKUP = r"<(?!br\s*/?>)"i
 
-# `line` broken between words into lines of at most `max_chars` characters
-# (a longer word keeps a line of its own).
+# `line` broken between words into lines of at most `max_chars` characters,
+# or of the longest word when that is longer: it keeps a line of its own,
+# and lines broken narrower than it add lines and no width (in a crowded
+# grid "frequency f (Hz)" took three, "frequency" / "f" / "(Hz)").
 function _fin_wrap_line(line::AbstractString, max_chars::Int)
 	_fin_text_chars(line) <= max_chars && return String(line)
+	words = split(line, ' '; keepempty = false)
+	limit = max(max_chars, maximum(_fin_text_chars, words; init = 0))
 	lines = String[]
 	current = ""
-	for word in split(line, ' '; keepempty = false)
+	for word in words
 		candidate = isempty(current) ? String(word) : current * " " * word
-		if isempty(current) || _fin_text_chars(candidate) <= max_chars
+		if isempty(current) || _fin_text_chars(candidate) <= limit
 			current = candidate
 		else
 			push!(lines, current)
@@ -3681,14 +3685,19 @@ end
 # (`_text_extent`, share `_FIN_WRAP_WIDTH_SHARE`) is at most `room` px at
 # font `size`, as the centred MathJax array `mathtext` writes for a label of
 # several lines (rows braced). A word wider than `room` keeps a row of its
-# own; a title that cannot break is returned as it is.
+# own, and the other rows may be as wide as it (narrower rows add height and
+# no width: a crowded :aps grid broke "frequency f (Hz)" into three rows
+# that ran into the cell below); a title that cannot break is returned as
+# it is.
 function _fin_wrap_math_title(text::AbstractString, room::Float64, size::Real)
 	parsed = _fin_math_title_words(text)
 	parsed === nothing && return String(text)
 	prefix, words = parsed
 	length(words) <= 1 && return String(text)
 	sized(tex) = isempty(prefix) ? tex : prefix * "{" * tex * "}"
-	fits(ws) = _text_extent("\$" * sized(_fin_math_row_tex(ws)) * "\$", size)[1] * _FIN_WRAP_WIDTH_SHARE <= room
+	width(ws) = _text_extent("\$" * sized(_fin_math_row_tex(ws)) * "\$", size)[1] * _FIN_WRAP_WIDTH_SHARE
+	limit = max(room, maximum(w -> width([w]), words))
+	fits(ws) = width(ws) <= limit
 	rows = Vector{Vector{Vector{Tuple{Bool, String}}}}()
 	current = Vector{Vector{Tuple{Bool, String}}}()
 	for word in words

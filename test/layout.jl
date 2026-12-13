@@ -1508,6 +1508,21 @@ end
     @test labels == ["0.01260"] && est(".4r", [0.0126]) == length(labels[1])
 end
 
+@testset "a title is not broken narrower than its widest word" begin
+    # A word wider than the room keeps a row of its own; breaking the other
+    # rows narrower than it adds rows and no width. In a crowded 2 x 3 :aps
+    # grid "frequency f (Hz)" took three rows, "frequency" / "f" / "(Hz)",
+    # and ran into the turned tick labels of the cell below.
+    @test _LY._fin_wrap_title("frequency f (Hz)", 5) == "frequency<br>f (Hz)"
+    @test _LY._fin_wrap_title("time of flight in the sample (s)", 12) == "time of<br>flight in<br>the sample<br>(s)"
+    @test _LY._fin_wrap_title("a b c", 1) == "a<br>b<br>c"
+    math = "\$\\text{frequency }f\\text{ (Hz)}\$"
+    word = _LY._text_extent("\$\\text{frequency}\$", 10.0)[1]
+    wrapped = _LY._fin_wrap_math_title(math, word / 2, 10.0)
+    @test _LY._fin_math_title_rows(wrapped) == 1
+    @test occursin("{\\text{frequency}}\\\\{f\\text{ (Hz)}}", wrapped)
+end
+
 @testset "default title sizes are rounded as plotly.js rounds them" begin
     # plotly.js 2.35.2 draws a title that sets no size at Math.round(1.2 x)
     # the size of its text (Lib.bigFont; a figure title at 1.4 x), which
