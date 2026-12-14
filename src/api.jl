@@ -16038,12 +16038,13 @@ end
 # carrier's values are its limits), and whether some member's values are
 # computed by plotly.js (2-D histogram counts), which leaves the extent
 # unknown. `extent` is `nothing` without finite values.
-function _field2d_axis_extent(fig, id::AbstractString)
+function _field2d_axis_extent(fig, id::AbstractString; include_carriers::Bool = true)
 	lo, hi = Inf, -Inf
 	unknown = false
 	for p in _field2d_axis_plots(fig), (index, trace) in enumerate(p.data)
 		slot = _cbar_slot(trace, index)
 		(slot === nothing || slot.coloraxis != id) && continue
+		!include_carriers && _cbar_is_carrier(trace) && continue
 		values = _cbar_slot_values(trace, slot)
 		if values === nothing
 			unknown = true

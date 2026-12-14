@@ -543,6 +543,8 @@ struct _Mesh2dColourMap
 	tvals::Vector{Float64}                       # colour value per entry (log10 under :log), NaN = not drawn
 	cmin::Union{Nothing, Float64}                # colour limits in colour units, `nothing` = no finite data
 	cmax::Union{Nothing, Float64}
+	renderer_range::Bool                        # a shared member's values are computed by plotly.js
+	cmid::Union{Nothing, Float64}                # centre for that automatic range
 	stops::Vector{Vector{Any}}                   # colorscale the colours are sampled from
 	band_edges::Union{Nothing, Vector{Float64}}  # `levels` boundaries in colour units
 	log::Bool
@@ -575,22 +577,6 @@ function _mesh2d_coloraxis_limits(fig, id::String)
 	(_mesh2d_is_real(lo) && _mesh2d_is_real(hi) && isfinite(lo) && isfinite(hi) && lo < hi) ||
 		return nothing
 	return (Float64(lo), Float64(hi))
-end
-
-# The colour-value extent (`_colour_axis_member_extent`) of the members of
-# colour axis `id` that draw their own colours, on the figure the call writes
-# to and, inside a SubplotFigure call, on the live figure
-# (`_field2d_axis_plots`): the delegate builds a mesh on an empty scratch
-# figure, where a heatmap of another cell sharing the axis was not counted
-# and the limits the mesh wrote clamped it.
-function _mesh2d_axis_member_extent(fig, id::String)
-	lo, hi = Inf, -Inf
-	for p in _field2d_axis_plots(fig)
-		part = _colour_axis_member_extent(p, id)
-		part === nothing && continue
-		lo, hi = min(lo, part[1]), max(hi, part[2])
-	end
-	return lo <= hi ? (lo, hi) : nothing
 end
 
 # Colour value of one entry: missing / non-finite -> NaN (not drawn).
@@ -676,12 +662,18 @@ function _mesh2d_colour(
 	# this build's automatic limits hold their values too, so the limits it
 	# writes do not clamp them.
 	joined = nothing
+	renderer_range = false
 	if axis_id !== nothing && _is_auto_range(crange) && levels === nothing
 		limits = _mesh2d_coloraxis_limits(fig, axis_id)
 		if limits !== nothing
 			effective_crange = norm_kind === :log ? [exp10(limits[1]), exp10(limits[2])] : [limits[1], limits[2]]
-		elseif cmid === nothing
-			joined = _mesh2d_axis_member_extent(fig, axis_id)
+		else
+			members = _field2d_axis_extent(fig, axis_id; include_carriers = false)
+			joined = members.extent
+			renderer_range = members.unknown
+			if cmid === nothing && norm_kind === :linear
+				cmid = _field2d_axis_real(fig, axis_id, :cmid)
+			end
 		end
 	end
 	norm = _apply_color_norm(
@@ -708,7 +700,11 @@ function _mesh2d_colour(
 		if extent !== nothing
 			lo, hi = extent
 			if norm.cmid !== nothing
-				# plotly `zmid`: the automatic range is made symmetric about it.
+				# Centre the full shared extent. Centring only this mesh can
+				# clamp a heatmap already bound to the same axis.
+				if joined !== nothing
+					lo, hi = min(lo, joined[1]), max(hi, joined[2])
+				end
 				half = max(hi - norm.cmid, norm.cmid - lo)
 				lo, hi = norm.cmid - half, norm.cmid + half
 			end
@@ -793,6 +789,8 @@ function _mesh2d_colour(
 		tvals,
 		cmin === nothing ? nothing : Float64(cmin),
 		cmax === nothing ? nothing : Float64(cmax),
+		renderer_range,
+		norm.cmid,
 		stops,
 		band_edges,
 		norm_kind === :log,
@@ -850,11 +848,15 @@ end
 # no limits.
 function _mesh2d_coloraxis_fields(cm::_Mesh2dColourMap, showscale_given::Bool)
 	(cm.coloraxis === nothing || cm.cmin === nothing) && return nothing
-	fields = Dict{Symbol, Any}(
-		:colorscale => cm.stops,
-		:cmin => cm.cmin,
-		:cmax => cm.cmax,
-	)
+	fields = Dict{Symbol, Any}(:colorscale => cm.stops)
+	if cm.renderer_range
+		# Heatmap-backed meshes can let plotly.js include the other
+		# members' computed values (for example histogram counts).
+		cm.cmid === nothing || (fields[:cmid] = cm.cmid)
+	else
+		fields[:cmin] = cm.cmin
+		fields[:cmax] = cm.cmax
+	end
 	showscale_given && (fields[:showscale] = cm.showscale)
 	cm.colorbar === nothing || (fields[:colorbar] = cm.colorbar)
 	return fields
@@ -1132,7 +1134,7 @@ end
 # (`_FIELD2D_DEFER_FINALIZE`): its extents would be the new traces' only.
 # The figure is published as `_FIELD2D_LIVE_FIGURE` while the delegate runs,
 # so a call bound to a colour axis counts the members of the other cells
-# (`_mesh2d_axis_member_extent`). A
+# (`_field2d_axis_extent`). A
 # plain call takes the delegate's append-only fast path, which finalizes the
 # figure itself (field-layout contract, CONTRACT.md §4). An explicit
 # `xrange`/`yrange` needs work on the real figure after the transplant, so
@@ -1332,6 +1334,15 @@ function _mesh2d_draw_cells!(
 			coloraxis,
 			who,
 		)
+		# Fill colours are sampled here, before plotly.js computes any
+		# histogram counts. A range from this mesh alone clamps those counts.
+		if cm.renderer_range && cm.cmin !== nothing
+			throw(ArgumentError(
+				"$(who): plotly.js computes colour values on $(repr(cm.coloraxis)) " *
+				"after polygon fills are sampled. Pass `crange = (cmin, cmax)` " *
+				"to share that axis.",
+			))
+		end
 		bins, colours = _mesh2d_bins(cm, bins_count)
 		xs, ys, counts = _mesh2d_group_coords(rings, bins, length(colours))
 		group_bins = Int[]
@@ -1641,7 +1652,9 @@ Colour (only with `values`):
   limits there. When that axis already has limits and `crange` is automatic,
   they are reused, so several calls share one norm (as a shared matplotlib
   `Normalize`). Polygon colours are fixed when drawn: pass the same
-  `colorscale` to every call that shares an axis.
+  `colorscale` to every call that shares an axis. For an axis with automatic
+  limits and values computed by plotly.js (such as 2-D histogram counts),
+  give `crange` explicitly when adding polygon fills.
 
 Uniform colour (only without `values`):
 - `color = ""`: fill colour (String or Symbol); `""` takes the next colour of

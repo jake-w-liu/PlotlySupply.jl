@@ -88,7 +88,11 @@ drawn as an annotation next to the bar. [`colorbar!`](@ref) changes the bar
 of an existing figure or cell (length, thickness, position, ticks, number
 format), and [`shared_colorbar!`](@ref) gives several panels one scale and
 one bar (see [Subplots](subplots.md)). Traces with the same `coloraxis`
-share a colour scale.
+share a colour scale. A mesh with polygon fills needs the colour limits
+when Julia samples the fills. When sharing the scale with a 2-D histogram
+whose counts plotly.js computes, set `crange` on the shared axis, the
+polygon call or `shared_colorbar!`. A rectilinear mesh drawn as a heatmap
+can still use automatic limits.
 
 ```julia
 fig = plot_heatmap(rand(20, 20); crange = [0, 1], colorbar_title = "\$|E|\$ (V/m)",

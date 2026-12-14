@@ -687,6 +687,50 @@ end
 	@test occursin("continuous linear scale", _c_msg(() -> shared_colorbar!(g)))
 end
 
+@testset "mesh colour limits include every shared member" begin
+	x, y = [1.0, 2, 2, 3], [1.0, 1, 2, 3]
+	cell = ([[5.0, 6, 6, 5]], [[0.0, 0, 1, 1]], [12.0])
+	axis(p) = _c_sd(_c_layout(p)[:coloraxis])
+	limits(p) = (axis(p)[:cmin], axis(p)[:cmax])
+	# No bin of this histogram can contain more than four observations.
+	# The mesh alone would give 11.5 .. 12.5 and clamp every count.
+	p = plot_histogram2d(x, y; coloraxis = :shared)
+	before = _c_json(p)
+	@test occursin("crange", _c_msg(() -> plot_polygons!(p, cell...; coloraxis = :shared)))
+	@test _c_json(p) == before
+	plot_polygons!(p, cell...; coloraxis = :shared, crange = (0, 18))
+	@test limits(p) == (0, 18)
+	sf = subplots(1, 2; sync = false)
+	plot_histogram2d!(sf, x, y; row = 1, col = 1, coloraxis = :shared)
+	before = _c_json(sf)
+	@test_throws ArgumentError plot_polygons!(sf, cell...; row = 1, col = 2, coloraxis = :shared, cmid = 10)
+	@test _c_json(sf) == before && (sf.current_row, sf.current_col) == (1, 1)
+	plot_polygons!(sf, cell...; row = 1, col = 2)
+	before = _c_json(sf)
+	@test occursin("crange", _c_msg(() -> shared_colorbar!(sf)))
+	@test _c_json(sf) == before
+	@test shared_colorbar!(sf; crange = (0, 18)) === sf && limits(sf) == (0, 18)
+	# An explicit range on the existing axis suffices in both routes.
+	for combined in (false, true)
+		q = plot_histogram2d(x, y; coloraxis = :shared, crange = (0, 20))
+		plot_polygons!(q, cell...; coloraxis = combined ? nothing : :shared)
+		combined && shared_colorbar!(q)
+		@test limits(q) == (0, 20)
+	end
+	# A rectilinear mesh is a heatmap. Plotly can still set the range
+	# from the actual counts and the mesh values together.
+	dynamic = plot_histogram2d(x, y; coloraxis = :shared)
+	plot_pcolormesh!(dynamic, 1:3, 1:3, fill(12.0, 2, 2); coloraxis = :shared, cmid = 10)
+	@test axis(dynamic)[:cmid] == 10 && !haskey(axis(dynamic), :cmin) && !haskey(axis(dynamic), :cmax)
+	@test dynamic.data[end][:type] == "heatmap" && dynamic.data[end][:coloraxis] == "coloraxis"
+	# The smallest interval centred on 10 containing 0, 12 and 30 is [-10, 30].
+	for first_mid in (false, true)
+		f = plot_heatmap([0.0 1.0; 30.0 0.0]; coloraxis = :shared, cmid = first_mid ? 10 : nothing)
+		plot_polygons!(f, cell...; coloraxis = :shared, cmid = first_mid ? nothing : 10)
+		@test limits(f) == (-10, 30)
+	end
+end
+
 @testset "Shared axis compares colour mappings independently of ticks" begin
 	z = [1.0 10.0; 25.0 100.0]
 	log_custom = (colornorm = :log, colorbar_ticks = [1, 100], colorbar_ticklabels = ["small", "large"])

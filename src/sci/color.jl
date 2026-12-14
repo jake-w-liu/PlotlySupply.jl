@@ -1876,10 +1876,10 @@ end
 # O3 (fields-08, `shared_colorbar!`): the colour extent of the members among
 # `slots` that are not colorbar carriers: a member's own limits (`zmin`/`zmax`,
 # `cmin`/`cmax`), else its values. The limits of a colour axis a member is
-# bound to do not count (a carrier build may have written them); members
-# whose colours plotly computes (histogram counts) are left out. `nothing`
-# when no member has finite values.
-function _colour_members_extent(p::Plot, slots)
+# bound to do not count (a carrier build may have written them), except
+# for traces whose colours plotly computes. Those need known limits to
+# share a scale with colours sampled in Julia.
+function _colour_members_extent(p::Plot, slots, who::AbstractString)
 	lo, hi = Inf, -Inf
 	for slot in slots
 		trace = p.data[slot.index]
@@ -1893,8 +1893,16 @@ function _colour_members_extent(p::Plot, slots)
 		end
 		if part === nothing
 			values = _cbar_slot_values(trace, slot)
-			values === nothing && continue
-			part = _cbar_extrema(values)
+			if values === nothing
+				part = _cbar_slot_explicit_limits(p, trace, slot)
+				part === nothing && throw(ArgumentError(
+					"$(who): plotly.js computes the colour values of trace $(slot.index) " *
+					"($(_cbar_trace_type(trace))). To share a scale with colours sampled " *
+					"in Julia, pass `crange = (cmin, cmax)`.",
+				))
+			else
+				part = _cbar_extrema(values)
+			end
 			part === nothing && continue
 		end
 		lo, hi = min(lo, Float64(part[1])), max(hi, Float64(part[2]))
@@ -1927,10 +1935,6 @@ function _colour_recolour!(p::Plot, k::Int, plan::Vector{Tuple{Int, String, Stri
 	return nothing
 end
 
-# O3 (fields-08): the colour values (colour units) of the members bound to
-# coloraxis `id` of `p` that draw their own colours (a heatmap, a contour:
-# not carrier builds), so a carrier build joining the axis covers them;
-# `nothing` when none has numbers (plotly computes histogram counts).
 # Whether a member of colour axis `id`, on the plots a call shares it with
 # (`_field2d_axis_plots`), draws its colours through another norm than a
 # `log` one (log10 colour values) or a linear one: the decade ticks a log call
@@ -1945,20 +1949,6 @@ function _colour_axis_other_norm(fig, id::AbstractString, log::Bool)
 		_colour_log_trace(trace, slot) == log || return true
 	end
 	return false
-end
-
-function _colour_axis_member_extent(p::Plot, id::AbstractString)
-	lo, hi = Inf, -Inf
-	for (k, trace) in enumerate(p.data)
-		slot = _cbar_slot(trace, k)
-		(slot === nothing || slot.coloraxis != id || _cbar_is_carrier(trace)) && continue
-		values = _cbar_slot_values(trace, slot)
-		values === nothing && continue
-		part = _cbar_extrema(values)
-		part === nothing && continue
-		lo, hi = min(lo, Float64(part[1])), max(hi, Float64(part[2]))
-	end
-	return lo <= hi ? (lo, hi) : nothing
 end
 
 # `fields[path...] = new` where it is `old` (a nested mapping is replaced by

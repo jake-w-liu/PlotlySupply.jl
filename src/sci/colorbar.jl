@@ -1985,9 +1985,9 @@ function _shared_colorbar_apply!(
 	carried = _shared_colorbar_carried(p, slots)
 	# Colour limits: explicit, centred automatic (cmid), the limits colorbar
 	# carriers were drawn with, or the global finite extrema of the colour
-	# data. When any trace's colour data is computed by plotly (histogram2d
-	# counts, …) the limits stay automatic: plotly ranges a coloraxis over
-	# every trace bound to it.
+	# data. When plotly computes a trace's colour data (histogram2d counts,
+	# …), it can range bound traces together. Julia-sampled colours need
+	# known limits before the renderer runs.
 	limits = opts.limits
 	if carriers.limits !== nothing
 		opts.cmid === nothing || throw(ArgumentError(
@@ -1998,7 +1998,7 @@ function _shared_colorbar_apply!(
 		# every member (the carriers' limits included); the carrier builds
 		# drawn for other limits are recoloured for them below.
 		if limits === nothing
-			extent = _colour_members_extent(p, slots)
+			extent = _colour_members_extent(p, slots, who)
 			limits = extent === nothing ? carriers.limits :
 				(min(extent[1], carriers.limits[1]), max(extent[2], carriers.limits[2]))
 		end
@@ -2440,7 +2440,10 @@ or carriers drawn with different scales also raise an `ArgumentError`.
   drawn limits included (z, surfacecolor, intensity, value, cone norms, marker colours); when
   a trace's colour data is computed by plotly (histogram2d counts,
   streamtube magnitudes) the limits are left to plotly, which ranges a
-  coloraxis over every bound trace.
+  coloraxis over every bound trace. If the selection also contains colours
+  sampled in Julia (such as polygon fills), supply `crange` unless the
+  computed trace already has explicit colour limits. Its values are
+  unavailable when the fills are sampled.
 - `cmid=nothing`: with an automatic `crange`, the centre of the colour range
   (plotly `cmid`; with filled contours selected the centred range, `cmid` ±
   the largest distance to the data, is written out as `cmin`/`cmax`). With an
