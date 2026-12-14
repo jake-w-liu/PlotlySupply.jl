@@ -1575,10 +1575,9 @@ const _SHARPEN_PIXELATED_IMAGES_JS = """
 
 # Chromium printToPDF encodes SVG linearGradient fills as PDF shading
 # patterns, which some viewers render as a flat end color. Expand every
-# colorbar gradient fill into discrete flat rects instead. It runs right after
-# `Plotly.newPlot` on a purged div, so only the current figure's colorbars
-# exist and nothing from an earlier export is left in the printed DOM.
-# Each band overlaps the next by 0.3 px, so no viewer shows a seam between
+# colorbar gradient fill into flat rectangles after the final layout. Keep
+# every stop boundary, including duplicate offsets defining a hard edge.
+# Each band extends into its successor, so no viewer shows a seam between
 # them. A translucent band drawn over that overlap would composite twice
 # there (a dark line at every band edge), so a colour scale of one opacity is
 # drawn as opaque bands in a group of that opacity, and one whose opacity
@@ -1603,22 +1602,6 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
         }
         return [0, 0, 0];
       }
-      function sample(stops, t) {
-        if (t <= stops[0][0]) return stops[0];
-        if (t >= stops[stops.length - 1][0]) return stops[stops.length - 1];
-        for (var i = 0; i < stops.length - 1; i++) {
-          var a = stops[i], b = stops[i + 1];
-          if (t >= a[0] && t <= b[0]) {
-            var u = b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 0;
-            var A = parseCol(a[1]), B = parseCol(b[1]);
-            return [t, 'rgb(' + Math.round(A[0] + u * (B[0] - A[0])) + ',' +
-                   Math.round(A[1] + u * (B[1] - A[1])) + ',' +
-                   Math.round(A[2] + u * (B[2] - A[2])) + ')',
-                   a[2] + u * (b[2] - a[2])];
-          }
-        }
-        return stops[stops.length - 1];
-      }
       div.querySelectorAll('.cbfills *').forEach(function(el) {
         var fv = (el.style && el.style.fill) || el.getAttribute('fill') || '';
         var ui = fv.indexOf('url('), hi = fv.indexOf('#', ui), ei = fv.indexOf(')', hi);
@@ -1634,10 +1617,14 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
                     (getComputedStyle(s).stopColor);
           var op = s.getAttribute('stop-opacity');
           if (op === null && s.style && s.style.stopOpacity) op = s.style.stopOpacity;
-          stops.push([off, col, op === null ? 1 : parseFloat(op)]);
+          stops.push([Math.max(0, Math.min(1, off)), parseCol(col), op === null ? 1 : parseFloat(op)]);
         });
         if (stops.length < 2) return;
         stops.sort(function(a, b) { return a[0] - b[0]; });
+        // SVG extends the first and last stop colours to the gradient ends.
+        var first = stops[0], last = stops[stops.length - 1];
+        if (first[0] > 0) stops.unshift([0, first[1], first[2]]);
+        if (last[0] < 1) stops.push([1, last[1], last[2]]);
         var bb = el.getBBox();
         var units = lg.getAttribute('gradientUnits') || 'objectBoundingBox';
         var x1 = parseFloat(lg.getAttribute('x1') || '0'),
@@ -1664,8 +1651,8 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
           var grad = vert ? ctx.createLinearGradient(0, (y1 - y0) * k, 0, (y2 - y0) * k) :
                             ctx.createLinearGradient((x1 - x0) * k, 0, (x2 - x0) * k, 0);
           stops.forEach(function(s) {
-            var c = parseCol(s[1]);
-            grad.addColorStop(Math.max(0, Math.min(1, s[0])),
+            var c = s[1];
+            grad.addColorStop(s[0],
               'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + s[2] + ')');
           });
           ctx.fillStyle = grad;
@@ -1678,25 +1665,36 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
           el.replaceWith(im);
           return;
         }
-        var N = 128, g = document.createElementNS(NS, 'g');
+        var g = document.createElementNS(NS, 'g');
         if (uniform && alpha < 1) g.setAttribute('opacity', alpha);
-        for (var i = 0; i < N; i++) {
-          var sc = sample(stops, (i + 0.5) / N);
-          var r = document.createElementNS(NS, 'rect');
-          if (vert) {
-            var ya = y1 + (i / N) * (y2 - y1), yb = y1 + ((i + 1) / N) * (y2 - y1);
-            r.setAttribute('x', bb.x); r.setAttribute('width', bb.width);
-            r.setAttribute('y', Math.min(ya, yb));
-            r.setAttribute('height', Math.abs(yb - ya) + 0.3);
-          } else {
-            var xa = x1 + (i / N) * (x2 - x1), xb = x1 + ((i + 1) / N) * (x2 - x1);
-            r.setAttribute('y', bb.y); r.setAttribute('height', bb.height);
-            r.setAttribute('x', Math.min(xa, xb));
-            r.setAttribute('width', Math.abs(xb - xa) + 0.3);
+        var origin = vert ? y1 : x1, extent = vert ? y2 - y1 : x2 - x1;
+        var length = Math.abs(extent);
+        for (var seg = 1; seg < stops.length; seg++) {
+          var a = stops[seg - 1], b = stops[seg], span = b[0] - a[0];
+          if (span <= 0) continue;
+          var A = a[1], B = b[1];
+          var dr = B[0] - A[0], dg = B[1] - A[1], db = B[2] - A[2], da = b[2] - a[2];
+          // A flat interval needs one rect. For a ramp, bound the change
+          // in composited 8-bit colour and sample at most four times per
+          // output pixel. A narrow solid interval always keeps its width.
+          var change = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db)) + 255 * Math.abs(da);
+          var count = Math.max(1, Math.min(Math.ceil(change / 2), Math.ceil(4 * scale * span * length)));
+          for (var j = 0; j < count; j++) {
+            var lo = a[0] + span * j / count;
+            var hi = j + 1 === count ? b[0] : a[0] + span * (j + 1) / count;
+            var start = origin + lo * extent;
+            var end = origin + hi * extent + Math.sign(extent) * Math.min(0.3, (1 - hi) * length);
+            var r = document.createElementNS(NS, 'rect');
+            r.setAttribute(vert ? 'x' : 'y', vert ? bb.x : bb.y);
+            r.setAttribute(vert ? 'width' : 'height', vert ? bb.width : bb.height);
+            r.setAttribute(vert ? 'y' : 'x', Math.min(start, end));
+            r.setAttribute(vert ? 'height' : 'width', Math.abs(end - start));
+            var u = (j + 0.5) / count, opacity = a[2] + u * da;
+            r.setAttribute('fill', 'rgb(' + Math.round(A[0] + u * dr) + ',' +
+              Math.round(A[1] + u * dg) + ',' + Math.round(A[2] + u * db) + ')');
+            if (!uniform && opacity < 1) r.setAttribute('fill-opacity', opacity);
+            g.appendChild(r);
           }
-          r.setAttribute('fill', sc[1]);
-          if (!uniform && sc[2] < 1) r.setAttribute('fill-opacity', sc[2]);
-          g.appendChild(r);
         }
         el.replaceWith(g);
       });

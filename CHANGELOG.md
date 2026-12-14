@@ -7,8 +7,8 @@
 - Contours and meshes can share a colour axis with heatmaps and fields in
   other subplot cells. Shared logarithmic scales label the full data range.
   Rectilinear heatmaps and Gouraud meshes can share the automatic count range
-  of a 2D histogram. For a contour or a mesh with polygon fills, supply
-  `crange` when sharing an automatically binned histogram. The polygon
+  of a 2D histogram. For a contour, polygon fill or binned vector field,
+  supply `crange` when sharing an automatically binned histogram. These
   colours are assigned when the figure is constructed.
 - Streamline spacing follows the occupancy grid on nonuniform fields. Speed
   colours use the nodal range, and integration stops at gaps near a grid edge.
@@ -27,15 +27,16 @@
 - Typed and string-keyed dictionaries work in whole-figure and per-cell
   updates. Explicit 3D ranges take effect after autoranging. Symbolic and
   string log-axis settings give the same ranges and annotation positions.
+  One-sided 3D date and category limits use the visible data.
 - Preserve a merged legend entry when its listed trace is deleted, respect
   hidden entries and inherit the active style when creating a subplot grid.
   Large grids reuse shared-axis calculations and trace style defaults.
 
 ### Rendering and export
 
-- Preserve transparency in PDF and EPS colourbars, including gradients
-  whose opacity varies. Encode TIFF strips directly into the output buffer
-  to reduce temporary memory for both RGB and RGBA images.
+- Preserve transparency and narrow colour intervals in PDF and EPS
+  colourbars, including gradients whose opacity varies. Encode TIFF strips
+  directly into the output buffer to reduce temporary memory for RGB and RGBA.
 - Render rational data as numbers, accept colour names and `Colorant`
   backgrounds consistently, and preserve literal dollar signs in SVG labels.
   Windows load MathJax on demand and can retry a failed load.

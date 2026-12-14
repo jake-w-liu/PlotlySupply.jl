@@ -367,7 +367,7 @@ end
 # band drawn over that overlap composites twice there: Ghostscript's raster of
 # such a bar stepped by up to 96 (one opacity) and 130 (varying opacity)
 # levels at the band edges, where the smooth bar steps by at most 4.
-@testset "savefig: translucent colorbars retain their opacity in PDF and EPS" begin
+@testset "savefig: printed colorbars retain their opacity and stop positions" begin
 	if _ex_has_gs()
 		# The pixels (3 x width x height) of a binary PPM written by Ghostscript.
 		function ppm_pixels(bytes)
@@ -384,7 +384,7 @@ end
 				i = j
 			end
 			w, h = parse(Int, fields[2]), parse(Int, fields[3])
-			return Int.(reshape(bytes[(i + 1):(i + 3w * h)], 3, w, h))
+			return Int16.(reshape(view(bytes, (i + 1):(i + 3w * h)), 3, w, h))
 		end
 		gs = PlotlySupply._ghostscript_command()
 		z = [Float64(i + j) for i in 1:20, j in 1:20]
@@ -419,9 +419,44 @@ end
 				@test size(flattened) == size(px)
 				# Both end colours have zero green. The green channel
 				# measures the white background visible through the scale.
-				# 128 EPS bands quantize that channel by at most two levels.
+				# EPS bands quantize this channel by at most two levels.
 				interior = (first(rows) + 8):(last(rows) - 8)
 				@test maximum(abs.(flattened[2, col, interior] .- px[2, col, interior])) <= 3
+			end
+		end
+		# This finite-width band falls between two of the former 128 samples.
+		# The two heatmap values are both grey, so every red pixel belongs to
+		# the scale. Check its position and width against the given stops.
+		scale = [[0, "#d0d0d0"], [0.5004, "#d0d0d0"], [0.5004, "red"],
+			[0.5032, "red"], [0.5032, "#d0d0d0"], [1, "#d0d0d0"]]
+		for vertical in (true, false)
+			page = vertical ? Layout(width = 620, height = 1400) : Layout(width = 1400, height = 620)
+			bar = attr(thickness = 35, len = 1, orientation = vertical ? "v" : "h")
+			fig = plot(heatmap(z = [0 1; 0 1], colorscale = scale, colorbar = bar), page)
+			mktempdir() do dir
+				for format in ("pdf", "eps")
+					file, ppm = joinpath(dir, "bar." * format), joinpath(dir, "bar.ppm")
+					savefig(fig, file)
+					run(`$gs -q -dSAFER -dBATCH -dNOPAUSE -dEPSCrop -sDEVICE=ppmraw -r96 -sOutputFile=$ppm $file`)
+					px = ppm_pixels(read(ppm))
+					red(p) = p[1] > 210 && max(p[2], p[3]) < 55
+					pixels = CartesianIndices((axes(px, 2), axes(px, 3)))
+					spot = findfirst(i -> px[1, i] > 210 && max(px[2, i], px[3, i]) < 55, pixels)
+					@test !isnothing(spot)
+					isnothing(spot) && continue
+					cross = vertical ? view(px, :, :, spot[2]) : view(px, :, spot[1], :)
+					strip = findall(red, eachcol(cross))
+					@test length(strip) >= 30
+					middle = strip[cld(length(strip), 2)]
+					line = vertical ? view(px, :, middle, :) : view(px, :, :, middle)
+					vertical && (line = view(line, :, size(line, 2):-1:1))
+					red_pixels = findall(red, eachcol(line))
+					colourbar = findall(c -> red(c) || all(v -> abs(v - 208) <= 1, c), eachcol(line))
+					firstpos = first(colourbar) - 0.5
+					barlength = last(colourbar) - first(colourbar) + 1
+					@test abs(first(red_pixels) - 0.5 - (firstpos + 0.5004barlength)) <= 1
+					@test abs(last(red_pixels) + 0.5 - (firstpos + 0.5032barlength)) <= 1
+				end
 			end
 		end
 	end
