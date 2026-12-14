@@ -806,10 +806,17 @@ end
 # bands are coloured with their band colour. Values outside the limits take
 # the end bins (matplotlib's default under/over colours are the colormap
 # ends). Returns `(bins, colours)` with bin 0 for entries that are not drawn.
-function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int)
-	n = length(cm.tvals)
+function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int, who::AbstractString, values = cm.tvals)
+	n = length(values)
 	bins = zeros(Int, n)
 	cm.cmin === nothing && return bins, String[]
+	# Polygon fills, arrow colours and streamline segments are sampled
+	# here, before plotly.js computes histogram counts on the same axis.
+	cm.renderer_range && throw(ArgumentError(
+		"$(who): plotly.js computes colour values on $(repr(cm.coloraxis)) " *
+		"after these colours are sampled. Pass `crange = (cmin, cmax)` " *
+		"to share that axis.",
+	))
 	lo, hi = cm.cmin, cm.cmax
 	if cm.band_edges !== nothing
 		edges = cm.band_edges
@@ -818,7 +825,7 @@ function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int)
 		centres = [((edges[b] + edges[b + 1]) / 2 - edges[1]) / span for b in 1:k]
 		colours = _sample_colorscale(cm.stops, centres)
 		for i in 1:n
-			v = cm.tvals[i]
+			v = values[i]
 			isnan(v) && continue
 			bins[i] = clamp(searchsortedlast(edges, v), 1, k)
 		end
@@ -835,7 +842,7 @@ function _mesh2d_bins(cm::_Mesh2dColourMap, ncolors::Int)
 	half_width = hi / 2 - lo / 2
 	degenerate = !(half_width > 0)
 	for i in 1:n
-		v = cm.tvals[i]
+		v = values[i]
 		isnan(v) && continue
 		t = degenerate ? 0.5 : clamp((v / 2 - lo / 2) / half_width, 0.0, 1.0)
 		bins[i] = min(floor(Int, t * ncolors), ncolors - 1) + 1
@@ -1334,16 +1341,7 @@ function _mesh2d_draw_cells!(
 			coloraxis,
 			who,
 		)
-		# Fill colours are sampled here, before plotly.js computes any
-		# histogram counts. A range from this mesh alone clamps those counts.
-		if cm.renderer_range && cm.cmin !== nothing
-			throw(ArgumentError(
-				"$(who): plotly.js computes colour values on $(repr(cm.coloraxis)) " *
-				"after polygon fills are sampled. Pass `crange = (cmin, cmax)` " *
-				"to share that axis.",
-			))
-		end
-		bins, colours = _mesh2d_bins(cm, bins_count)
+		bins, colours = _mesh2d_bins(cm, bins_count, who)
 		xs, ys, counts = _mesh2d_group_coords(rings, bins, length(colours))
 		group_bins = Int[]
 		first_group = length(traces) + 1

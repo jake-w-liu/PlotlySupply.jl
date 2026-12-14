@@ -700,6 +700,17 @@ end
 	@test _c_json(p) == before
 	plot_polygons!(p, cell...; coloraxis = :shared, crange = (0, 18))
 	@test limits(p) == (0, 18)
+	# Arrow and streamline colours are sampled from the same bins.
+	for (draw!, by) in ((plot_quiver!, :magnitude), (plot_streamlines!, :speed))
+		group = plot_histogram2d(x, y; coloraxis = :shared)
+		before = _c_json(group)
+		grid = (0:2, 0:2, fill(12.0, 3, 3), zeros(3, 3))
+		options = by === :speed ? (seeds = [(0.5, 0.5)],) : (;)
+		@test occursin("crange", _c_msg(() -> draw!(group, grid...; colorby = by, coloraxis = :shared, options...)))
+		@test _c_json(group) == before
+		draw!(group, grid...; colorby = by, coloraxis = :shared, crange = (0, 18), options...)
+		@test length(group.data) > 1 && limits(group) == (0, 18)
+	end
 	sf = subplots(1, 2; sync = false)
 	plot_histogram2d!(sf, x, y; row = 1, col = 1, coloraxis = :shared)
 	before = _c_json(sf)

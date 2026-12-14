@@ -929,13 +929,10 @@ end
 _stream_node_speeds(U::AbstractMatrix{Float64}, V::AbstractMatrix{Float64}) =
 	Float64[s for s in (hypot(U[k], V[k]) for k in eachindex(U, V)) if isfinite(s)]
 
-# The colour map `cm` (its limits from the grid nodes) holding the colour
-# values of the segment `speeds` in its units: log10 under a log norm, and NaN
-# (drawn in the lowest bin) for a speed the norm cannot show.
-function _stream_segment_colours(cm::_Mesh2dColourMap, speeds::Vector{Float64})
-	values = Float64[(isfinite(s) && (!cm.log || s > 0)) ? (cm.log ? log10(s) : s) : NaN for s in speeds]
-	return _Mesh2dColourMap(values, cm.cmin, cm.cmax, cm.stops, cm.band_edges, cm.log, cm.coloraxis,
-		cm.showscale, cm.colorbar, cm.constant_tick)
+# Segment speeds in the units of the grid's colour map, with NaN (drawn
+# in the lowest bin) for a speed the norm cannot show.
+function _stream_segment_values(cm::_Mesh2dColourMap, speeds::Vector{Float64})
+	return Float64[(isfinite(s) && (!cm.log || s > 0)) ? (cm.log ? log10(s) : s) : NaN for s in speeds]
 end
 
 # The traces of one streamlines call and the colour map of `colorby =
@@ -1154,8 +1151,8 @@ function _streamlines_traces(
 		who = who,
 	)
 	# The segments are binned by their own speeds under that norm and limits.
-	drawn = _stream_segment_colours(cm, segment_speeds)
-	segment_bin, colours = _mesh2d_bins(drawn, _STREAMLINE_COLOR_BINS)
+	drawn = _stream_segment_values(cm, segment_speeds)
+	segment_bin, colours = _mesh2d_bins(cm, _STREAMLINE_COLOR_BINS, who, drawn)
 	if isempty(colours)
 		# No finite speed to colour by: one empty trace, no colorbar.
 		return _field2d_mark_anchors!(
@@ -1211,7 +1208,7 @@ function _streamlines_traces(
 	carrier === nothing || push!(traces, carrier)
 	# O3: the bins are recorded so a shared colour axis can recolour them.
 	cm.band_edges === nothing && !isempty(group_bins) &&
-		_colour_mark_bins!(traces, 1, group_bins, drawn.tvals, cm.cmin, cm.cmax,
+		_colour_mark_bins!(traces, 1, group_bins, drawn, cm.cmin, cm.cmax,
 			length(colours), colours, carrier)
 	return traces, cm
 end

@@ -18707,7 +18707,7 @@ function _quiver_traces(
 		coloraxis = coloraxis,
 		who = who,
 	)
-	bins, colours = _mesh2d_bins(cm, _QUIVER_COLOR_BINS)
+	bins, colours = _mesh2d_bins(cm, _QUIVER_COLOR_BINS, who)
 	points = glyph.style === :triangle ? _QUIVER_TRIANGLE_POINTS : _QUIVER_ARROW_POINTS
 	counts = zeros(Int, length(colours))
 	for b in bins
