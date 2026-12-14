@@ -1830,7 +1830,7 @@ _fin_bar_unplaced(bar::Dict{Symbol, Any}) =
 # Pixel width of a vertical colorbar box from its anchor: x padding, bar,
 # ticks, tick labels and a title on its right side. `len_px` overrides the
 # bar length the tick labels are estimated for.
-function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = nothing)
+function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = nothing, with_title = true)
 	bar = item.bar
 	font = _fin_font_size(layout)
 	thickness = _cbar_string(bar, :thicknessmode, "pixels") == "pixels" ?
@@ -1848,6 +1848,7 @@ function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = not
 	tickfont = _fin_mapping_font_size(bar, :tickfont, font)
 	labels = chars == 0 ? 0.0 : chars * 0.6 * tickfont + 5.5
 	width = xpad + thickness + _fin_tick_len(bar) + labels
+	with_title || return width
 	title = _cmn_mapping_get(bar, :title)
 	side = _fin_string(_cmn_mapping_get(title, :side))
 	text = title isa AbstractString ? title : _cmn_mapping_get(title, :text)
@@ -3172,6 +3173,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	# Math titles drawn as annotations follow their bars; panel titles follow
 	# the cells whose x domain changes here.
 	annotations = _fin_title_annotations(p, plan.moved, plan.annotations)
+	annotations = _fin_align_bar_titles(plan, annotations)
 	annotations = _fin_follow_panel_titles(layout, layout_updates, annotations)
 	# A math colorbar title is an annotation, which plotly does not count in
 	# the margins: grow them to fit a title beside its bar
@@ -7355,6 +7357,75 @@ function _fin_title_annotations(p::Plot, moved, base = nothing)
 		end
 	end
 	return changed ? result : base
+end
+
+# A vertical bar's end title normally starts at the left of the colour
+# strip. A long title above adjacent bars can run outside the page when
+# plotly caps the margin or draws a wider plot than estimated. Centre it
+# over its strip, keeping clear of the preceding title. At the bottom,
+# use the strip and labels to move a short title away from x ticks
+# that turn towards it. Work from the bar, never from the previous shift,
+# so resizing or removing a neighbour restores the ordinary alignment.
+function _fin_align_bar_titles(plan, base)
+	existing = base === nothing ? get(plan.layout.fields, :annotations, nothing) : base
+	(existing isa AbstractVector && !isempty(existing) && !isempty(plan.bar_items)) || return base
+	positions = Dict{String, Int}()
+	for (i, a) in enumerate(existing)
+		name = _cmn_item_name(a)
+		name isa AbstractString && startswith(name, _CBAR_TITLE_ANNOTATION_PREFIX) || continue
+		positions[name] = i
+	end
+	isempty(positions) && return base
+	result = nothing
+	for (region, items) in plan.bars[1]
+		area = get(plan.areas, _room_region_area(region), nothing)
+		(area !== nothing && area.kind === :xy && !area.frozen) || continue
+		vertical(item) = _fin_bar_vertical(item.bar) && haskey(plan.bar_items, _room_bar_key(item))
+		multiple = count(vertical, items) > 1
+		previous = area.final[1][1] * plan.Wp
+		for item in items
+			(vertical(item) && !item.inset) || continue
+			if item.title === nothing
+				# A native title may use all of its bar's slot.
+				_cbar_title_text(item.bar) === nothing || (previous = Inf)
+				continue
+			end
+			owner = _cbar_title_owner(item.title)
+			top = haskey(positions, owner * ":top")
+			i = get(positions, owner * (top ? ":top" : ":bottom"), 0)
+			i == 0 && continue
+			a = existing[i]
+			_fin_string(_cmn_mapping_get(a, :xanchor)) == "left" || continue
+			x = _cmn_mapping_get(a, :x)
+			text = _cmn_mapping_get(a, :text)
+			(_fin_isfinite_real(x) && text isa AbstractString) || continue
+			pad = _cbar_real(item.bar, :xpad, _CBAR_DEFAULT_XPAD)
+			size = _fin_mapping_font_size(a, :font, plan.font)
+			width = _text_extent(text, size)[1] + _TEXT_ANNOTATION_FRAME
+			shift = pad
+			if top
+				strip = _cbar_real(item.bar, :thickness, _CBAR_DEFAULT_THICKNESS)
+				if multiple && width > strip && area.own[:top] == 0
+					available = max(0.0, x * plan.Wp + pad - previous - _ROOM_GAP)
+					shift -= min((width - strip) / 2, available)
+				end
+				previous = x * plan.Wp + shift + width
+			elseif area.own[:bottom] > 0
+				len = _room_span(area.final[1]) * plan.Wp
+				angle, _, _ = _fin_x_label_angle(plan.layout, area.key, plan.accs, len)
+				if angle > 0
+					body = _fin_bar_width(plan.layout, item, plan.Hp; with_title = false) - pad
+					shift += max(0.0, (body - width) / 2)
+				end
+			end
+			isequal(_cmn_mapping_get(a, :xshift), shift) && continue
+			result === nothing && (result = collect(Any, existing))
+			fresh = _symbol_dict(a)
+			fresh[:xshift] = shift
+			result[i] = _cbar_attr(fresh)
+		end
+	end
+	return result === nothing ? base : result
 end
 
 # Per plot-area key (`_cbar_trace_region`), the index of the first trace

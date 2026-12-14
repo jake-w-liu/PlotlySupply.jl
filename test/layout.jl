@@ -985,6 +985,44 @@ end
     @test domains[1] == domains[2]
 end
 
+@testset "Math titles stay within the page and clear of turned tick labels" begin
+    # Adjacent titles share a row. The second used to run off the right
+    # edge at a journal width, including when the plot reached its minimum.
+    title = "power density (W/m\$^2\$)"
+    sel = Dict("note" => "g.annotation .annotation-text-math-group", "tick" => "g.xtick text")
+    for style in (:ieee, :aip)
+        crowded = style === :aip
+        x = crowded ? collect(100.0:100:2800) : collect(1.0:13)
+        y = crowded ? collect(1.0:10) : collect(1.0:27)
+        z = [crowded ? (i / 100 * j) % 100 + 0.5 : 2 + sin(i) * cos(j / 3) for i in x, j in y]
+        f = with_style(style) do
+            g = plot_heatmap(x, y, z; colorbar_title = crowded ? title : "\$|E|\$",
+                ylabel = crowded ? "normalised transmitted power through the device (a.u.)" : "")
+            plot_contour!(g, x, y, z .^ 2; coloring = "lines", colorbar_title = title)
+            g
+        end
+        notes = _svg_boxes(f, sel)["note"]
+        @test length(notes) == 2
+        @test notes[1][3] < notes[2][1] < notes[2][3] <= _lay(f)[:width]
+        @test _settled(f)
+        deletetraces!(f, 2)
+        @test _settled(f)
+    end
+    x = collect(range(5e3, 1.7e5; length = 14))
+    y = collect(1.0:22)
+    z = [Float64((i + j) % 11 * 100) for i in eachindex(x), j in eachindex(y)]
+    f = with_style(() -> plot_heatmap(x, y, z; xlabel = "x", ylabel = "amplitude (V)"), :aps)
+    colorbar!(f; title = "\$\\frac{P}{P_0}\$", title_side = :bottom)
+    figsize!(f, 230, 240)
+    for angle in (nothing, 30, -30, 0)
+        angle === nothing || xticks!(f; angle)
+        b = _svg_boxes(f, sel)
+        note = only(b["note"])
+        @test !isempty(b["tick"]) && all(t -> !_boxes_overlap(t, note), b["tick"])
+        @test _settled(f)
+    end
+end
+
 @testset "a compressed grid resized to a journal width settles" begin
     # The margins the engine raised were written back with a size the search
     # found for a grid too, and the grid settled one finalize late (the
