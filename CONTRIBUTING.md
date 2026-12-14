@@ -52,6 +52,10 @@ The test suite opens real (hidden) Electron windows and exports images, so it ne
 - Headless Linux: run it inside a virtual X server, as CI does, e.g.
   `xvfb-run -a -s "-screen 0 1920x1080x24" julia --project -e 'using Pkg; Pkg.test()'`.
 
+Windows desktops without permission to create file symbolic links report those
+three fixture groups as skipped. Directory junctions and ordinary destination
+checks run in that session. CI requires the file-link checks on all three platforms.
+
 Run the whole suite with `julia --project -e 'using Pkg; Pkg.test()'` (or `julia --project=. test/runtests.jl`).
 Every file in `test/` also runs on its own, e.g. `julia --project=. test/plot_types.jl`: it starts with `using Test` and `using PlotlySupply`, and a file that uses the shared fixtures in `test/testutils.jl` loads them with `isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")`.
 `test/runtests.jl` runs every `test/*.jl` file, so a new test file needs no registration: the files listed in `_TEST_FILES_RUN_FIRST` (`test/testutils.jl`) run first, then all others in name order. Packages a test file loads with `using` must be listed in `Project.toml` (`[deps]`, or `[extras]` plus `[targets]`), because `Pkg.test()` cannot load anything else. Assert the exception type a call throws (`@test_throws ArgumentError ...`), not `Exception`.

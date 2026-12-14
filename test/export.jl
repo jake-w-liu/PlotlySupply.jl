@@ -15,6 +15,23 @@ catch err
 	err
 end
 
+# A Windows desktop can create directory junctions without the privilege
+# required for file symlinks. CI exercises the real file links on every OS.
+const _EX_FILE_SYMLINKS = if Sys.iswindows() && get(ENV, "CI", "") != "true"
+	mktempdir() do dir
+		target = touch(joinpath(dir, "target"))
+		try
+			symlink(target, joinpath(dir, "link"))
+			true
+		catch err
+			err isa Base.IOError && err.code == Base.UV_EPERM || rethrow()
+			false
+		end
+	end
+else
+	true
+end
+
 # Bytes as text for regex searches (non-ASCII bytes become '?').
 _ex_ascii(bytes) = String(map(b -> b < 0x80 ? b : UInt8('?'), bytes))
 _ex_u32(b, i) = Int(ntoh(reinterpret(UInt32, b[i:(i + 3)])[1]))
@@ -600,15 +617,20 @@ end
 		existing_mode = filemode(target) & 0o777
 		savefig(p, target)
 		@test filemode(target) & 0o777 == existing_mode
-		real = joinpath(dir, "real.json")
-		write(real, "old")
-		symlink(real, joinpath(dir, "link.json"))
-		savefig(p, joinpath(dir, "link.json"))
-		@test islink(joinpath(dir, "link.json")) && startswith(read(real, String), "{")
-		symlink(joinpath(dir, "loop_b.json"), joinpath(dir, "loop_a.json"))
-		symlink(joinpath(dir, "loop_a.json"), joinpath(dir, "loop_b.json"))
+		if _EX_FILE_SYMLINKS
+			real = joinpath(dir, "real.json")
+			write(real, "old")
+			symlink(real, joinpath(dir, "link.json"))
+			savefig(p, joinpath(dir, "link.json"))
+			@test islink(joinpath(dir, "link.json")) && startswith(read(real, String), "{")
+			symlink(joinpath(dir, "loop_b.json"), joinpath(dir, "loop_a.json"))
+			symlink(joinpath(dir, "loop_a.json"), joinpath(dir, "loop_b.json"))
+			@test_throws ArgumentError savefig(p, joinpath(dir, "loop_a.json"))
+		else
+			@test_skip _EX_FILE_SYMLINKS
+		end
 		# Destinations that cannot be written are ArgumentErrors.
-		for bad in (joinpath(dir, "loop_a.json"), joinpath(dir, "missing", "f.json"), dir, joinpath(dir, "x.bmp"))
+		for bad in (joinpath(dir, "missing", "f.json"), dir, joinpath(dir, "x.bmp"))
 			@test_throws ArgumentError savefig(p, bad)
 		end
 		# A bad list writes none of its files.
@@ -650,11 +672,18 @@ end
 		unrelated = joinpath(scratch, "plot.json")
 		write(intended, "original")
 		write(unrelated, "sentinel")
-		symlink(joinpath("..", "plot.json"), joinpath(nested, "figure.json"))
-		via_alias = joinpath(alias, "figure.json")
-		@test savefig(p, via_alias) == via_alias
-		@test islink(via_alias) && startswith(read(intended, String), "{")
-		@test read(unrelated, String) == "sentinel"
+		if _EX_FILE_SYMLINKS
+			symlink(joinpath("..", "plot.json"), joinpath(nested, "figure.json"))
+			via_alias = joinpath(alias, "figure.json")
+			@test savefig(p, via_alias) == via_alias
+			@test islink(via_alias) && startswith(read(intended, String), "{")
+			@test read(unrelated, String) == "sentinel"
+			before = read(intended)
+			@test_throws ArgumentError savefig(p, [intended, via_alias])
+			@test read(intended) == before
+		else
+			@test_skip _EX_FILE_SYMLINKS
+		end
 
 		dot_parent = joinpath(alias, "..", "plot.json")
 		@test PlotlySupply._resolve_savefig_target(dot_parent) == realpath(dot_parent)
@@ -665,9 +694,6 @@ end
 		alias_new = joinpath(alias, "new.json")
 		@test_throws ArgumentError savefig(p, [direct_new, alias_new])
 		@test !ispath(direct_new)
-		before = read(intended)
-		@test_throws ArgumentError savefig(p, [intended, via_alias])
-		@test read(intended) == before
 	end
 end
 
@@ -679,6 +705,20 @@ end
 		case_insensitive = isfile(joinpath(d, "plotly-case-probe"))
 		rm(control)
 
+		# Exercise case comparison directly, also on desktops without file links.
+		json_names = [joinpath(d, "Direct.json"), joinpath(d, "direct.json")]
+		if case_insensitive
+			@test_throws ArgumentError savefig(p, json_names)
+			@test all(name -> !ispath(name), json_names)
+		else
+			@test savefig(p, json_names) == json_names
+			@test all(name -> startswith(read(name, String), "{"), json_names)
+			foreach(rm, json_names)
+		end
+		if !_EX_FILE_SYMLINKS
+			@test_skip _EX_FILE_SYMLINKS
+			return
+		end
 		upper, lower = joinpath(d, "Publication.out"), joinpath(d, "publication.out")
 		html, jsonfile = joinpath(d, "figure.html"), joinpath(d, "figure.json")
 		symlink(basename(upper), html)
