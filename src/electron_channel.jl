@@ -54,15 +54,23 @@ function _default_electron_app(
 		# handshake. A unique launch argument lets startup cleanup identify
 		# exactly that process if the handshake fails or is interrupted.
 		launch_argument = "--plotlysupply-launch=" * _next_syncplot_id()
-		args = [launch_argument]
+		# Chromium's disk and GPU caches are single-process resources. Windows
+		# and exports share this profile while their application is alive.
+		profile = mktempdir(; prefix = "plotlysupply-electron-")
+		args = [launch_argument, "--user-data-dir=" * profile]
 		start = () -> Base.invokelatest() do
 			if _is_sandboxed_env()
 				return ec.Application(; security = ec.development_config(), additional_electron_args = args)
 			end
 			return ec.Application(; additional_electron_args = args)
 		end
-		app = _bounded_electron_start(start, timeout_s, who; launch_argument)
-		_record_owned_electron_app!(app)
+		app = try
+			_bounded_electron_start(start, timeout_s, who; launch_argument)
+		catch
+			_remove_electron_profile(profile)
+			rethrow()
+		end
+		_record_owned_electron_app!(app, profile)
 		_DEFAULT_ELECTRON_APP[] = app
 		return app
 	end
@@ -226,7 +234,7 @@ function _ec_poison!(app, reason::AbstractString)
 	state.poisoned && return nothing
 	state.poisoned = true
 	owned = lock(_OWNED_ELECTRON_APPS_LOCK) do
-		any(a -> a === app, _OWNED_ELECTRON_APPS)
+		haskey(_OWNED_ELECTRON_APPS, app)
 	end
 	@warn "PlotlySupply: $(reason); the Electron connection can no longer pair " *
 		"requests with replies, so " * (owned ?

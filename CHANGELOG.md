@@ -18,7 +18,7 @@
 ### Layout and updates
 
 - Keep Cartesian data aligned with its axes when a typeset legend changes
-  the margins after layout. The previous offset reached 17 px. Static exports
+  the margins after layout. A 560 px figure had a 25 px offset. Static exports
   check the final alignment. Desktop windows and saved HTML repeat the
   alignment after redraws and resizes.
 - Account for font family, adjacent tick labels and rotation when placing
@@ -39,7 +39,9 @@
   directly into the output buffer to reduce temporary memory for RGB and RGBA.
 - Render rational data as numbers, accept colour names and `Colorant`
   backgrounds consistently, and preserve literal dollar signs in SVG labels.
-  Windows load MathJax on demand and can retry a failed load.
+  Plot windows load MathJax on demand and can retry a failed load. Each
+  package-owned Electron application has its own temporary profile, so
+  concurrent Julia sessions can use their disk and GPU caches independently.
 - Invalid figure and font sizes and unpaired rectangle bounds now raise
   errors at the call site. A cell-level `fontsize` issues a warning because
   the setting applies to the whole figure.

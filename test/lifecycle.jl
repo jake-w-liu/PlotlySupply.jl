@@ -837,6 +837,7 @@ end
 	mktempdir() do dir
 		script = joinpath(dir, "session.jl")
 		png = joinpath(dir, "a.png")
+		profile_record = joinpath(dir, "owned-profile.txt")
 		write(script, """
 		const EXPORT_PROC = Ref{Any}(nothing)
 		# Registered before PlotlySupply loads, so it runs after its exit hooks.
@@ -855,10 +856,14 @@ end
 			savefig(fig, $(repr(png)))
 			owned = PlotlySupply._EXPORT_STATE.app
 			EXPORT_PROC[] = owned.proc
+			profile(app) = PlotlySupply._ec_run(ec, app, "require('electron').app.getPath('sessionData')")
+			owned_profile = profile(owned)
+			write($(repr(profile_record)), owned_profile)
+			println("SEPARATE_PROFILE=", realpath(owned_profile) != realpath(profile(foreign)))
 			sp = to_syncplot(fig; show = false, app = foreign)
 			try
 				println("ISOLATED=", foreign !== owned && sp.window.app === foreign &&
-					!any(a -> a === foreign, PlotlySupply._OWNED_ELECTRON_APPS))
+					!haskey(PlotlySupply._OWNED_ELECTRON_APPS, foreign))
 			finally
 				close(sp)
 			end
@@ -892,6 +897,8 @@ end
 		@test child.exitcode == 0
 		@test occursin("LOADED_BEFORE_EXPORT=false", stdout_text) && occursin("SAVED", stdout_text)
 		@test occursin("ISOLATED=true", stdout_text)
+		@test occursin("SEPARATE_PROFILE=true", stdout_text)
+		@test !ispath(read(profile_record, String))
 		@test isfile(png)
 		@test owned_exited
 		@test isempty(unexpected_warnings)

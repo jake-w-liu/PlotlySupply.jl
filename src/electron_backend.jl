@@ -177,7 +177,7 @@ _is_sandboxed_env() = any(
 # at exit and its process is waited for, bounded. Only a process that has not
 # quit by then is terminated: it is the exact `Base.Process` ElectronCall
 # spawned for that application, so no other process can be reached.
-const _OWNED_ELECTRON_APPS = Any[]
+const _OWNED_ELECTRON_APPS = IdDict{Any,String}()
 const _OWNED_ELECTRON_APPS_LOCK = ReentrantLock()
 const _OWNED_ELECTRON_APPS_ATEXIT = Ref(false)
 # Bounds (seconds) of the exit-time shutdown: the close request (it waits for
@@ -216,22 +216,35 @@ function _release_dead_electron_app!(app, proc::Base.Process)
 	return nothing
 end
 
-function _record_owned_electron_app!(app)
+function _remove_electron_profile(profile)
+	try
+		rm(profile; recursive = true, force = true)
+	catch err
+		err isa Union{Base.IOError,SystemError} || rethrow()
+		# A Chromium child can briefly hold cache files on Windows. mktempdir
+		# also registered this owned directory for Julia's exit cleanup.
+		@debug "Electron profile cleanup deferred" path = profile exception = err
+	end
+	return nothing
+end
+
+function _record_owned_electron_app!(app, profile)
 	_electron_app_process(app) === nothing && return nothing
 	lock(_OWNED_ELECTRON_APPS_LOCK) do
 		# Applications whose Electron process exited (it crashed or was
 		# killed, and a new one is being recorded in its place) are dropped
 		# and their pipes closed: they were kept, each with 2 open file
 		# descriptors, until Julia exited (mres-05).
-		filter!(_OWNED_ELECTRON_APPS) do owned
+		filter!(_OWNED_ELECTRON_APPS) do entry
+			owned, old_profile = entry
 			owned === app && return true
 			proc = _electron_app_process(owned)
 			(proc === nothing || !process_exited(proc)) && return true
 			_release_dead_electron_app!(owned, proc)
+			_remove_electron_profile(old_profile)
 			return false
 		end
-		any(owned -> owned === app, _OWNED_ELECTRON_APPS) ||
-			push!(_OWNED_ELECTRON_APPS, app)
+		_OWNED_ELECTRON_APPS[app] = profile
 	end
 	_register_electron_app_atexit!()
 	return nothing
@@ -309,9 +322,9 @@ function _shutdown_owned_electron_apps_at_exit!()
 		empty!(_OWNED_ELECTRON_APPS)
 		owned
 	end
-	for app in apps
+	for (app, profile) in apps
 		try
-			_shutdown_electron_app!(app)
+			_shutdown_electron_app!(app) === :running || _remove_electron_profile(profile)
 		catch err
 			@warn "PlotlySupply: shutting down an Electron application at exit failed." exception = (
 				err,
