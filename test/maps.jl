@@ -108,6 +108,19 @@ _mgrid(kind, n = 2) = subplots(1, n; sync = false, show = false, specs = fill(Sp
 		@test !haskey(plot_scattermapbox([1.0], [2.0]; mode = "lines").data[1].fields, :line)
 	end
 
+	@testset "mapbox cell updates keep the bounds and centre parts they do not set" begin
+		sf = _mgrid("mapbox")
+		plot_scattermapbox!(sf, [1.0], [2.0]; row = 1, col = 2)
+		update_mapboxes!(sf; row = 1, col = 2, bounds_west = -10, bounds_east = 50, bounds_south = -20, bounds_north = 40)
+		update_mapboxes!(sf; row = 1, col = 2, bounds_east = 60)
+		b = _mroot(sf, :mapbox2)[:bounds]
+		@test b[:east] == 60 && b[:west] == -10 && b[:south] == -20 && b[:north] == 40
+		update_mapboxes!(sf; row = 1, col = 2, center_lat = 5)
+		update_mapboxes!(sf; row = 1, col = 2, center_lon = 7)
+		c = _mroot(sf, :mapbox2)[:center]
+		@test c[:lat] == 5 && c[:lon] == 7
+	end
+
 	@testset "mapbox maps: token-free default style and style validation" begin
 		for build! in (p -> plot_scattermapbox!(p, [1.0], [2.0]), p -> plot_densitymapbox!(p, [1.0], [2.0], [3.0]),
 			p -> plot_choroplethmapbox!(p, _MAP_SQUARE, ["A"], [1.0]))

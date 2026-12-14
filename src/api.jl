@@ -5908,7 +5908,9 @@ const _TERNARY_LAYOUT_MERGE_PATHS = (
 	(:baxis, :title),
 	(:caxis, :title),
 )
-const _MAPBOX_LAYOUT_MERGE_PATHS = ((:center,),)
+# A cell update merges into `center` and `bounds` instead of replacing them, so
+# setting one bound (`bounds_east = 60`) keeps the other three, as in 2.0.1.
+const _MAPBOX_LAYOUT_MERGE_PATHS = ((:center,), (:bounds,))
 const _MAP_LAYOUT_MERGE_PATHS = (
 	(:center,),
 	(:bounds,),
