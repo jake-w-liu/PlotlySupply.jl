@@ -1,18 +1,47 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (unreleased)
 
-- Keep the data of every Cartesian subplot on its axes. A typeset legend that
-  pushed a margin after plotly.js had placed the data (a MathJax legend above
-  the panels next to MathJax panel tags) left every curve off its values, by up
-  to 17 px, in exports and on screen. Exports (pdf, eps, svg, png, jpeg, tiff,
-  `to_image`, `download_image`) redraw such a figure with its margins fixed at
-  the pushed size, and fail instead of writing a figure whose data still misses
-  its axes. The desktop window and saved HTML pages move the data onto its axes
-  after every redraw and keep expanding their margins for later edits, legend
-  clicks and resizes. Polar, ternary, geo, map and 3-D subplots are placed from
-  the final margins and were not affected. The exports of other figures are
-  unchanged.
+### Fields and shared colour scales
+
+- Contours and meshes can share a colour axis with heatmaps and fields in
+  other subplot cells. Shared logarithmic scales label the full data range.
+  Rectilinear heatmaps and Gouraud meshes can share the automatic count range
+  of a 2D histogram. For a contour or a mesh with polygon fills, supply
+  `crange` when sharing an automatically binned histogram. The polygon
+  colours are assigned when the figure is constructed.
+- Streamline spacing follows the occupancy grid on nonuniform fields. Speed
+  colours use the nodal range, and integration stops at gaps near a grid edge.
+  Scene fitting uses visible traces and preserves the aspect mode and camera
+  direction when the view changes.
+
+### Layout and updates
+
+- Keep Cartesian data aligned with its axes when a typeset legend changes
+  the margins after layout. The previous offset reached 17 px. Static exports
+  check the final alignment. Desktop windows and saved HTML repeat the
+  alignment after redraws and resizes.
+- Account for font family, adjacent tick labels and rotation when placing
+  axis titles, bottom colourbars and subplot labels. Logarithmic tick labels
+  respect shared axes, one-sided limits and explicit formatting.
+- Typed and string-keyed dictionaries work in whole-figure and per-cell
+  updates. Explicit 3D ranges take effect after autoranging. Symbolic and
+  string log-axis settings give the same ranges and annotation positions.
+- Preserve a merged legend entry when its listed trace is deleted, respect
+  hidden entries and inherit the active style when creating a subplot grid.
+  Large grids reuse shared-axis calculations and trace style defaults.
+
+### Rendering and export
+
+- Preserve transparency in PDF and EPS colourbars, including gradients
+  whose opacity varies. Encode TIFF strips directly into the output buffer
+  to reduce temporary memory for both RGB and RGBA images.
+- Render rational data as numbers, accept colour names and `Colorant`
+  backgrounds consistently, and preserve literal dollar signs in SVG labels.
+  Windows load MathJax on demand and can retry a failed load.
+- Invalid figure and font sizes and unpaired rectangle bounds now raise
+  errors at the call site. A cell-level `fontsize` issues a warning because
+  the setting applies to the whole figure.
 
 ## 2.0.1 (2026-12-02)
 
