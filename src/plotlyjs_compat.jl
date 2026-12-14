@@ -1583,9 +1583,8 @@ const _SHARPEN_PIXELATED_IMAGES_JS = """
 # there (a dark line at every band edge), so a colour scale of one opacity is
 # drawn as opaque bands in a group of that opacity, and one whose opacity
 # varies as one bitmap of the gradient, 4 px per CSS px of the page along it.
-# The EPS page blends translucent colours over their background first
-# (`_FLATTEN_TRANSLUCENCY_JS`), and its bands are then opaque: it draws such a
-# bar from the overlapping bands, kept hidden next to the bitmap.
+# EPS blends translucent colours over their background after the final layout
+# and uses vector bands for both kinds of scale.
 const _FLATTEN_COLORBAR_GRADIENTS_JS = """
     (function flattenColorbarGradients() {
       var NS = 'http://www.w3.org/2000/svg';
@@ -1650,31 +1649,9 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
           y1 = bb.y + y1 * bb.height; y2 = bb.y + y2 * bb.height;
         }
         var vert = Math.abs(y2 - y1) >= Math.abs(x2 - x1);
-        var N = 128, g = document.createElementNS(NS, 'g');
-        var bands = [];
-        for (var i = 0; i < N; i++) bands.push(sample(stops, (i + 0.5) / N));
-        var alpha = bands[0][2];
-        var uniform = bands.every(function(b) { return b[2] === alpha; });
-        if (uniform && alpha < 1) g.setAttribute('opacity', alpha);
-        for (var i = 0; i < N; i++) {
-          var sc = bands[i];
-          var r = document.createElementNS(NS, 'rect');
-          if (vert) {
-            var ya = y1 + (i / N) * (y2 - y1), yb = y1 + ((i + 1) / N) * (y2 - y1);
-            r.setAttribute('x', bb.x); r.setAttribute('width', bb.width);
-            r.setAttribute('y', Math.min(ya, yb));
-            r.setAttribute('height', Math.abs(yb - ya) + 0.3);
-          } else {
-            var xa = x1 + (i / N) * (x2 - x1), xb = x1 + ((i + 1) / N) * (x2 - x1);
-            r.setAttribute('y', bb.y); r.setAttribute('height', bb.height);
-            r.setAttribute('x', Math.min(xa, xb));
-            r.setAttribute('width', Math.abs(xb - xa) + 0.3);
-          }
-          r.setAttribute('fill', sc[1]);
-          if (!uniform && sc[2] < 1) r.setAttribute('fill-opacity', sc[2]);
-          g.appendChild(r);
-        }
-        if (!uniform) {
+        var alpha = stops[0][2];
+        var uniform = stops.every(function(stop) { return stop[2] === alpha; });
+        if (!uniform && !epsPage) {
           // The opacity varies: one bitmap of the gradient (see above).
           var x0 = vert ? bb.x : Math.min(x1, x2), y0 = vert ? Math.min(y1, y2) : bb.y;
           var w = vert ? bb.width : Math.abs(x2 - x1), h = vert ? Math.abs(y2 - y1) : bb.height;
@@ -1698,16 +1675,35 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
           im.setAttribute('width', w); im.setAttribute('height', h);
           im.setAttribute('preserveAspectRatio', 'none');
           im.setAttribute('href', canvas.toDataURL('image/png'));
-          im.setAttribute('data-plotlysupply-bitmap-bands', '');
-          g.setAttribute('data-plotlysupply-vector-bands', '');
-          g.style.display = 'none';
-          el.parentNode.insertBefore(im, el);
+          el.replaceWith(im);
+          return;
         }
-        el.parentNode.insertBefore(g, el);
-        el.remove();
+        var N = 128, g = document.createElementNS(NS, 'g');
+        if (uniform && alpha < 1) g.setAttribute('opacity', alpha);
+        for (var i = 0; i < N; i++) {
+          var sc = sample(stops, (i + 0.5) / N);
+          var r = document.createElementNS(NS, 'rect');
+          if (vert) {
+            var ya = y1 + (i / N) * (y2 - y1), yb = y1 + ((i + 1) / N) * (y2 - y1);
+            r.setAttribute('x', bb.x); r.setAttribute('width', bb.width);
+            r.setAttribute('y', Math.min(ya, yb));
+            r.setAttribute('height', Math.abs(yb - ya) + 0.3);
+          } else {
+            var xa = x1 + (i / N) * (x2 - x1), xb = x1 + ((i + 1) / N) * (x2 - x1);
+            r.setAttribute('y', bb.y); r.setAttribute('height', bb.height);
+            r.setAttribute('x', Math.min(xa, xb));
+            r.setAttribute('width', Math.abs(xb - xa) + 0.3);
+          }
+          r.setAttribute('fill', sc[1]);
+          if (!uniform && sc[2] < 1) r.setAttribute('fill-opacity', sc[2]);
+          g.appendChild(r);
+        }
+        el.replaceWith(g);
       });
     })();
 """
+
+const _PREPARE_PRINT_IMAGES_JS = _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBAR_GRADIENTS_JS
 
 # EPS has no transparency, and Ghostscript's eps2write either renders a page
 # with transparency to one bitmap or (-dNOTRANSPARENCY, which savefig uses)
@@ -1727,11 +1723,7 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
 const _FLATTEN_TRANSLUCENCY_JS = """
     await (async function flattenTranslucency() {
       var XLINK = 'http://www.w3.org/1999/xlink';
-      // A colorbar whose opacity varies is drawn here from its overlapping
-      // flat bands, blended below, not from its PDF bitmap
-      // (`_FLATTEN_COLORBAR_GRADIENTS_JS`).
-      div.querySelectorAll('[data-plotlysupply-bitmap-bands]').forEach(function(el) { el.remove(); });
-      div.querySelectorAll('[data-plotlysupply-vector-bands]').forEach(function(el) { el.style.display = ''; });
+
       var probe = document.createElement('canvas').getContext('2d');
       function parse(value) {
         if (!value || value === 'none' || value.indexOf('url(') !== -1) return null;
@@ -1783,6 +1775,9 @@ const _FLATTEN_TRANSLUCENCY_JS = """
         // The figure was laid out again: its data is checked against its axes again.
         await ($(_SETTLE_SUBPLOT_LAYERS_JS))(div, Plotly);
       }
+      // A relayout rebuilds the colorbars and heatmap images. Prepare the
+      // nodes that will actually be printed before blending their colours.
+$(_PREPARE_PRINT_IMAGES_JS)
       var areas = [];
       var areaBelow = new Map();
       function areaAt(el, count) {
@@ -1932,6 +1927,7 @@ $(_EXPORT_RESET_DIV_JS)
     div.style.height = height + 'px';
     const layout = Object.assign({}, $(prepared.layout_js), {width: width, height: height});
     const config = Object.assign({}, $(prepared.config_js));
+    const epsPage = $flatten_translucency;
     // WebGL canvases (3-D scenes, maps) are bitmaps that the transform below
     // enlarges, so draw them with proportionally more pixels; plotly.js
     // accepts plotGlPixelRatio in [1, 4] and defaults to 2. A PDF scene is
@@ -1942,9 +1938,7 @@ $(_EXPORT_RESET_DIV_JS)
 $(_export_mathjax_js(prepared))    await Plotly.newPlot(div, $(prepared.data_js), layout, config);
     // Data that a late margin push left off its axes is redrawn on them.
     await ($(_SETTLE_SUBPLOT_LAYERS_JS))(div, Plotly);
-$(_SHARPEN_PIXELATED_IMAGES_JS)
-$(_FLATTEN_COLORBAR_GRADIENTS_JS)
-$(flatten_translucency ? _FLATTEN_TRANSLUCENCY_JS : "")
+$(flatten_translucency ? _FLATTEN_TRANSLUCENCY_JS : _PREPARE_PRINT_IMAGES_JS)
     if (scale !== 1) {
       div.style.transformOrigin = '0 0';
       div.style.transform = 'scale(' + scale + ')';

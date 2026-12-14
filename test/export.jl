@@ -350,7 +350,7 @@ end
 # band drawn over that overlap composites twice there: Ghostscript's raster of
 # such a bar stepped by up to 96 (one opacity) and 130 (varying opacity)
 # levels at the band edges, where the smooth bar steps by at most 4.
-@testset "savefig: translucent colorbars print without band-edge lines" begin
+@testset "savefig: translucent colorbars retain their opacity in PDF and EPS" begin
 	if _ex_has_gs()
 		# The pixels (3 x width x height) of a binary PPM written by Ghostscript.
 		function ppm_pixels(bytes)
@@ -371,7 +371,9 @@ end
 		end
 		gs = PlotlySupply._ghostscript_command()
 		z = [Float64(i + j) for i in 1:20, j in 1:20]
-		layout = Layout(width = 500, height = 500, plot_bgcolor = "white", paper_bgcolor = "white")
+		# This background is white on the printed page. Making it opaque for
+		# EPS triggers a redraw, which replaces the original colorbar nodes.
+		layout = Layout(width = 500, height = 500, plot_bgcolor = "white", paper_bgcolor = "rgba(255,255,255,0.6)")
 		for colorscale in ([[0, "rgba(0,0,255,0.25)"], [1, "rgba(255,0,0,0.25)"]],
 				[[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]])
 			fig = plot(heatmap(z = z, colorscale = colorscale, colorbar = attr(thickness = 60, len = 1)), layout)
@@ -393,6 +395,16 @@ end
 				shades = [sum(px[:, col, y]) for y in (first(rows) + 2):(last(rows) - 2)]
 				@test length(shades) > 600
 				@test maximum(abs.(diff(shades))) <= 16
+				eps = joinpath(dir, "bar.eps")
+				write(eps, savefig(fig; format = "eps"))
+				run(`$gs -q -dSAFER -dBATCH -dNOPAUSE -dEPSCrop -sDEVICE=ppmraw -r192 -sOutputFile=$ppm $eps`)
+				flattened = ppm_pixels(read(ppm))
+				@test size(flattened) == size(px)
+				# Both end colours have zero green. The green channel
+				# measures the white background visible through the scale.
+				# 128 EPS bands quantize that channel by at most two levels.
+				interior = (first(rows) + 8):(last(rows) - 8)
+				@test maximum(abs.(flattened[2, col, interior] .- px[2, col, interior])) <= 3
 			end
 		end
 	end
