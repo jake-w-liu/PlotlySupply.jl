@@ -28,10 +28,11 @@ _annotation(fig, name) = _lf(only(a for a in _lay(fig)[:annotations] if get(_lf(
 # of `fig`'s SVG export (`width` x `height` px, the layout size by default)
 # that match each CSS selector of `selectors` (name => selector), measured by
 # the export renderer: where plotly.js draws a decoration, which the layout
-# alone cannot show. The plot area of each Cartesian subplot comes as
+# alone cannot show. For names in `local_boxes`, report the SVG box before
+# transforms, e.g. a tick label's width before rotation. The plot area comes as
 # "plotarea:<subplot>" ("plotarea:xy", "plotarea:x2y2", ...).
 const _SVG_BOXES_JS = raw"""
-(async function(svgText, W, H, selectors) {
+(async function(svgText, W, H, selectors, localBoxes) {
   const host = document.createElement('div');
   host.style.position = 'absolute'; host.style.left = '0px'; host.style.top = '0px';
   host.innerHTML = svgText; document.body.appendChild(host);
@@ -53,6 +54,11 @@ const _SVG_BOXES_JS = raw"""
       out[name] = [];
       svg.querySelectorAll(selectors[name]).forEach(el => {
         if (!visible(el)) return;
+        if (localBoxes.includes(name)) {
+          const b = el.getBBox();
+          out[name].push([b.x, b.y, b.x + b.width, b.y + b.height]);
+          return;
+        }
         const r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) return;
         out[name].push([(r.left - R.left) * sx, (r.top - R.top) * sy, (r.right - R.left) * sx, (r.bottom - R.top) * sy]);
@@ -74,11 +80,11 @@ const _SVG_BOXES_JS = raw"""
   } finally { host.remove(); }
 })
 """
-function _svg_boxes(fig, selectors::AbstractDict; width = nothing, height = nothing)
+function _svg_boxes(fig, selectors::AbstractDict; width = nothing, height = nothing, local_boxes = String[])
     W = something(width, get(_lay(fig), :width, 700))
     H = something(height, get(_lay(fig), :height, 500))
     svg = String(width === nothing ? savefig(fig; format = "svg") : savefig(fig; format = "svg", width, height))
-    js = _SVG_BOXES_JS * "(" * JSON.json(svg) * ", $(W), $(H), " * JSON.json(selectors) * ")"
+    js = _SVG_BOXES_JS * "(" * JSON.json(svg) * ", $(W), $(H), " * JSON.json(selectors) * ", " * JSON.json(local_boxes) * ")"
     found = _LY._with_export_window() do ec, app, win, divid
         _LY._ec_run(ec, win, js)
     end
@@ -647,7 +653,11 @@ end
     # 90 deg). Category names are measured, so the room is compared with the
     # labels drawn in the export.
     cases = ((:auto, 90), (:auto, 30), (:explicit, 90), (:explicit, -90), (:explicit, 45))
-    for side in ("bottom", "top"), (kind, angle) in cases
+    # Use a known face to check the whole estimate. For plotly's default
+    # stack the planner reserves the widest candidate, while the browser
+    # picks the first installed face (e.g. Liberation Sans on Ubuntu).
+    known_face = Sys.islinux() ? "DejaVu Sans" : "Arial"
+    for family in (known_face, nothing), side in ("bottom", "top"), (kind, angle) in cases
         if kind === :auto
             names = angle == 90 ? ["c$k" for k in 1:12] : ["label $k" for k in 1:6]
             fig = plot_bar(names, collect(1.0:length(names)); xlabel = "category")
@@ -657,18 +667,29 @@ end
             xticks!(fig; angle)
         end
         relayout!(fig; xaxis_side = side)
-        boxes = _svg_boxes(fig, Dict("tick" => "g.xtick text"))
+        family === nothing || relayout!(fig; xaxis_tickfont_family = family)
+        boxes = _svg_boxes(fig, Dict("tick" => "g.xtick text", "local" => "g.xtick text"); local_boxes = ["local"])
         area = boxes["plotarea:xy"][1]
         drawn = side == "bottom" ? maximum(b[4] for b in boxes["tick"]) - area[4] :
             area[2] - minimum(b[2] for b in boxes["tick"])
         layout = _lplot(fig).layout
         plan = _LY._room_plan(fig)
         dom = _LY._fin_domain(layout, :xaxis)
-        turned = _LY._fin_x_turned_labels_px(layout, :xaxis, plan.accs, (dom[2] - dom[1]) * plan.Wp)
+        len = (dom[2] - dom[1]) * plan.Wp
+        predicted, width, _ = _LY._fin_x_label_angle(layout, :xaxis, plan.accs, len)
+        @test predicted == angle
+        turned = _LY._fin_x_turned_labels_px(layout, :xaxis, plan.accs, len)
         @test turned !== nothing
         counted = something(turned, 0.0) + _LY._fin_tick_len(_ax(fig, :xaxis))
-        # The names are measured within about 1 px of the drawn text.
-        @test abs(counted - drawn) <= 1.5
+        # A font substitution can shorten the level label by several px.
+        # Check that it still fits and isolate the rotation geometry using
+        # the browser's unturned width projected onto the vertical axis.
+        actual_width = maximum(b[3] - b[1] for b in boxes["local"])
+        @test counted >= drawn - 1.5
+        @test abs(counted - (width - actual_width) * abs(sind(angle)) - drawn) <= 1.5
+        if family === known_face
+            @test abs(counted - drawn) <= 1.5
+        end
     end
 end
 
