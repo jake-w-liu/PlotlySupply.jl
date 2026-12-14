@@ -499,12 +499,7 @@ function _axes_range!(
 	elseif t.kind === :scene
 		# Scene log axes store log10 ranges too (verified render,
 		# probe2_scene_log.png).
-		axis_type = _cmn_mapping_get(
-			_axes_scene_axis_entry(layout, t.scenekey, letter),
-			:type,
-		)
-		axis_type isa Symbol && (axis_type = String(axis_type))
-		axis_type isa AbstractString || (axis_type = "-")
+		axis_type = something(_s3_axis_type(_axes_scene_axis_entry(layout, t.scenekey, letter)), "-")
 		value = _axes_axis_range_value(
 			checked,
 			axis_type,

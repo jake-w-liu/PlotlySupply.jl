@@ -711,6 +711,7 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		relayout!(rv; scene_zaxis_autorange = "reversed")
 		scene!(rv; zrange = (1, nothing))
 		@test _t3ax(rv, :zaxis)[:range] ≈ [1, -4 / 32]
+		@test _t3ax(rv, :zaxis)[:autorange] === false
 		# A log scene axis takes data values.
 		l = plot_scatter3d([1.0, 100.0], [1.0, 2.0], [1.0, 2.0])
 		relayout!(l; scene_xaxis_type = "log")
@@ -722,6 +723,33 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		xrange!(dd, (Date(2020, 1, 1), Date(2020, 1, 5)))
 		@test _t3ax(dd, :xaxis)[:range] == [Date(2020, 1, 1), Date(2020, 1, 5)]
 		@test_throws ArgumentError xrange!(dd, ("a", "b"))
+	end
+
+	@testset "Scene ranges after updates" begin
+		for kind in (:log, "log")
+			s = plot_scatter3d([1, 10, 100], 1:3, 1:3)
+			update_scenes!(s; xaxis_type = kind)
+			xrange!(s, nothing)
+			scene!(s; xrange = (1, 100))
+			@test _t3ax(s, :xaxis)[:range] ≈ [0, 2]
+			@test _t3ax(s, :xaxis)[:autorange] === false
+			@test _t3atomic(s, () -> scene!(s; xrange = (0, 10)))
+			annotate!(s, 10, 1, 1, "ten")
+			@test _t3F(only(_t3sc(s)[:annotations]))[:x] ≈ 1
+			@test _t3atomic(s, () -> annotate!(s, -1, 1, 1, "negative"))
+			xrange!(s, (1, nothing))
+			@test _t3ax(s, :xaxis)[:range] ≈ [0, 2 + 2 / 32]
+			xrange!(s, nothing)
+			plot_scatter3d!(s, [1000], [2], [1]; xrange = (1, nothing))
+			@test _t3ax(s, :xaxis)[:range] ≈ [0, 3 + 3 / 32]
+			@test _t3ax(s, :xaxis)[:autorange] === false
+		end
+		sf = _t3sf()
+		plot_scatter3d!(sf, [1, 100], 1:2, 1:2; row = 1, col = 2)
+		relayout!(sf.plot; scene2_xaxis_type = :log, scene2_xaxis_autorange = true)
+		plot_scatter3d!(sf, [10], [2], [1]; row = 1, col = 2, xrange = (1, nothing))
+		@test _t3ax(sf, :xaxis, :scene2)[:range] ≈ [0, 2 + 2 / 32]
+		@test _t3ax(sf, :xaxis, :scene2)[:autorange] === false
 	end
 
 	@testset "annotate! in a 3-D scene" begin

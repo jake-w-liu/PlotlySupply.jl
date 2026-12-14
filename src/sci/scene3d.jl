@@ -403,12 +403,15 @@ function _s3_range(range, who::AbstractString, name::AbstractString)
 	return checked
 end
 
-function _s3_scene_axis_type(layout, scenekey::Symbol, axiskey::Symbol)
-	scene = get(layout.fields, scenekey, nothing)
-	axis = _cmn_mapping_get(scene, axiskey)
+# Layout updates accept Symbols as well as strings. Both reach plotly.js as
+# the same axis type, so ranges, annotations and framing must agree on it.
+function _s3_axis_type(axis)
 	value = _cmn_mapping_get(axis, :type)
-	return value isa AbstractString ? String(value) : ""
+	return value isa Union{AbstractString, Symbol} ? String(value) : nothing
 end
+
+_s3_scene_axis_type(layout, scenekey::Symbol, axiskey::Symbol) =
+	_s3_axis_type(_cmn_mapping_get(get(layout.fields, scenekey, nothing), axiskey))
 
 # Convert a checked range to what plotly stores: log10 exponents on a log
 # scene axis (bounds must be positive data values), unchanged otherwise. The
@@ -461,10 +464,8 @@ end
 # and y of a surface without them are the indices of z, so linear).
 function _s3_range_axis_type(layout, scenekey::Symbol, d::Int, trace_lists...)
 	if layout !== nothing
-		axis = _cmn_mapping_get(get(layout.fields, scenekey, nothing), (:xaxis, :yaxis, :zaxis)[d])
-		declared = _cmn_mapping_get(axis, :type)
-		declared isa Symbol && (declared = String(declared))
-		(declared isa AbstractString && !isempty(declared) && declared != "-") && return String(declared)
+		declared = _s3_scene_axis_type(layout, scenekey, (:xaxis, :yaxis, :zaxis)[d])
+		declared in (nothing, "", "-") || return declared
 	end
 	coordinate = (:x, :y, :z)[d]
 	id = String(scenekey)
@@ -736,7 +737,10 @@ function _s3_apply_options!(
 		opts.grid === nothing || (axis[:showgrid] = opts.grid)
 		opts.showaxis === nothing || (axis[:visible] = opts.showaxis)
 		range = _s3_resolve_range(fig, scenekey, letter, range, who)
-		range === nothing || (axis[:range] = range)
+		if range !== nothing
+			axis[:range] = range
+			axis[:autorange] = false
+		end
 		isempty(axis) || (scene[key] = attr(; axis...))
 	end
 	isempty(scene) || _merge_scene_layout_attr!(_plot_layout(fig), scenekey, attr(; scene...))
@@ -1557,7 +1561,7 @@ function _s3_scan_bounds(p::Plot, scenekey::Symbol, d::Int)
 	scene = get(p.layout.fields, scenekey, nothing)
 	axis = (:xaxis, :yaxis, :zaxis)[d]
 	coordinate = (:x, :y, :z)[d]
-	log_axis = _cmn_mapping_get(_cmn_mapping_get(scene, axis), :type) == "log"
+	log_axis = _s3_axis_type(_cmn_mapping_get(scene, axis)) == "log"
 	bounds = [Inf, -Inf]
 	id = String(scenekey)
 	for trace in p.data
@@ -1661,8 +1665,8 @@ function _s3_data_box(p::Plot, scenekey::Symbol, mode::AbstractString)
 		bounds = _s3_data_bounds(p, scenekey, d)
 		bounds === nothing && return nothing
 		extents[d] = bounds[2] > bounds[1] ? bounds[2] - bounds[1] : 1.0
-		axis_type = _cmn_mapping_get(_cmn_mapping_get(scene, axis), :type)
-		push!(types, axis_type isa AbstractString && !isempty(axis_type) ? String(axis_type) : "linear")
+		axis_type = _s3_axis_type(_cmn_mapping_get(scene, axis))
+		push!(types, axis_type in (nothing, "") ? "linear" : axis_type)
 	end
 	box = map(1:3) do d
 		group = [extents[k] for k in 1:3 if types[k] == types[d]]
@@ -1904,7 +1908,7 @@ end
 # the same distance from the edge, and the one at the middle is the one the
 # title can meet.)
 function _s3_tick_inner(p::Plot, scenekey::Symbol, d::Int, fields, tick_lo::Float64, tick_hi::Float64)
-	axis_type = _cmn_mapping_get(fields, :type)
+	axis_type = _s3_axis_type(fields)
 	range = _s3_axis_range(p, scenekey, d, fields)
 	(range === nothing || range[1] == range[2]) && return NaN
 	span = range[2] - range[1]
@@ -2097,7 +2101,7 @@ end
 # category's characters long. A reversed axis counts both of its mirror
 # placements. (0.5, 0.5, 0) when no tick is labelled.
 function _s3_tick_extent(p::Plot, scenekey::Symbol, d::Int, fields)
-	axis_type = _cmn_mapping_get(fields, :type)
+	axis_type = _s3_axis_type(fields)
 	log_axis = axis_type == "log"
 	range = _s3_axis_range(p, scenekey, d, fields)
 	function result(first, last, chars)
@@ -3142,7 +3146,7 @@ end
 # the axis (`_S3_CHAR_EM` per character at the drawn tick size); `count` when
 # no such count exists or the axis is log, date or category or has no range.
 function _s3_cell_tick_count(p::Plot, scenekey::Symbol, d::Int, fields, length_px::Float64, count::Int, font::Float64)
-	_cmn_mapping_get(fields, :type) in (nothing, "-", "linear") || return count
+	_s3_axis_type(fields) in (nothing, "-", "linear") || return count
 	range = _s3_axis_range(p, scenekey, d, fields)
 	range === nothing && return count
 	lo, hi = minmax(range[1], range[2])
@@ -3427,7 +3431,7 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 	for d in 1:3
 		fields = _cmn_mapping_get(scene, axes[d])
 		(_s3_user_ticks(fields) && !_s3_ours_tickvals(mark, d, fields)) && continue
-		_cmn_mapping_get(fields, :type) in (nothing, "-", "linear") || continue
+		_s3_axis_type(fields) in (nothing, "-", "linear") || continue
 		(_cmn_mapping_get(fields, :visible) === false || _cmn_mapping_get(fields, :showticklabels) === false) && continue
 		range = _s3_axis_range(p, key, d, fields)
 		(range === nothing || !(range[1] < range[2])) && continue
@@ -4896,7 +4900,10 @@ function scene!(
 		_s3_require_range_types(checked, layout, key, Int(letter - 'w'), who, "$(letter)range", _cmn_plot(fig).data)
 		stored = _s3_stored_range(layout, key, axis, checked, who, "$(letter)range")
 		stored = _s3_resolve_range(fig, key, letter, stored, who)
-		stored === nothing || (fields[:range] = stored)
+		if stored !== nothing
+			fields[:range] = stored
+			fields[:autorange] = false
+		end
 		tick_fields = _s3_ticks(ticks, ticklabels, who, letter)
 		tick_fields === nothing || merge!(fields, tick_fields)
 		nticks > 0 && (fields[:nticks] = Int(nticks))
@@ -8495,7 +8502,7 @@ function _s3_subplot!(
 		for (letter, axis, stored) in limits
 			value = _axes_scene_limit_range(staged, cell.scenekey, letter, stored, who)
 			_merge_scene_layout_attr!(_cmn_layout(staged), cell.scenekey,
-				attr(; axis => attr(range = value)))
+				attr(; axis => attr(range = value, autorange = false)))
 		end
 		_s3_finish_scene!(staged, cell, state; frame = view_angles === nothing)
 		if view_angles !== nothing
