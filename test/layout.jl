@@ -693,6 +693,27 @@ end
     end
 end
 
+@testset "Power ticks in a wide face clear the bottom colorbar" begin
+    x = collect(range(1e-5, 1.7e-4; length = 18))
+    y = collect(1.0:24.0)
+    z = [Float64((i + j) % 11) for i in eachindex(x), j in eachindex(y)]
+    for family in ("Verdana", "Arial")
+        fig = with_style(() -> plot_heatmap(x, y, z; xlabel = "frequency (Hz)", ylabel = "amplitude (V)"), :ieee)
+        colorbar!(fig; side = :bottom)
+        set_fonts!(fig; family)
+        figsize!(fig, 205, 250)
+        plan = _LY._room_plan(fig)
+        # The widest adjacent pair, 1×10⁻⁴ and 1.5×10⁻⁴, turns in Verdana.
+        # An explicit face here names the planner's metrics. The renderer
+        # may use a substitute, so check clearance on the actual export too.
+        angle, _, _ = _LY._fin_x_label_angle(_lplot(fig).layout, :xaxis, plan.accs, plan.Wp)
+        @test angle == (family == "Verdana" ? 30 : 0)
+        boxes = _svg_boxes(fig, Dict("title" => "g.g-xtitle", "bar" => "g.colorbar rect.cbfill"))
+        @test only(boxes["title"])[4] < only(boxes["bar"])[2]
+        @test _settled(fig)
+    end
+end
+
 @testset "An equal-aspect inset is fitted inside its host's fitted box" begin
     # An inset that is itself fitted for equal aspect keeps the fractions of
     # its host's plot box it was made with: it was fitted to the paper

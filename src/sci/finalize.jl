@@ -4525,7 +4525,6 @@ end
 const _FIN_AUTO_ANGLES = (0.0, 30.0, 90.0)
 const _FIN_AUTO_ANGLE_GAP = 2.0
 const _FIN_AUTO_ANGLE_LINE_EM = 1.25
-const _FIN_NUMBER_OVERLAP = 1.25
 
 # The labels plotly.js draws on the category x axis `key` (axis type
 # "category", or none and text coordinates that read as neither numbers nor
@@ -4571,15 +4570,62 @@ function _fin_add_categories!(labels::Vector{String}, seen::Set{String}, values,
 	return true
 end
 
-# `(width, spacing, font, end, measured)` of the tick labels of x axis
+# The widest power label and the widest adjoining pair (mean width) on a
+# linear axis. PlotlySupply's power format takes the exponent threshold
+# from the largest visible tick and normalises each mantissa separately.
+# A count of 0.6 em per character overstates a Times label but misses a
+# turn in Verdana. Use tabular digit widths, the face's operators and
+# decimal point, and plotly's 70 % superscript, without formatting strings.
+function _fin_x_power_widths(axis, lo, hi, step, font, faces)
+	(isfinite(step) && step > 0) || return nothing
+	_fin_string(_cmn_mapping_get(axis, :exponentformat)) in (nothing, "power") || return nothing
+	_fin_string(_cmn_mapping_get(axis, :showexponent)) in (nothing, "all") || return nothing
+	any(k -> _cmn_mapping_get(axis, k) !== nothing, (:tickvals, :tickformat, :tickprefix, :ticksuffix)) &&
+		return nothing
+	origin = _cmn_mapping_get(axis, :tick0)
+	t0::Float64 = _fin_isfinite_real(origin) ? Float64(origin) : 0.0
+	first = ceil((lo - t0) / step - 1e-9)
+	last = floor((hi - t0) / step + 1e-9)
+	0 <= last - first < 60 || return nothing
+	top = max(abs(t0 + first * step), abs(t0 + last * step))
+	(isfinite(top) && top > 0) || return nothing
+	minexp = _cmn_mapping_get(axis, :minexponent)
+	limit::Float64 = _fin_isfinite_real(minexp) ? Float64(minexp) : 3.0
+	abs(floor(Int, log10(top) + 0.01)) > limit || return nothing
+	widest = pair = 0.0
+	for face in faces
+		digit = _text_family_advance(face, '0', false)
+		point = _text_family_advance(face, '.', false)
+		product = _text_family_advance(face, '×', false)
+		sign = _text_family_advance(face, '+', false) # U+2212 has the operator width
+		previous = 0.0
+		for i in 0:Int(last - first)
+			v = t0 + (first + i) * step
+			w = digit
+			if v != 0
+				e = floor(Int, log10(abs(v)) + 1e-9)
+				e < -308 && return nothing
+				d = _fin_value_decimals(abs(v) / exp10(e))
+				w = (v < 0 ? sign : 0.0) + (3 + d) * digit + (d > 0 ? point : 0.0) + product +
+					0.7 * (ndigits(abs(e)) * digit + (e < 0 ? sign : 0.0))
+			end
+			i > 0 && (pair = max(pair, (w + previous) / 2))
+			widest = max(widest, w)
+			previous = w
+		end
+	end
+	return widest * font, pair * font
+end
+
+# `(width, spacing, font, end, pair)` of the tick labels of x axis
 # `key`, `len` px long: the widest label (px), the px between neighbouring
 # ticks (`nothing` when not known), the tick font size, the share of the axis
 # length between the last tick and the axis end (half a category; 0 for
-# numbers, whose last tick may sit at the end) and whether the labels were
-# measured; `nothing` when the labels are not estimated (date axes, log axes
+# numbers, whose last tick may sit at the end) and the width used to check
+# for overlap; `nothing` when the labels are not estimated (date axes, log axes
 # unless `turned` (an explicit angle), an unknown range). Category labels
-# and `ticktext` are measured (`_text_extent`), numbers counted as
-# `_fin_tick_chars` counts them.
+# and `ticktext` are measured (`_text_extent`), numeric power labels use
+# `_fin_x_power_widths` and other numbers use the count of `_fin_tick_chars`.
 function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turned::Bool)
 	axis = get(layout.fields, key, nothing)
 	font = _fin_mapping_font_size(axis, :tickfont, _fin_font_size(layout))
@@ -4600,7 +4646,7 @@ function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turne
 		if shown !== nothing && type != "log" && length(reals) >= 2 && shown[2] > shown[1]
 			spacing = minimum(diff(reals)) / (shown[2] - shown[1]) * len
 		end
-		return (width, spacing, font, 0.0, true)
+		return (width, spacing, font, 0.0, width)
 	end
 	if categories !== nothing
 		n = length(categories)
@@ -4613,19 +4659,27 @@ function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turne
 		dtick = _cmn_mapping_get(axis, :dtick)
 		step = _fin_isfinite_real(dtick) && dtick >= 1 ? floor(Float64(dtick)) :
 			max(ceil(n * _plotly_big_font(font) / max(len, 1.0)), 1.0)
-		return (width, step * len / n, font, 0.5 / n, true)
+		return (width, step * len / n, font, 0.5 / n, width)
 	end
 	shown === nothing && return nothing
 	lo, hi = shown
 	(isfinite(lo) && isfinite(hi) && hi > lo && isfinite(hi - lo)) || return nothing
 	if type == "log"
 		turned || return nothing
-		return (_fin_tick_chars(axis, lo, hi, len, true, false) * 0.6 * font, nothing, font, 0.0, false)
+		return (_fin_tick_chars(axis, lo, hi, len, true, false) * 0.6 * font, nothing, font, 0.0, 0.0)
 	end
-	width = _fin_tick_chars(axis, lo, hi, len, false, false) * 0.6 * font
 	dtick = _cmn_mapping_get(axis, :dtick)
 	step = _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), false)
-	return (width, step / (hi - lo) * len, font, 0.0, false)
+	faces = _text_family_candidates(family === nothing ? _text_scope_family() : family)
+	power = _fin_x_power_widths(axis, lo, hi, step, font, faces)
+	if power === nothing
+		chars = _fin_tick_chars(axis, lo, hi, len, false, false)
+		pair = chars * maximum(m -> _text_family_advance(m, '0', false), faces) * font
+		width = max(pair, chars * 0.6 * font)
+	else
+		width, pair = power
+	end
+	return (width, step / (hi - lo) * len, font, 0.0, pair)
 end
 
 # `(angle, width, font)`: the angle (deg, plotly's clockwise `tickangle`) at
@@ -4642,14 +4696,9 @@ function _fin_x_label_angle(layout::Layout, key::Symbol, accs, len::Float64)
 	(explicit || angle === nothing || _fin_string(angle) == "auto") || return (0.0, 0.0, 0.0)
 	set = _fin_x_label_set(layout, key, accs, len, explicit)
 	set === nothing && return (0.0, 0.0, 0.0)
-	width, spacing, font, tail, measured = set
+	width, spacing, font, tail, pair = set
 	explicit && return (Float64(angle), width, font)
-	# A counted number label runs up to a third wider than drawn (a power
-	# exponent, narrow glyphs: "1.5×10⁴" counted 50 px, drawn 38): numbers
-	# overlap only past `_FIN_NUMBER_OVERLAP` of the spacing, so a level row
-	# is not taken for a turned one.
-	(spacing !== nothing &&
-		width + _FIN_AUTO_ANGLE_GAP >= (measured ? 1.0 : _FIN_NUMBER_OVERLAP) * spacing) || return (0.0, width, font)
+	(spacing !== nothing && pair + _FIN_AUTO_ANGLE_GAP >= spacing) || return (0.0, width, font)
 	given = _cmn_mapping_get(axis, :autotickangles)
 	angles = given isa AbstractVector && !isempty(given) && all(_fin_isfinite_real, given) ?
 		Float64.(given) : collect(_FIN_AUTO_ANGLES)
