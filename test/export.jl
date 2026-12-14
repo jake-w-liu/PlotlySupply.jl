@@ -410,6 +410,41 @@ end
 	end
 end
 
+@testset "TIFF strips preserve sample order and opacity" begin
+	width, height = 257, 109
+	for (channels, opaque) in ((3, false), (4, true), (4, false))
+		pixels = UInt8[mod(i + (i ÷ 11)^2, 256) for i in 1:(width * height * channels)]
+		if opaque
+			pixels[4:4:end] .= 0xff
+		end
+		bytes = PlotlySupply._tiff_encode(width, height, channels, pixels, 300)
+		tags, resolution = _ex_tiff(bytes)
+		samples = opaque ? 3 : channels
+		data = opaque ? [v for (i, v) in enumerate(pixels) if i % 4 != 0] : pixels
+		@test tags[277][3] == samples && resolution == 300
+		@test haskey(tags, 338) == (samples == 4)
+		read_offset(i) = Int(ltoh(reinterpret(UInt32, bytes[(i + 1):(i + 4)])[1]))
+		nstrips = tags[273][2]
+		@test nstrips == tags[279][2] && nstrips > 1
+		rows = tags[278][3]
+		next_offset = 8
+		for strip in 0:(nstrips - 1)
+			offset = read_offset(tags[273][3] + 4strip)
+			count = read_offset(tags[279][3] + 4strip)
+			@test offset == next_offset
+			first = strip * rows * width * samples + 1
+			last = min((strip + 1) * rows, height) * width * samples
+			@test bytes[(offset + 1):(offset + count)] ==
+				PlotlySupply._tiff_lzw_encode(view(data, first:last))
+			next_offset = offset + count
+		end
+	end
+	# One pixel needs only the dictionary rows reachable in four samples.
+	tiny = UInt8[8, 16, 32, 64]
+	PlotlySupply._tiff_encode(1, 1, 4, tiny, 72)
+	@test (@allocated PlotlySupply._tiff_encode(1, 1, 4, tiny, 72)) < 512 * 1024
+end
+
 @testset "savefig: the MathJax font reaches exports" begin
 	previous = get_default_mathtext()
 	try

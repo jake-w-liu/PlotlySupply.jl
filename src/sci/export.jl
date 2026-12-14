@@ -606,27 +606,31 @@ function _lzw_reset!(child::Vector{UInt16}, used::Vector{Int})
 	return child
 end
 
+# A dictionary prefix is a byte or a code assigned at an earlier input byte.
+# Small strips never reach the upper rows of the 12-bit prefix table.
+_lzw_table_entries(n::Int) = n <= 1 ? 0 : 256 * (258 + min(n - 2, 4096 - 258))
+
 """
-	_tiff_lzw_encode(data, child = zeros(UInt16, 4096 * 256), used = Int[]) -> Vector{UInt8}
+	_tiff_lzw_encode(data[, child, used, output]) -> Vector{UInt8}
 
 Compress one TIFF strip with TIFF 6.0 LZW (section 13): codes are packed most
 significant bit first, start at 9 bits after a Clear code, widen one code early
 (the TIFF convention) and restart after code 4093, as libtiff's encoder does,
 and end with End-of-Information. `child` and `used` are a reusable dictionary
-workspace: `child` must be all zero on entry and is all zero again on return.
+workspace. The encoder appends codes to `output` and leaves `child` zeroed for the next strip.
 """
 function _tiff_lzw_encode(
 	data::AbstractVector{UInt8},
-	child::Vector{UInt16} = zeros(UInt16, 4096 * 256),
+	child::Vector{UInt16} = zeros(UInt16, _lzw_table_entries(length(data))),
 	used::Vector{Int} = Int[],
+	output::Vector{UInt8} = sizehint!(UInt8[], length(data) ÷ 2 + 16),
 )::Vector{UInt8}
 	# Codes 256 and 257 are fixed by TIFF 6.0 section 13; 258 is the first
 	# string code and 4094 (libtiff CODE_MAX - 1) the point where the
 	# 12-bit table is considered full.
 	clear, eoi, first_code, table_full = 256, 257, 258, 4094
-	length(child) == 4096 * 256 || throw(ArgumentError("savefig: bad LZW dictionary workspace."))
-	w = _LZWBitWriter(UInt8[], UInt64(0), 0)
-	sizehint!(w.out, length(data) ÷ 2 + 16)
+	length(child) >= _lzw_table_entries(length(data)) || throw(ArgumentError("savefig: bad LZW dictionary workspace."))
+	w = _LZWBitWriter(output, UInt64(0), 0)
 	nbits = 9
 	maxcode = 511
 	next_free = first_code
@@ -703,55 +707,61 @@ written).
 function _tiff_encode(width::Int, height::Int, channels::Int, pixels::Vector{UInt8}, dpi::Real)::Vector{UInt8}
 	(width >= 1 && height >= 1) || throw(ArgumentError("savefig: a TIFF image needs a positive size."))
 	channels in (3, 4) || throw(ArgumentError("savefig: TIFF pixels must be RGB or RGBA."))
-	length(pixels) == width * height * channels ||
+	(iszero(rem(length(pixels), channels)) && widemul(width, height) == length(pixels) ÷ channels) ||
 		throw(ArgumentError("savefig: the TIFF pixel buffer does not match its size."))
 	res_num, res_den = _tiff_rational(dpi)
-	samples = channels
-	data = pixels
-	if channels == 4 && all(k -> @inbounds(pixels[k]) == 0xff, 4:4:length(pixels))
-		samples = 3
-		data = Vector{UInt8}(undef, width * height * 3)
-		@inbounds for p in 0:(width * height - 1)
-			data[3p + 1] = pixels[4p + 1]
-			data[3p + 2] = pixels[4p + 2]
-			data[3p + 3] = pixels[4p + 3]
-		end
-	end
+	drop_alpha = channels == 4 && all(k -> @inbounds(pixels[k]) == 0xff, 4:4:length(pixels))
+	samples = drop_alpha ? 3 : channels
 	rowbytes = width * samples
 	rows_per_strip = clamp(65536 ÷ rowbytes, 1, height)
 	nstrips = cld(height, rows_per_strip)
-	strips = Vector{Vector{UInt8}}(undef, nstrips)
-	child = zeros(UInt16, 4096 * 256)
+	packed = drop_alpha ? Vector{UInt8}(undef, rows_per_strip * rowbytes) : UInt8[]
+	child = zeros(UInt16, _lzw_table_entries(rows_per_strip * rowbytes))
 	used = Int[]
-	for s in 1:nstrips
-		first_row = (s - 1) * rows_per_strip
+	offsets = Vector{UInt32}(undef, nstrips)
+	counts = similar(offsets)
+	# Write each compressed strip directly after the little-endian TIFF header.
+	bytes = UInt8[0x49, 0x49, 42, 0, 0, 0, 0, 0]
+	for strip in 1:nstrips
+		first_row = (strip - 1) * rows_per_strip
 		last_row = min(height, first_row + rows_per_strip)
-		strips[s] = _tiff_lzw_encode(view(data, (first_row * rowbytes + 1):(last_row * rowbytes)), child, used)
-	end
-
-	io = IOBuffer()
-	write(io, UInt8['I', 'I'], htol(UInt16(42)), htol(UInt32(0)))   # IFD offset patched below
-	offsets = UInt32[]
-	for strip in strips
-		position(io) + length(strip) < typemax(UInt32) ||
+		count = (last_row - first_row) * rowbytes
+		if samples == channels
+			start = first_row * rowbytes
+			data = @view pixels[(start + 1):(start + count)]
+		else
+			# Discard opaque alpha one strip at a time.
+			start = first_row * width * 4
+			@inbounds for pixel in 0:((last_row - first_row) * width - 1)
+				packed[3pixel + 1] = pixels[start + 4pixel + 1]
+				packed[3pixel + 2] = pixels[start + 4pixel + 2]
+				packed[3pixel + 3] = pixels[start + 4pixel + 3]
+			end
+			data = @view packed[1:count]
+		end
+		start = length(bytes)
+		_tiff_lzw_encode(data, child, used, bytes)
+		length(bytes) < typemax(UInt32) ||
 			throw(ArgumentError("savefig: the TIFF image is too large (4 GiB or more)."))
-		push!(offsets, UInt32(position(io)))
-		write(io, strip)
+		offsets[strip] = UInt32(start)
+		counts[strip] = UInt32(length(bytes) - start)
 	end
-	isodd(position(io)) && write(io, 0x00)
+	isodd(length(bytes)) && push!(bytes, 0x00)
+	directory_start = length(bytes)
+	io = IOBuffer()
 	# Out-of-line values (word aligned).
-	bits_at = UInt32(position(io))
+	bits_at = UInt32(directory_start + position(io))
 	foreach(_ -> write(io, htol(UInt16(8))), 1:samples)
-	offsets_at = UInt32(position(io))
+	offsets_at = UInt32(directory_start + position(io))
 	nstrips > 1 && foreach(o -> write(io, htol(o)), offsets)
-	counts_at = UInt32(position(io))
-	nstrips > 1 && foreach(strip -> write(io, htol(UInt32(length(strip)))), strips)
-	xres_at = UInt32(position(io))
+	counts_at = UInt32(directory_start + position(io))
+	nstrips > 1 && foreach(n -> write(io, htol(n)), counts)
+	xres_at = UInt32(directory_start + position(io))
 	write(io, htol(res_num), htol(res_den))
-	yres_at = UInt32(position(io))
+	yres_at = UInt32(directory_start + position(io))
 	write(io, htol(res_num), htol(res_den))
 	isodd(position(io)) && write(io, 0x00)
-	ifd_at = UInt32(position(io))
+	ifd_at = UInt32(directory_start + position(io))
 
 	# (tag, type, count, value-or-offset); SHORT = 3, LONG = 4, RATIONAL = 5.
 	short(v) = UInt32(v)   # a SHORT value sits in the low-order (first) two bytes
@@ -764,7 +774,7 @@ function _tiff_encode(width::Int, height::Int, channels::Int, pixels::Vector{UIn
 		(273, 4, nstrips, nstrips == 1 ? offsets[1] : offsets_at),
 		(277, 3, 1, short(samples)),
 		(278, 4, 1, UInt32(rows_per_strip)),
-		(279, 4, nstrips, nstrips == 1 ? UInt32(length(strips[1])) : counts_at),
+		(279, 4, nstrips, nstrips == 1 ? counts[1] : counts_at),
 		(282, 5, 1, xres_at),
 		(283, 5, 1, yres_at),
 		(284, 3, 1, short(1)),            # chunky (interleaved) samples
@@ -776,9 +786,9 @@ function _tiff_encode(width::Int, height::Int, channels::Int, pixels::Vector{UIn
 		write(io, htol(UInt16(tag)), htol(UInt16(kind)), htol(UInt32(count)), htol(UInt32(value)))
 	end
 	write(io, htol(UInt32(0)))   # no further IFD
-	position(io) < typemax(UInt32) ||
+	directory_start + position(io) < typemax(UInt32) ||
 		throw(ArgumentError("savefig: the TIFF image is too large (4 GiB or more)."))
-	bytes = take!(io)
+	append!(bytes, take!(io))
 	bytes[5:8] = reinterpret(UInt8, [htol(ifd_at)])
 	return bytes
 end
