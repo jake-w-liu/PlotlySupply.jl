@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.0 (unreleased)
+## 2.1.0 (2026-12-15)
 
 ### Fields and shared colour scales
 
@@ -10,7 +10,8 @@
   of a 2D histogram. For a contour, polygon fill or binned vector field,
   supply `crange` when sharing an automatically binned histogram. These
   colours are assigned when the figure is constructed.
-- Streamline spacing follows the occupancy grid on nonuniform fields. Speed
+- Streamline spacing follows the occupancy grid on coarse field grids, and the
+  integration step suits any grid. Speed
   colours use the nodal range, and integration stops at gaps near a grid edge.
   Scene fitting uses visible traces and preserves the aspect mode and camera
   direction when the view changes.
@@ -18,8 +19,8 @@
 ### Layout and updates
 
 - Keep Cartesian data aligned with its axes when a typeset legend changes
-  the margins after layout. A 560 px figure had a 25 px offset. Static exports
-  check the final alignment. Desktop windows and saved HTML repeat the
+  the margins after layout; curves had been drawn up to 17 px off their axes.
+  Static exports check the final alignment. Desktop windows and saved HTML repeat the
   alignment after redraws and resizes.
 - Account for font family, adjacent tick labels and rotation when placing
   axis titles, bottom colourbars and subplot labels. Logarithmic tick labels
@@ -38,13 +39,46 @@
   colourbars, including gradients whose opacity varies. Encode TIFF strips
   directly into the output buffer to reduce temporary memory for RGB and RGBA.
 - Render rational data as numbers, accept colour names and `Colorant`
-  backgrounds consistently, and preserve literal dollar signs in SVG labels.
-  Plot windows load MathJax on demand and can retry a failed load. Each
-  package-owned Electron application has its own temporary profile, so
-  concurrent Julia sessions can use their disk and GPU caches independently.
-- Invalid figure and font sizes and unpaired rectangle bounds now raise
-  errors at the call site. A cell-level `fontsize` issues a warning because
-  the setting applies to the whole figure.
+  backgrounds consistently, and preserve literal dollar signs in SVG labels
+  (such tick labels had made every export of the figure time out).
+  Plot windows load MathJax on demand and can retry a failed load.
+- Per-cell `update_mapboxes!` merges into `bounds` and `center`, so setting
+  one bound keeps the other three.
+- Other fixes: window measurements and `toggle_devtools` pair each reply with
+  its request; print exports remove their Ghostscript scratch files; stems keep
+  their colour on dark templates; default legends suit date axes and wide
+  legends; colourbar tick thinning settles and short bars keep their labels;
+  equal-aspect insets, secondary-y offset labels and parcoords and gauge
+  margins get the room they need; user settings such as `dtick` with minor
+  ticks, `autorangeoptions.include` and title standoff are kept; `<br>` inside
+  math breaks the line; decade ticks are removed when a log axis turns linear.
+
+### Changed behaviour
+
+- Input that was drawn wrongly or ignored now raises an `ArgumentError`:
+  figure sizes below 10 px in the constructors, font sizes below 1 px, `show`,
+  `inset` and `secondary_y` in SubplotFigure cell updates, `add_hrect!` and
+  `add_vrect!` bound vectors of different lengths, a `Bool` count in
+  `colormap_colors`, an export `background` that CSS does not know (such as
+  `"hsv(...)"`), Sankey, parcoords and indicator traces added to figures of
+  another kind, and colours sampled in Julia on an automatically ranged 2D
+  histogram colour axis without `crange` (contours, polygon fills, quiver
+  arrows, streamlines and `shared_colorbar!` carriers). A per-cell `fontsize`
+  is ignored with a warning because the setting applies to the whole figure.
+- Exports raise an error instead of writing a figure whose subplot data still
+  misses its axes.
+- `relayout!`, `restyle!`, `update!` and `react!` on a window settle the
+  figure as the PlotlySupply mutators do, so they can raise the layout
+  engine's errors, and `react!(sp, data, layout)` commits a settled copy of
+  the data and layout, not the caller's objects.
+- A window whose figure may contain math waits for MathJax and fails to open
+  when MathJax does not load within `timeout_s`; exports warn when they draw
+  math as TeX source.
+- Each package-owned Electron application uses its own temporary profile,
+  deleted at exit, so Julia sessions no longer share its disk and GPU caches.
+- Automatic 90-degree category labels that would run off the page are drawn
+  at an intermediate angle with a narrower plot area, in windows, saved HTML
+  and exports.
 
 ## 2.0.1 (2026-12-02)
 
