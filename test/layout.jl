@@ -1011,15 +1011,18 @@ end
     x = collect(range(5e3, 1.7e5; length = 14))
     y = collect(1.0:22)
     z = [Float64((i + j) % 11 * 100) for i in eachindex(x), j in eachindex(y)]
-    f = with_style(() -> plot_heatmap(x, y, z; xlabel = "x", ylabel = "amplitude (V)"), :aps)
-    colorbar!(f; title = "\$\\frac{P}{P_0}\$", title_side = :bottom)
-    figsize!(f, 230, 240)
-    for angle in (nothing, 30, -30, 0)
-        angle === nothing || xticks!(f; angle)
-        b = _svg_boxes(f, sel)
-        note = only(b["note"])
-        @test !isempty(b["tick"]) && all(t -> !_boxes_overlap(t, note), b["tick"])
-        @test _settled(f)
+    for (style, math) in ((:aps, "\$\\frac{P}{P_0}\$"), (:elsevier, "\$\\log_{10} I\$"))
+        f = with_style(() -> plot_heatmap(x, y, z; xlabel = "x", ylabel = "amplitude (V)"), style)
+        colorbar!(f; title = math, title_side = :bottom)
+        figsize!(f, 230, 240)
+        for angle in (nothing, 30, -30, 0)
+            angle === nothing || xticks!(f; angle)
+            b = _svg_boxes(f, sel)
+            note = only(b["note"])
+            @test !isempty(b["tick"]) && all(t -> !_boxes_overlap(t, note), b["tick"])
+            @test note[3] <= _lay(f)[:width]
+            @test _settled(f)
+        end
     end
 end
 

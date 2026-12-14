@@ -7412,10 +7412,16 @@ function _fin_align_bar_titles(plan, base)
 				previous = x * plan.Wp + shift + width
 			elseif area.own[:bottom] > 0
 				len = _room_span(area.final[1]) * plan.Wp
-				angle, _, _ = _fin_x_label_angle(plan.layout, area.key, plan.accs, len)
+				angle, label, font = _fin_x_label_angle(plan.layout, area.key, plan.accs, len)
 				if angle > 0
 					body = _fin_bar_width(plan.layout, item, plan.Hp; with_title = false) - pad
-					shift += max(0.0, (body - width) / 2)
+					# At a shallow turn a label on the end tick can reach
+					# past the middle of the strip. Use as much of the slot
+					# as it needs without moving into the next bar.
+					reach = label * abs(cosd(angle)) + 1.2 * font * abs(sind(angle))
+					edge = (x - area.final[1][2]) * plan.Wp + pad
+					space = max(0.0, body - width)
+					shift += clamp(reach + _ROOM_GAP - edge, space / 2, space)
 				end
 			end
 			isequal(_cmn_mapping_get(a, :xshift), shift) && continue
