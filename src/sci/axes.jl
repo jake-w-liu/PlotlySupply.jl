@@ -385,14 +385,83 @@ function _axes_match_members(fig, root::Symbol, who::AbstractString)
 	return members
 end
 
+# Coordinates that plotly.js cannot place on a date axis are gaps.
+function _axes_scene_date_ms(value)
+	try
+		return _date_bound_ms(value, "scene", "date")
+	catch err
+		err isa ArgumentError || rethrow()
+		return nothing
+	end
+end
+
+# Numeric date *ranges* in plotly.js gl3d pass through the browser's local
+# time zone. ISO strings preserve the intended limits, including the fraction
+# of a millisecond that padding the data span by 1/32 can produce.
+function _axes_scene_date_limit(ms, who)
+	epoch = Dates.DateTime(1970)
+	Dates.value(Dates.DateTime(0) - epoch) <= ms < Dates.value(Dates.DateTime(10000) - epoch) || throw(ArgumentError(
+		"$(who): the scene range extends outside years 0000–9999.",
+	))
+	whole = floor(Int64, ms)
+	fraction = round(Int, (ms - whole) * 1_000_000)
+	stamp = epoch + Dates.Millisecond(whole)
+	iszero(fraction) && return string(stamp)
+	fraction == 1_000_000 && return string(stamp + Dates.Millisecond(1))
+	return string(stamp, iszero(Dates.millisecond(stamp)) ? ".000" : "", rstrip(lpad(fraction, 6, '0'), '0'))
+end
+
+# Non-numeric coordinates are counted in axis units. For categories, the
+# array seeds the positions even if some of its names have no points. Only
+# positions with visible data contribute to the extent.
+function _axes_scene_label_bounds(p, scenekey, d, axis, kind)
+	coordinate = (:x, :y, :z)[d]
+	positions = Dict{String, Int}()
+	position(v) = get!(positions, _scat_legend_category_name(v), length(positions))
+	if kind == "category"
+		order = _cmn_mapping_get(axis, :categoryorder)
+		array = _cmn_mapping_get(axis, :categoryarray)
+		if order in (nothing, "array", :array) && array isa Union{AbstractVector, Tuple}
+			foreach(position, array)
+		end
+	end
+	lo, hi = Inf, -Inf
+	id = String(scenekey)
+	for trace in p.data
+		(_s3_trace_in_scene(trace, id) && _fin_visible(trace)) || continue
+		values = get(trace.fields, coordinate, nothing)
+		values isa AbstractArray || continue
+		for v in values
+			(v === nothing || v === missing || (v isa Real && !isfinite(v))) && continue
+			x = kind == "date" ? _axes_scene_date_ms(v) : position(v)
+			x === nothing && continue
+			lo, hi = min(lo, x), max(hi, x)
+		end
+	end
+	annotations = _cmn_mapping_get(get(p.layout.fields, scenekey, nothing), :annotations)
+	if annotations isa AbstractVector
+		for item in annotations
+			_cmn_mapping_get(item, :visible) === false && continue
+			v = _cmn_mapping_get(item, coordinate)
+			x = kind == "date" ? _axes_scene_date_ms(v) : v
+			(_s3_is_real(x) && isfinite(x)) || continue
+			lo, hi = min(lo, x), max(hi, x)
+		end
+	end
+	return lo <= hi ? (lo, hi) : nothing
+end
+
 # Whether a scene axis is drawn reversed: a reversed `autorange`, or a
 # decreasing explicit range in effect.
 function _axes_scene_axis_reversed(axis)
 	auto = _cmn_mapping_get(axis, :autorange)
 	auto isa Symbol && (auto = String(auto))
 	auto isa AbstractString && return auto in _REVERSED_AUTORANGES
-	stored = _s3_explicit_range(axis)
-	return auto !== true && stored !== nothing && stored[2] < stored[1]
+	auto === true && return false
+	stored = _cmn_mapping_get(axis, :range)
+	(stored isa Union{AbstractVector, Tuple} && length(stored) == 2) || return false
+	start, stop = map(_axes_scene_date_ms, stored) # numbers already use axis units
+	return start !== nothing && stop !== nothing && stop < start
 end
 
 # A one-sided limit on a 3-D scene axis as a full range, in axis units: the
@@ -405,7 +474,14 @@ end
 function _axes_scene_limit_range(fig, scenekey::Symbol, letter::Char, value, who::AbstractString)
 	p = _cmn_plot(fig)
 	d = letter == 'x' ? 1 : letter == 'y' ? 2 : 3
-	bounds = _s3_data_bounds(p, scenekey, d)
+	axis = _axes_scene_axis_entry(_cmn_layout(fig), scenekey, letter)
+	kind = _s3_range_axis_type(p.layout, scenekey, d, p.data)
+	_require_range_bound_types(value, kind, who, "range")
+	# For numeric timestamps on an explicitly declared date axis, keep
+	# numeric bounds too so the browser converts data and range alike.
+	date_labels = kind == "date" && _s3_range_axis_type(nothing, scenekey, d, p.data) != "linear"
+	bounds = (date_labels || kind == "category") ? _axes_scene_label_bounds(p, scenekey, d, axis, kind) :
+		_s3_data_bounds(p, scenekey, d)
 	bounds === nothing && throw(ArgumentError(
 		"$(who): `range` = $(repr(Tuple(value))) is a one-sided limit; on a 3-D " *
 		"scene its open end is taken from the data on the axis, and the $(letter) " *
@@ -414,17 +490,19 @@ function _axes_scene_limit_range(fig, scenekey::Symbol, letter::Char, value, who
 	extent = bounds[2] - bounds[1]
 	pad = extent > 0 ? extent / 32 : 1.0
 	lower, upper = bounds[1] - pad, bounds[2] + pad
-	reversed = _axes_scene_axis_reversed(_axes_scene_axis_entry(_cmn_layout(fig), scenekey, letter))
+	reversed = _axes_scene_axis_reversed(axis)
 	start, stop = value[1], value[2]
 	fixed_min, fixed_max = reversed ? (stop, start) : (start, stop)
-	lo = fixed_min === nothing ? lower : Float64(fixed_min)
-	hi = fixed_max === nothing ? upper : Float64(fixed_max)
+	axis_value(v) = kind == "date" ? _date_bound_ms(v, who, "range") : Float64(v)
+	lo = fixed_min === nothing ? lower : axis_value(fixed_min)
+	hi = fixed_max === nothing ? upper : axis_value(fixed_max)
 	lo < hi || throw(ArgumentError(
 		"$(who): `range` = $(repr(Tuple(value))) leaves no room for the data on the " *
 		"$(letter) axis (its open end, taken from the data, is not beyond the fixed " *
 		"bound); give both bounds.",
 	))
-	return reversed ? Any[hi, lo] : Any[lo, hi]
+	range = reversed ? Any[hi, lo] : Any[lo, hi]
+	return date_labels ? [_axes_scene_date_limit(ms, who) for ms in range] : range
 end
 
 

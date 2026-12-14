@@ -446,8 +446,10 @@ function _s3_coordinate_kind(values::AbstractArray)
 	for value in values
 		(value === nothing || value === missing) && continue
 		value isa Real && !(value isa Bool) && return "linear"
+		# Bare four-digit strings are also numbers. plotly.js does not
+		# infer a date axis from those alone.
 		if value isa Union{Dates.Date, Dates.DateTime} ||
-		   (value isa AbstractString && occursin(_PLOTLY_DATE_PATTERN, value))
+		   (value isa AbstractString && occursin('-', value) && occursin(_PLOTLY_DATE_PATTERN, value))
 			dates = true
 		else
 			other = true

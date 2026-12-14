@@ -752,6 +752,47 @@ _t3clear(fig, key = :scene) = PlotlySupply._s3_drawn_score(fig isa SubplotFigure
 		@test _t3ax(sf, :xaxis, :scene2)[:autorange] === false
 	end
 
+	@testset "One-sided date and category limits in scenes" begin
+		days = [Date(2020, 1, k) for k in 1:3]
+		for values in (days, string.(days))
+			f = plot_scatter3d(values, 1:3, 1:3; xrange = (Date(2019, 12, 31), nothing))
+			@test DateTime.(_t3ax(f, :xaxis)[:range]) == [DateTime(2019, 12, 31), DateTime(2020, 1, 3, 1, 30)]
+			xrange!(f, (nothing, "2020-01-04"))
+			@test DateTime.(_t3ax(f, :xaxis)[:range]) == [DateTime(2019, 12, 31, 22, 30), DateTime(2020, 1, 4)]
+			scene!(f; xrange = (days[end], days[1]))
+			scene!(f; xrange = ("2020-01-02", nothing))
+			@test DateTime.(_t3ax(f, :xaxis)[:range]) == [DateTime(2020, 1, 2), DateTime(2019, 12, 31, 22, 30)]
+			@test _t3atomic(f, () -> xrange!(f, (nothing, "2020-01-10")))
+		end
+		short = plot_scatter3d(1:2, [DateTime(2020), DateTime(2020) + Second(1)], 1:2)
+		yrange!(short, (DateTime(2020), nothing))
+		@test _t3ax(short, :yaxis)[:range][2] == "2020-01-01T00:00:01.03125"
+		stamp = 1577836800000
+		numeric = plot_scatter3d([stamp, stamp + 1000], 1:2, 1:2)
+		update_scenes!(numeric; xaxis_type = :date)
+		xrange!(numeric, (stamp, nothing))
+		@test _t3ax(numeric, :xaxis)[:range] == [stamp, stamp + 1031.25]
+		single = plot_scatter3d(["a"], [1], [1]; xrange = (nothing, 2))
+		@test _t3ax(single, :xaxis)[:range] == [-1, 2]
+		cat = plot_scatter3d(["red", "blue", "red"], 1:3, 1:3; xrange = (-1, nothing))
+		@test _t3ax(cat, :xaxis)[:range] == [-1, 1 + 1 / 32]
+		update_scenes!(cat; xaxis_categoryarray = ["pink", "red", "blue", "green"])
+		xrange!(cat, (nothing, 4))
+		@test _t3ax(cat, :xaxis)[:range] == [1 - 1 / 32, 4]
+		@test _t3atomic(cat, () -> scene!(cat; xrange = ("red", nothing)))
+		years = plot_scatter3d(["2020", "2021", "2022"], 1:3, 1:3; xrange = (0, nothing))
+		@test _t3ax(years, :xaxis)[:range] == [0, 2 + 2 / 32]
+
+		sf = _t3sf()
+		plot_scatter3d!(sf, ["left", "only"], 1:2, 1:2; row = 1, col = 1)
+		plot_scatter3d!(sf, ["red", "blue"], 1:2, 1:2; row = 1, col = 2)
+		plot_scatter3d!(sf, ["red", "green"], 1:2, 1:2; row = 1, col = 2, xrange = (0, nothing))
+		@test _t3ax(sf, :xaxis, :scene2)[:range] == [0, 2 + 2 / 32]
+		restyle!(sf.plot, 3; visible = "legendonly")
+		xrange!(sf, (-1, nothing); row = 1, col = 2)
+		@test _t3ax(sf, :xaxis, :scene2)[:range] == [-1, 1 + 1 / 32]
+	end
+
 	@testset "annotate! in a 3-D scene" begin
 		f = plot_scatter3d(g, g, g)
 		@test annotate!(f, 1, 1, 1, "\$\\alpha\$"; fontsize = 14, color = "red", bgcolor = "white") === f
