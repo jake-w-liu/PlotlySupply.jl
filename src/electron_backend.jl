@@ -2356,9 +2356,16 @@ function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}
 			next = Dict{Any,Any}()
 			widen || _setter_takes(container, key, next) || return false
 			container[key] = next
-		elseif widen && child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child)))
-			next = _setter_widened_container(child)
-			container[key] = next
+		elseif child isa AbstractDict
+			# Even Dict{Any,Any} can already hold this attribute under
+			# its String spelling. A Symbol write would add a second JSON
+			# key, or lose the other children of an intermediate object.
+			symbolize = _setter_needs_symbols(child)
+			symbolize && !widen && return false
+			if widen && (symbolize || valtype(child) !== Any)
+				next = _setter_widened_container(child)
+				container[key] = next
+			end
 		end
 		container = next
 	end
@@ -2367,10 +2374,16 @@ function _write_plotly_property_path!(fields::AbstractDict, path::Vector{Symbol}
 	return true
 end
 
+_setter_needs_symbols(child::AbstractDict) =
+	!(Symbol <: keytype(child)) ||
+	(keytype(child) !== Symbol && any(k -> k isa AbstractString, keys(child)))
+
 function _setter_widened_container(child::AbstractDict)
 	all(k -> k isa Symbol || k isa AbstractString, keys(child)) || return Dict{Any, Any}(child)
 	widened = Dict{Symbol, Any}()
 	for (k, v) in child
+		# As in the finalizer, an existing Symbol wins over its String spelling.
+		k isa AbstractString && haskey(child, Symbol(k)) && continue
 		widened[Symbol(k)] = v
 	end
 	return widened
@@ -2391,8 +2404,9 @@ function _widen_setter_paths!(fields::AbstractDict, paths, value)
 		container = fields
 		for depth in 1:(length(path) - 1)
 			child = get(container, path[depth], nothing)
-			if child isa AbstractDict && (valtype(child) !== Any || !(Symbol <: keytype(child))) &&
-					!(single && depth == length(path) - 1 && _setter_takes(child, path[end], value))
+			if child isa AbstractDict && (_setter_needs_symbols(child) ||
+					(valtype(child) !== Any &&
+					 !(single && depth == length(path) - 1 && _setter_takes(child, path[end], value))))
 				child = _setter_widened_container(child)
 				container[path[depth]] = child
 			end
@@ -2435,7 +2449,8 @@ function _apply_plotlybase_setter!(
 	target::PlotlyBase.HasFields,
 	key::Symbol,
 	value,
-	verb::Symbol,
+	verb::Symbol;
+	drop_nothing::Bool = true,
 )
 	fields = target.fields
 	path = _plotly_property_path(key, verb)
@@ -2470,8 +2485,10 @@ function _apply_plotlybase_setter!(
 		value = normalized
 	end
 	setindex!(target, value, key)
-	for written in paths
-		_drop_written_nothing!(fields, written)
+	if drop_nothing
+		for written in paths
+			_drop_written_nothing!(fields, written)
+		end
 	end
 	return target
 end
@@ -6172,60 +6189,49 @@ function _do_update!(p::Plot, update = Dict(); layout::AbstractLayout = p.layout
 end
 
 function _do_update_xaxes!(p::Plot, args...; kwargs...)
-	_widen_typed_entries!(p.layout, "xaxis")
-	update_xaxes!(p.layout, args...; kwargs...)
+	_apply_layout_updater!(update_xaxes!, p.layout, args...; kwargs...)
 	return p
 end
 
 function _do_update_yaxes!(p::Plot, args...; kwargs...)
-	_widen_typed_entries!(p.layout, "yaxis")
-	update_yaxes!(p.layout, args...; kwargs...)
+	_apply_layout_updater!(update_yaxes!, p.layout, args...; kwargs...)
 	return p
 end
 
 function _do_update_polars!(p::Plot, args...; kwargs...)
-	_widen_typed_entries!(p.layout, "polar")
-	update_polars!(p.layout, args...; kwargs...)
+	_apply_layout_updater!(update_polars!, p.layout, args...; kwargs...)
 	return p
 end
 
-# The caller's typed mappings in the layout entries an updater merges into
-# (`update_xaxes!` writes into every x axis) are widened first, as the
-# setters widen them (`_widen_setter_paths!`): `update_xaxes!(fig;
-# title_text = "t")` after `relayout!(fig, Dict(:xaxis => Dict(:showgrid =>
-# true)))` raised a MethodError in PlotlyBase (2.0.1 too). Entries are
-# replaced by widened copies, never changed in place.
-function _widen_typed_entries!(layout::Layout, prefix::AbstractString)
-	fields = layout.fields
-	for key in collect(keys(fields))
-		startswith(String(key), prefix) || continue
-		value = fields[key]
-		widened = _widen_typed_mapping(value)
-		widened === value || (fields[key] = widened)
+# PlotlyBase merges keywords into a copy of `with`, then writes that update
+# into every object in the family. Use the same path handling as relayout!
+# at both steps. Only visit paths being written: labelalias and other data
+# mappings may have String keys that are not attribute names.
+function _layout_object_update(with::PlotlyBase.PlotlyAttribute, kwargs, verb::Symbol)
+	update = deepcopy(with)
+	for (key, value) in kwargs
+		# A reset must reach the destination, even when `with` was empty.
+		_apply_plotlybase_setter!(update, key, value, verb; drop_nothing = false)
+	end
+	return update
+end
+
+const _LAYOUT_OBJECT_FAMILIES = Dict(PlotlyBase._layout_obj_updaters)
+
+function _apply_layout_updater!(updater, layout::Layout, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
+	verb = nameof(updater)
+	family = get(_LAYOUT_OBJECT_FAMILIES, verb, nothing)
+	# Vector updates and the alias-preserving Mapbox path have their own
+	# merge semantics.
+	(family === nothing || family === :mapbox) && return updater(layout, with; kwargs...)
+	update = _layout_object_update(with, kwargs, verb)
+	prefix = String(family)
+	targets = Symbol[key for key in keys(layout.fields) if startswith(String(key), prefix)]
+	family in targets || pushfirst!(targets, family)
+	for key in targets
+		_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
 	end
 	return layout
-end
-
-_widen_typed_mapping(x) = x
-
-function _widen_typed_mapping(x::PlotlyBase.PlotlyAttribute)
-	fields = _widen_typed_mapping(x.fields)
-	return fields === x.fields ? x : PlotlyBase.attr(; fields...)
-end
-
-function _widen_typed_mapping(x::AbstractDict)
-	narrow = valtype(x) !== Any || !(Symbol <: keytype(x))
-	changed = Pair{Any, Any}[]
-	for (k, v) in x
-		w = _widen_typed_mapping(v)
-		w === v || push!(changed, k => w)
-	end
-	(narrow || !isempty(changed)) || return x
-	out = narrow ? _setter_widened_container(x) : copy(x)
-	for (k, w) in changed
-		out[narrow && keytype(out) === Symbol ? Symbol(k) : k] = w
-	end
-	return out
 end
 
 # ── Transactional renderer mutation helpers ────────────────────────
@@ -11010,7 +11016,7 @@ function PlotlyBase.update_geos!(
 		p;
 		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
 	) do current
-		PlotlyBase.update_geos!(current.layout, with; kwargs...)
+		_apply_layout_updater!(update_geos!, current.layout, with; kwargs...)
 	end
 end
 
@@ -11056,7 +11062,7 @@ function PlotlyBase.update_scenes!(
 		p;
 		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
 	) do current
-		PlotlyBase.update_scenes!(current.layout, with; kwargs...)
+		_apply_layout_updater!(update_scenes!, current.layout, with; kwargs...)
 	end
 end
 
@@ -11071,7 +11077,7 @@ function PlotlyBase.update_ternaries!(
 		p;
 		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
 	) do current
-		PlotlyBase.update_ternaries!(current.layout, with; kwargs...)
+		_apply_layout_updater!(update_ternaries!, current.layout, with; kwargs...)
 	end
 end
 

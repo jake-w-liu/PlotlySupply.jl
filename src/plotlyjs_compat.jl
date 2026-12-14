@@ -3170,7 +3170,7 @@ for (f, _) in vcat(PlotlyBase._layout_obj_updaters, PlotlyBase._layout_vector_up
 				QuoteNode(preserve_layout_vector)
 			),
 		) do current
-			PlotlyBase.$f(current.layout, with; kwargs...)
+			_apply_layout_updater!(PlotlyBase.$f, current.layout, with; kwargs...)
 		end
 	end
 end

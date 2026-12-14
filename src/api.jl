@@ -133,12 +133,8 @@ for updater in (
 		with::PlotlyBase.PlotlyAttribute = attr();
 		kwargs...,
 	)
-		# The caller's typed axis mappings are widened first
-		# (`_widen_typed_entries!`).
-		prefix = $(Dict(:update_xaxes! => "xaxis", :update_yaxes! => "yaxis", :update_polars! => "polar"))
-		haskey(prefix, $(QuoteNode(updater))) &&
-			_widen_typed_entries!(staged.plot.layout, prefix[$(QuoteNode(updater))])
-		PlotlyBase.$updater(
+		_apply_layout_updater!(
+			PlotlyBase.$updater,
 			staged.plot.layout,
 			with;
 			kwargs...,
@@ -4639,6 +4635,22 @@ function _subplot_layout_object_merge_paths(family::Symbol)
 	throw(ArgumentError("unsupported subplot layout object family `$(family)`."))
 end
 
+# Build the selected object's prospective value on the same paths as a
+# figure-wide update. The final merge also writes into the staged cell's
+# original storage, so widen incompatible containers there before copying.
+# The grid alone owns the domain.
+function _subplot_updated_object(layout::Layout, key::Symbol, family::Symbol, updater, with, kwargs)
+	verb = nameof(updater)
+	update = _layout_object_update(with, kwargs, verb)
+	pop!(update.fields, :domain, nothing)
+	_widen_setter_paths!(layout.fields, _setter_write_paths(key, update), update)
+	existing = get(layout.fields, key, nothing)
+	temporary = Layout()
+	temporary.fields[family] = existing === nothing ? attr() : deepcopy(existing)
+	_apply_plotlybase_setter!(temporary, family, update, verb; drop_nothing = false)
+	return temporary.fields[family]
+end
+
 function _subplot_layout_object_update_impl!(
 	sf::SubplotFigure,
 	updater::Function,
@@ -4676,17 +4688,11 @@ function _subplot_layout_object_update_impl!(
 		key = family === :xaxis ? target.xkey : target.ykey
 	end
 	layout = p.layout
-	# Run PlotlyBase's own updater on a scratch layout holding only this cell's
-	# object, so `with`, `kwargs` and underscore paths (`title_text=...`) mean
-	# exactly what they mean for the figure-wide update.
-	temporary = Layout()
-	existing = get(layout.fields, key, nothing)
-	temporary.fields[family] = existing === nothing ? attr() : deepcopy(existing)
-	updater(temporary, with; kwargs...)
+	updated = _subplot_updated_object(layout, key, family, updater, with, kwargs)
 	_merge_layout_attr!(
 		layout,
 		key,
-		get(temporary.fields, family, nothing);
+		updated;
 		drop_keys = (:domain,),
 		deep_merge_paths = _subplot_layout_object_merge_paths(family),
 		mutate_builtin_target = true,
@@ -7860,20 +7866,21 @@ function _subplot_geographic_update_impl!(
 	r, c = _resolve_subplot_cell(sf; row = row, col = col, who = who)
 	key = _subplot_geographic_layout_key(sf, r, c, kind; who = who)
 	layout = _plot_layout(sf.fig)
-	temporary = Layout()
-	existing = get(layout.fields, key, nothing)
-	# A `nothing` cell root (e.g. after `relayout!(sf; geo2 = nothing)`) is
-	# Plotly's "all defaults"; update it like an empty object.
-	temporary.fields[kind] =
-		existing === nothing ? attr() : deepcopy(existing)
-	_subplot_name_errors(who) do
+	updated = _subplot_name_errors(who) do
+		if kind === :geo
+			return _subplot_updated_object(layout, key, kind, updater, with, kwargs)
+		end
+		# Mapbox has its own alias-preserving merge and validates the merged
+		# object. Only build the incoming attributes on the scratch layout.
+		temporary = Layout()
 		updater(temporary, with; kwargs...)
-		kind === :mapbox && _require_valid_mapbox_layouts(temporary)
+		_require_valid_mapbox_layouts(temporary)
+		return get(temporary.fields, kind, nothing)
 	end
 	_merge_layout_attr!(
 		layout,
 		key,
-		get(temporary.fields, kind, nothing);
+		updated;
 		drop_keys = (:domain,),
 		deep_merge_paths =
 			kind === :geo ?

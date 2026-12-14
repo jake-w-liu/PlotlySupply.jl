@@ -686,6 +686,77 @@ end
     @test plot(scatter(x = [1, 2], y = [2, 1]); sync = false) isa Plot
 end
 
+@testset "typed attribute mappings in setters and layout updaters" begin
+    for write! in (p -> relayout!(p; xaxis_title_font_size = 11),
+            p -> relayout!(p, Dict("xaxis.title.font.size" => 11)),
+            p -> update_xaxes!(p; title_font_size = 11))
+        # A Dict accepting Symbol keys can still hold the String spelling.
+        # A second JSON "title" would overwrite the caller's text.
+        p = plot()
+        given = Dict{Any,Any}("title" => Dict{Any,Any}("text" => "keep"))
+        relayout!(p, Dict(:xaxis => given))
+        write!(p)
+        axis = p.layout[:xaxis]
+        @test count("\"title\"", _MU_PB.JSON.json(axis)) == 1
+        @test axis[:title][:text] == "keep" && axis[:title][:font][:size] == 11
+        @test given == Dict("title" => Dict("text" => "keep"))
+    end
+    for write! in (p -> restyle!(p, 1; marker_line_width = 3),
+            p -> update!(p, 1, Dict("marker.line.width" => 3)))
+        p = plot(scatter(y = [1, 2]))
+        restyle!(p, 1, Dict(:marker => Dict{Any,Any}("line" => Dict("color" => "red"))))
+        write!(p)
+        @test p.data[1][:marker][:line] == Dict{Symbol,Any}(:color => "red", :width => 3)
+        @test count("\"line\"", _MU_PB.JSON.json(p.data[1][:marker])) == 1
+    end
+
+    # Whole-figure and single-cell changes take the same paths, including
+    # legacy scalar titles, typed nested values and numbered layout keys.
+    for (kind, key, updater!, given, kw, check) in (
+            ("xy", :xaxis, update_xaxes!, Dict("title" => "Distance"), (title_font_size = 9,),
+                a -> a[:title][:text] == "Distance" && a[:title][:font][:size] == 9),
+            ("xy", :yaxis, update_yaxes!, Dict(:nticks => 5), (showgrid = true,),
+                a -> a[:showgrid] === true && a[:nticks] === 5),
+            ("polar", :polar, update_polars!, Dict(:radialaxis => Dict(:range => [0, 5])), (radialaxis_title_text = "r",),
+                a -> a[:radialaxis][:range] == [0, 5] && a[:radialaxis][:title][:text] == "r"),
+            ("scene", :scene, update_scenes!, Dict(:xaxis => Dict(:showgrid => true)), (xaxis_title_text = "x",),
+                a -> a[:xaxis][:showgrid] === true && a[:xaxis][:title][:text] == "x"),
+            ("ternary", :ternary, update_ternaries!, Dict(:aaxis => Dict(:showgrid => true)), (aaxis_title_text = "A",),
+                a -> a[:aaxis][:showgrid] === true && a[:aaxis][:title][:text] == "A"),
+            ("geo", :geo, update_geos!, Dict(:showland => true), (projection_type = "mercator",),
+                a -> a[:showland] === true && a[:projection][:type] == "mercator"))
+        sf = subplots(1, 2; sync = false, specs = [Spec(kind = kind) Spec(kind = kind)])
+        key2 = Symbol(key, 2)
+        relayout!(sf, Dict(key => deepcopy(given), key2 => deepcopy(given)))
+        @test updater!(sf; row = 1, col = 2, kw...) === sf
+        @test check(sf.plot.layout.fields[key2]) && (sf.current_row, sf.current_col) == (1, 2)
+        @test _MU_PB.JSON.json(sf.plot.layout.fields[key]) == _MU_PB.JSON.json(given)
+        @test updater!(sf.fig; kw...) === sf.fig
+        @test all(k -> check(sf.plot.layout.fields[k]), (key, key2))
+    end
+    p = plot()
+    with = attr(title = "Position")
+    update_xaxes!(p, with; title_font_size = 10, labelalias = Dict("a" => "A"))
+    @test with[:title] == "Position" && p.layout[:xaxis][:title][:text] == "Position"
+    @test p.layout[:xaxis][:title][:font][:size] == 10
+    update_xaxes!(p; title = Dict("text" => "x"))
+    @test p.layout[:xaxis][:title][:text] == "x" && p.layout[:xaxis][:title][:font][:size] == 10
+    @test p.layout[:xaxis][:labelalias] == Dict("a" => "A")
+    relayout!(p, Dict(:xaxis2 => Dict(:tickfont => 7)))
+    @test _mu_atomic(p, () -> update_xaxes!(p; tickfont_color = "red"), "tickfont")
+
+    sp, scripts = _mu_syncplot(plot())
+    try
+        relayout!(sp, Dict(:scene => Dict("xaxis" => Dict("title" => "x"))))
+        @test update_scenes!(sp; xaxis_title_font_size = 9) === sp
+        @test length(scripts) == 2
+        title = sp.plot.layout[:scene][:xaxis][:title]
+        @test title[:text] == "x" && title[:font][:size] == 9
+    finally
+        close(sp)
+    end
+end
+
 @testset "layout updaters" begin
     for (updater!, field) in (update_geos! => :geo, update_mapboxes! => :mapbox, update_scenes! => :scene, update_ternaries! => :ternary,
             update_annotations! => :annotations, update_shapes! => :shapes, update_images! => :images)
