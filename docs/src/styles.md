@@ -37,6 +37,14 @@ own placement otherwise (`:default`, `:publication`); a number sets the gap in
 em, `nothing` always keeps plotly's placement, and a `title_standoff` you set
 wins.
 
+The browser draws text in the first installed face in a font list. For
+consistent spacing, install the journal font on the export machine or name
+a fallback, for example `set_fonts!(fig; family = "Arial, Liberation Sans, DejaVu Sans, sans-serif")`.
+The layout reserves room for the named alternatives. If all are missing,
+the system may choose a wider face that makes tick labels turn and crowd a
+title or colorbar. Check the export at its final size. If the labels still
+overlap, increase the figure height or set a tick angle with `xticks!`.
+
 ```julia
 using PlotlySupply
 

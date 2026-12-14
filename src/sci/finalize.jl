@@ -7362,7 +7362,7 @@ end
 # A vertical bar's end title normally starts at the left of the colour
 # strip. A long title above adjacent bars can run outside the page when
 # plotly caps the margin or draws a wider plot than estimated. Centre it
-# over its strip, keeping clear of the preceding title. At the bottom,
+# over its strip, fitting the row from the right edge in. At the bottom,
 # use the strip and labels to move a short title away from x ticks
 # that turn towards it. Work from the bar, never from the previous shift,
 # so resizing or removing a neighbour restores the ordinary alignment.
@@ -7382,14 +7382,13 @@ function _fin_align_bar_titles(plan, base)
 		(area !== nothing && area.kind === :xy && !area.frozen) || continue
 		vertical(item) = _fin_bar_vertical(item.bar) && haskey(plan.bar_items, _room_bar_key(item))
 		multiple = count(vertical, items) > 1
-		previous = area.final[1][1] * plan.Wp
-		for item in items
-			(vertical(item) && !item.inset) || continue
-			if item.title === nothing
-				# A native title may use all of its bar's slot.
-				_cbar_title_text(item.bar) === nothing || (previous = Inf)
-				continue
-			end
+		# At the minimum plot width the capped left margin can be much
+		# smaller than the y labels that plotly will actually draw.
+		left = max(plan.margins.l, area.own[:left] + _ROOM_GAP)
+		right = plan.W - left
+		for j in reverse(eachindex(items))
+			item = items[j]
+			(vertical(item) && !item.inset && item.title !== nothing) || continue
 			owner = _cbar_title_owner(item.title)
 			top = haskey(positions, owner * ":top")
 			i = get(positions, owner * (top ? ":top" : ":bottom"), 0)
@@ -7405,15 +7404,27 @@ function _fin_align_bar_titles(plan, base)
 			shift = pad
 			if top
 				strip = _cbar_real(item.bar, :thickness, _CBAR_DEFAULT_THICKNESS)
-				if multiple && width > strip && area.own[:top] == 0
-					available = max(0.0, x * plan.Wp + pad - previous - _ROOM_GAP)
-					shift -= min((width - strip) / 2, available)
+				# A native title on the left may use its whole slot.
+				free = j == 1 || _cbar_title_text(items[j - 1].bar) === nothing
+				if multiple && area.own[:top] == 0 && free
+					# Cover a wider fallback face without changing the
+					# plot size. At the left edge the title may also use
+					# the space above the y labels.
+					fallback = _text_extent_over((_TEXT_FAMILY_DEFAULT,), text, size, false)[1]
+					width = max(width, fallback + _TEXT_ANNOTATION_FRAME)
+					start = x * plan.Wp + pad
+					edge = area.final[1][1] * plan.Wp
+					edge == 0 && (edge -= max(0.0, area.own[:left] - _FIN_AUTOMARGIN_EXTRA))
+					available = max(0.0, start - edge - _ROOM_GAP)
+					shift -= clamp(max((width - strip) / 2, start + width + _ROOM_GAP - right), 0.0, available)
 				end
-				previous = x * plan.Wp + shift + width
+				right = x * plan.Wp + shift
 			elseif area.own[:bottom] > 0
 				len = _room_span(area.final[1]) * plan.Wp
 				angle, label, font = _fin_x_label_angle(plan.layout, area.key, plan.accs, len)
-				if angle > 0
+				# A level label reaching the strip can turn towards the
+				# bar in a wider fallback face. Keep its slot free too.
+				if angle > 0 || (angle == 0 && label / 2 + _ROOM_GAP > pad)
 					body = _fin_bar_width(plan.layout, item, plan.Hp; with_title = false) - pad
 					# At a shallow turn a label on the end tick can reach
 					# past the middle of the strip. Use as much of the slot

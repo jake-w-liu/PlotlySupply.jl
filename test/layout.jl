@@ -721,13 +721,19 @@ end
         figsize!(fig, 205, 250)
         plan = _LY._room_plan(fig)
         # The widest adjacent pair, 1×10⁻⁴ and 1.5×10⁻⁴, turns in Verdana.
-        # An explicit face here names the planner's metrics. The renderer
-        # may use a substitute, so check clearance on the actual export too.
+        # These are the metrics for each named face, independent of the
+        # fonts on the machine running the tests.
         angle, _, _ = _LY._fin_x_label_angle(_lplot(fig).layout, :xaxis, plan.accs, plan.Wp)
         @test angle == (family == "Verdana" ? 30 : 0)
-        boxes = _svg_boxes(fig, Dict("title" => "g.g-xtitle", "bar" => "g.colorbar rect.cbfill"))
-        @test only(boxes["title"])[4] < only(boxes["bar"])[2]
-        @test _settled(fig)
+        # Give the renderer a measured fallback on hosts without either
+        # face. At 240 px even the wider fallback fits without turning.
+        set_fonts!(fig; family = family * ", DejaVu Sans, sans-serif")
+        for width in (205, 240)
+            figsize!(fig, width, 250)
+            boxes = _svg_boxes(fig, Dict("title" => "g.g-xtitle", "bar" => "g.colorbar rect.cbfill"))
+            @test only(boxes["title"])[4] < only(boxes["bar"])[2]
+            @test _settled(fig)
+        end
     end
 end
 
@@ -1007,31 +1013,42 @@ end
     # edge at a journal width, including when the plot reached its minimum.
     title = "power density (W/m\$^2\$)"
     sel = Dict("note" => "g.annotation .annotation-text-math-group", "tick" => "g.xtick text")
-    for style in (:ieee, :aip)
-        crowded = style === :aip
+    for (style, first_title, ylabel) in ((:ieee, "\$|E|\$", ""),
+            (:aip, title, "normalised transmitted power through the device (a.u.)"),
+            (:aps, "\$|J|\$", "y"))
+        crowded = style !== :ieee
         x = crowded ? collect(100.0:100:2800) : collect(1.0:13)
         y = crowded ? collect(1.0:10) : collect(1.0:27)
         z = [crowded ? (i / 100 * j) % 100 + 0.5 : 2 + sin(i) * cos(j / 3) for i in x, j in y]
         f = with_style(style) do
-            g = plot_heatmap(x, y, z; colorbar_title = crowded ? title : "\$|E|\$",
-                ylabel = crowded ? "normalised transmitted power through the device (a.u.)" : "")
+            g = plot_heatmap(x, y, z; colorbar_title = first_title, ylabel)
             plot_contour!(g, x, y, z .^ 2; coloring = "lines", colorbar_title = title)
             g
         end
+        # Even a short title must leave its neighbour space to move left.
+        style === :aps && figsize!(f, 510, 280)
         notes = _svg_boxes(f, sel)["note"]
         @test length(notes) == 2
         @test notes[1][3] < notes[2][1] < notes[2][3] <= _lay(f)[:width]
         @test _settled(f)
+        if style === :aip
+            set_fonts!(f; family = "Verdana, DejaVu Sans, sans-serif")
+            wide = _svg_boxes(f, sel)["note"]
+            @test length(wide) == 2
+            @test 0 <= wide[1][1] < wide[1][3] < wide[2][1] < wide[2][3] <= _lay(f)[:width]
+            @test _settled(f)
+        end
         deletetraces!(f, 2)
         @test _settled(f)
     end
     x = collect(range(5e3, 1.7e5; length = 14))
     y = collect(1.0:22)
     z = [Float64((i + j) % 11 * 100) for i in eachindex(x), j in eachindex(y)]
-    for (style, math) in ((:aps, "\$\\frac{P}{P_0}\$"), (:elsevier, "\$\\log_{10} I\$"))
+    for (style, math, width) in ((:aps, "\$\\frac{P}{P_0}\$", 230),
+                                (:elsevier, "\$\\log_{10} I\$", 230), (:aps, "\$\\log_{10} I\$", 285))
         f = with_style(() -> plot_heatmap(x, y, z; xlabel = "x", ylabel = "amplitude (V)"), style)
         colorbar!(f; title = math, title_side = :bottom)
-        figsize!(f, 230, 240)
+        figsize!(f, width, 240)
         for angle in (nothing, 30, -30, 0)
             angle === nothing || xticks!(f; angle)
             b = _svg_boxes(f, sel)
