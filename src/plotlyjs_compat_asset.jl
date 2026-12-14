@@ -326,6 +326,70 @@ return(""" * _SETTLE_SUBPLOT_LAYERS_JS * raw""")(k,i).then(function(redraws){if(
 try{i.purge(k)}catch(e2){}
 if(k.parentNode)k.parentNode.removeChild(k);
 throw err})}).then(C)"""
+# A system missing the requested faces can substitute much wider labels
+# (156 px in Times, 200 px in the fallback serif at 8 pt). A margin redraw
+# then keeps plotly's automatic 90 degree turn, even when the labels run
+# off the page. For a single category axis with a free right margin, try
+# an intermediate angle only if the drawn labels actually cross the edge.
+# At 90 degrees their screen height is the unrotated width, and their
+# reach to the right of the tick is the ascent above the rotation centre.
+const _FIT_CLIPPED_CATEGORIES_JS = raw"""function (gd) {
+  var f = gd._fullLayout, x = f.xaxis, y = f.yaxis, size = f._size, axis = gd.layout.xaxis || {};
+  if (!x || !y || x.type !== 'category' || x.tickangle !== 'auto' || axis.autotickangles ||
+      x.side !== 'bottom' || y.side !== 'left' || !x.automargin || !f.margin.autoexpand ||
+      !x.autotickangles || x.autotickangles.join() !== '0,30,90' || f.showlegend ||
+      x.scaleanchor || y.scaleanchor || x._length !== size.w || y._length !== size.h ||
+      !f._plots || !f._plots.xy || Object.keys(f._plots).length !== 1) return;
+  var labels = gd.querySelectorAll('g.xtick text');
+  if (labels.length < 2 || !/rotate\(90,/.test(labels[0].getAttribute('transform'))) return;
+  var paper = f._paper.node().getBoundingClientRect();
+  if (!paper.height) return;
+  var scale = f.height / paper.height, clipped = false, h = 0, w = 0, start = 0, rise = 0;
+  var spacing = 1, last = 0, i;
+  for (i = 0; i < labels.length; i++) {
+    var tick = labels[i], box = tick.getBoundingClientRect();
+    var pos = tick.__data__ && x.c2p(tick.__data__.x) / size.w;
+    if (!(pos >= 0 && pos <= 1)) return;
+    if ((box.bottom - paper.bottom) * scale > 0.5) clipped = true;
+    rise = Math.max(rise, (box.right - paper.left) * scale - size.l - pos * size.w);
+    start = Math.max(start, (box.top - paper.bottom) * scale + size.b);
+    h = Math.max(h, box.width * scale);
+    w = Math.max(w, box.height * scale);
+    if (i) spacing = Math.min(spacing, pos - last);
+    last = pos;
+  }
+  if (!clipped || !(spacing > 0 && last > 0)) return;
+  var reserved = 0, notes = gd.layout.annotations || [], title = gd.querySelector('g.g-xtitle');
+  var gaps = f.meta && f.meta['plotlysupply:titlegap'], gap = gaps && gaps.xaxis;
+  if (title) reserved = title.getBoundingClientRect().height * scale +
+    (gap && gap[0] === x.title.standoff ? gap[1] : x.title.standoff || x.tickfont.size);
+  // Keep the figure captions at their figure fractions, as in _lt_place_figure_annotations!.
+  for (i = 0; i < notes.length; i++) {
+    var note = notes[i], name = String(note.name || '').split(':');
+    if (name[0] !== 'plotlysupply' || name[1] !== 'figure' || name.length !== 6 ||
+        +name[3] !== 0 || note.yanchor !== 'bottom' || note.showarrow) return;
+    var node = gd.querySelector('g.annotation[data-index="' + i + '"]');
+    if (node) reserved += node.getBoundingClientRect().height * scale + Math.max(0, +name[5]) + 4;
+  }
+  // The last label must fit to the right, neighbours need one pixel of
+  // separation normal to the baseline, and the row must fit below the plot.
+  for (var angle = 1; angle < 90; angle++) {
+    var sin = Math.sin(angle * Math.PI / 180), cos = Math.cos(angle * Math.PI / 180);
+    var depth = start + w * sin + h * cos, reach = w * cos + rise * sin;
+    var width = Math.min(size.w, Math.floor((f.width - size.l - reach - 2) / last));
+    if (width < f.minreducedwidth || width * spacing * sin < h + 1 || reserved + depth > size.b) continue;
+    var m = {l: size.l, r: f.width - size.l - width, t: size.t, b: size.b, autoexpand: false};
+    var layout = Object.assign({}, gd.layout, {xaxis: Object.assign({}, axis, {tickangle: angle, automargin: false}),
+      margin: Object.assign({}, gd.layout.margin, m)});
+    if (notes.length) layout.annotations = notes.map(function (a) {
+      var parts = a.name.split(':'), b = Object.assign({}, a);
+      if (parts[2] !== '-') b.xshift = +parts[2] * (m.l + m.r) - m.l + +parts[4];
+      b.yshift = -m.b + +parts[5];
+      return b;
+    });
+    return layout;
+  }
+}"""
 # On screen: pages that set `window.__plotlysupplyRealignLayers = true` (the
 # live window, saved HTML) end every `_doPlot` by running `layoutStyles` again
 # when a data layer is misplaced. With the pushed margins applied it moves every
@@ -337,10 +401,21 @@ throw err})}).then(C)"""
 # stayed 1 px off). Every redraw is checked, also those an auto-margin push
 # starts, which emit no `plotly_afterplot`. The export window does not opt in
 # and Plotly.toImage's copy (`_exportedPlot`) is skipped: exports keep their
-# settle step.
+# settle step. Both paths perform the clipped-label check. The extra draw
+# uses a private layout with an explicit angle, so it cannot repeat. Plotly
+# reads it synchronously in supplyDefaults. Restore the user's layout for
+# subsequent edits and resizes. Count the draw like a margin redraw so it
+# emits only one afterplot event.
 const _PLOTLYJS_REALIGN_LAYERS_SEAM =
 	raw"""f.reselect,f.doAutoMargin,f.previousPromises);var C=o.syncOrAsync(S,t)"""
 const _PLOTLYJS_REALIGN_LAYERS_REPLACEMENT = raw"""f.reselect,f.doAutoMargin,f.previousPromises,function(gd){
+var fit=(""" * _FIT_CLIPPED_CATEGORIES_JS * raw""")(gd);
+if(fit){
+  var saved=gd.layout,full=gd._fullLayout;
+  full._redrawFromAutoMarginCount=(full._redrawFromAutoMarginCount||0)+1;
+  gd.layout=fit;
+  try{return e._doPlot(gd)}finally{gd.layout=saved}
+}
 if(typeof window==="undefined"||window.__plotlysupplyRealignLayers!==true||gd._context._exportedPlot)return;
 if((""" * _SUBPLOT_LAYERS_MISPLACED_JS * raw""")(gd).length)return k.layoutStyles(gd)});var C=o.syncOrAsync(S,t)"""
 const _PLOTLYJS_COMPAT_TRANSFORMS = (

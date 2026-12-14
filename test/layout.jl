@@ -641,6 +641,23 @@ end
     boxes = _svg_boxes(auto, sel)
     @test length(boxes["note"]) == 1 && clear(boxes, "note", "tick") && clear(boxes, "note", "title")
     @test _settled(auto)
+
+    # A 200 px wide category (also seen with a substituted serif on Linux)
+    # runs off this 252 px page at plotly's automatic 90 degree turn. An
+    # intermediate angle fits the ticks, title and caption at the same size.
+    set_fonts!(auto; family = "Verdana, DejaVu Sans, sans-serif")
+    before = _json(auto)
+    wide = _svg_boxes(auto, sel)
+    @test length(wide["tick"]) == length(cats)
+    @test all(b -> 0 <= b[1] < b[3] <= 336 && 0 <= b[2] < b[4] <= 252, wide["tick"])
+    @test maximum(b -> b[4], wide["tick"]) < only(wide["title"])[2] < only(wide["title"])[4] < only(wide["note"])[2]
+    @test _json(auto) == before && _settled(auto)
+    # An explicit angle belongs to the caller, also when it reaches beyond
+    # the page. A vertical label's box is much taller than it is wide.
+    xticks!(auto; angle = 90)
+    upright = _svg_boxes(auto, sel)
+    @test length(upright["tick"]) == length(cats)
+    @test all(b -> b[4] - b[2] > 5 * (b[3] - b[1]), upright["tick"])
 end
 
 @testset "Turned x tick labels are counted as deep as plotly.js draws them" begin
