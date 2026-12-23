@@ -514,7 +514,7 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
   lists the supported ones (an `ErrorException` in 1.x).
 - An unwritable destination directory raises an `ArgumentError` before
   rendering.
-- HTML export embeds plotly.js (about 4.5 MB per file) instead of loading it
+- HTML export embeds plotly.js (about 4.8 MB per file) instead of loading it
   from a CDN; MathJax still comes from its CDN, and only a figure with math
   (a `\$...\$` pair) gets the MathJax tag (1.x wrote it into every file).
 
@@ -539,9 +539,10 @@ savefig(fig, "default.png"; width = 700, height = 500)
 - `get_default_template()` may return a `PlotlyBase.Template`.
 - `set_template!(fig, name; kwargs...)` with keywords raises an
   `ArgumentError`.
-- `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts only the MathJax 2.7 SVG fonts
-  (`TeX`, `STIX-Web`, `Asana-Math`, `Neo-Euler`, `Gyre-Pagella`,
-  `Gyre-Termes`, `Latin-Modern`).
+- `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts the math fonts of
+  [`set_default_mathtext!`](@ref): `Latin-Modern`, `TeX`, `STIX-Web` and
+  `Asana-Math`. `Gyre-Termes` and `Gyre-Pagella` are replaced by `STIX-Web` and
+  `Asana-Math`, with a warning.
 - New polar plots put the radial tick labels at 22.5° with at most 6 ticks
   (`rlabel_angle` changes the angle).
 

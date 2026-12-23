@@ -72,9 +72,7 @@ const _CBAR_ROOT_TRACE_TYPES = (
 	"volume",
 	"isosurface",
 	"choropleth",
-	"choroplethmapbox",
 	"choroplethmap",
-	"densitymapbox",
 	"densitymap",
 )
 const _CBAR_CONTOUR_TYPES = ("contour", "contourcarpet", "histogram2dcontour")
@@ -779,7 +777,7 @@ function _cbar_find_title_annotation(p::Plot, key::AbstractString)
 		side in _CBAR_TITLE_SIDES || continue
 		text = _cmn_mapping_get(item, :text)
 		text isa AbstractString || continue
-		return (text = String(text), side = side)
+		return (text = String(text), side = side, font = _cmn_mapping_get(item, :font))
 	end
 	return nothing
 end
@@ -845,6 +843,21 @@ function _cbar_span(position::Float64, len::Float64, anchor::String)
 	anchor in ("middle", "center") && return (position - len / 2, position + len / 2)
 	anchor in ("top", "right") && return (position - len, position)
 	return (position, position + len)
+end
+
+# The font a title of `bar` was given, or `nothing`.
+_cbar_title_font(bar::AbstractDict) = _cmn_mapping_get(get(bar, :title, nothing), :font)
+
+# Removes the title of `bar` but keeps the font set for it: a later title,
+# plain or math, takes it again.
+function _cbar_drop_title!(bar::Dict{Symbol,Any})
+	font = _cbar_title_font(bar)
+	if font === nothing
+		delete!(bar, :title)
+	else
+		bar[:title] = _cbar_attr(Dict{Symbol,Any}(:font => font))
+	end
+	return nothing
 end
 
 function _cbar_title_annotation(name::String, text::String, side::Symbol, g)
@@ -914,13 +927,14 @@ function _cbar_upsert_title_annotation!(
 	text::AbstractString,
 	side::Symbol,
 	geometry,
+	font,
 )
 	owner = _cbar_title_owner(key)
 	kept = _cbar_annotations_without(p, owner)
-	push!(
-		kept,
-		_cbar_title_annotation(owner * ":" * String(side), String(text), side, geometry),
-	)
+	annotation = _symbol_dict(_cbar_title_annotation(owner * ":" * String(side), String(text), side, geometry))
+	# Without a size it gets that of a plain title (`_fin_size_cbar_titles`).
+	font === nothing || (annotation[:font] = _cbar_attr(_symbol_dict(font)))
+	push!(kept, _cbar_attr(annotation))
 	p.layout.fields[:annotations] = kept
 	return nothing
 end
@@ -938,9 +952,10 @@ function _cbar_convert_math_titles!(p::Plot, indices, coloraxes)
 		geometry = _cbar_geometry(p, bar, _cbar_slot_range(trace, slot))
 		geometry === nothing && continue
 		side = _cbar_title_side(bar)
-		delete!(bar, :title)
+		font = _cbar_title_font(bar)
+		_cbar_drop_title!(bar)
 		_cbar_set_slot_bar!(trace, slot, bar)
-		_cbar_upsert_title_annotation!(p, _cbar_claim_title_key!(p, index), text, side, geometry)
+		_cbar_upsert_title_annotation!(p, _cbar_claim_title_key!(p, index), text, side, geometry, font)
 	end
 	for id in coloraxes
 		key = Symbol(id)
@@ -953,9 +968,10 @@ function _cbar_convert_math_titles!(p::Plot, indices, coloraxes)
 		geometry = _cbar_geometry(p, bar, _cbar_coloraxis_range(p, id))
 		geometry === nothing && continue
 		side = _cbar_title_side(bar)
-		delete!(bar, :title)
+		font = _cbar_title_font(bar)
+		_cbar_drop_title!(bar)
 		_cbar_store_coloraxis!(p, id, _symbol_dict(axis), bar)
-		_cbar_upsert_title_annotation!(p, id, text, side, geometry)
+		_cbar_upsert_title_annotation!(p, id, text, side, geometry, font)
 	end
 	return nothing
 end
@@ -1185,9 +1201,10 @@ function _cbar_apply_title!(
 			_cbar_geometry(p, bar, range) :
 			nothing
 		if geometry !== nothing
-			delete!(bar, :title)
+			font = _cbar_title_font(bar)
+			_cbar_drop_title!(bar)
 			owner = index > 0 ? _cbar_claim_title_key!(p, index) : key
-			_cbar_upsert_title_annotation!(p, owner, title, title_side, geometry)
+			_cbar_upsert_title_annotation!(p, owner, title, title_side, geometry, font)
 		else
 			existing = get(bar, :title, nothing)
 			fields = existing isa AbstractString ?
@@ -1214,7 +1231,7 @@ function _cbar_apply_title!(
 		fields[:side] = String(found.side)
 		bar[:title] = _cbar_attr(fields)
 	else
-		_cbar_upsert_title_annotation!(p, owner, found.text, found.side, geometry)
+		_cbar_upsert_title_annotation!(p, owner, found.text, found.side, geometry, found.font)
 	end
 	return nothing
 end
@@ -1867,6 +1884,8 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 				thinned && key === :nticks && continue
 				settings[key] = value
 			end
+			font = _cbar_title_font(bar)
+			font === nothing || (settings[:title] = _cbar_attr(Dict{Symbol,Any}(:font => font)))
 			first_bar = false
 		end
 	end

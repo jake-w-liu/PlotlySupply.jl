@@ -26,9 +26,11 @@ Rules:
   keep their HTML (`<b>`, `<sub>`, ...).
 - 3-D scene axis titles and tick labels cannot be typeset (WebGL): their
   `$...$` is converted to Unicode and HTML.
-- Math is typeset by MathJax 2.7.9 from a CDN, so math labels need network
-  access in windows and exports (geo maps need network for their topology,
-  see [Export](export.md)).
+- Math is typeset by MathJax 4.1.3, which is downloaded once, with the first
+  math label. After that math labels work offline (geo maps need network for
+  their topology, see [Export](export.md)).
+- `\text{...}` inside math reads its content as LaTeX does: `\%`, `~`, quotes
+  and `\textit{...}` work. Text outside the `$...$` prints as typed.
 
 ```julia
 mathtext("cost \\\$5 per unit")      # literal dollar sign
@@ -40,16 +42,20 @@ except that a newline still becomes `<br>`.
 
 ## Math size and font
 
-[`set_default_mathtext!`](@ref) sets the MathJax size switch for labels with
-math (`size = "\\large"`, ...), the MathJax font (`font = "TeX"`,
-`"STIX-Web"`, `"Latin-Modern"` (default), ...), and whether the text parts of
-a math label use the figure's font (`inherit_text_font = true`). Every call
-replaces all settings; `set_default_mathtext!()` restores the defaults.
-No built-in style sets a size switch: with `inherit_text_font` on (below)
-MathJax scales the math to the x-height of the label's font, so math and text
-of one label match. Without it, MathJax math renders at about 0.8 of the
-height of plain text of the same font size, and `size = "\\large"` brings
-the two close.
+[`set_default_mathtext!`](@ref) sets a TeX size switch for labels with math
+(`size = "\\large"`, ...), the math font, and whether the text parts of a math
+label use the figure's font (`inherit_text_font = true`). Every call replaces
+all settings; `set_default_mathtext!()` restores the defaults.
+
+| `font` | drawn with | suits |
+|---|---|---|
+| `"Latin-Modern"` (default), `"TeX"` | New Computer Modern | LaTeX's own look |
+| `"STIX-Web"` | STIX Two Math | Times |
+| `"Asana-Math"` | Asana Math | Palatino |
+
+Math is always scaled to the x-height of the label's font, so math and plain
+text of one figure have the same size, and a label with math takes the same
+line as a plain one. No built-in style sets a size switch.
 
 Under a style whose font is a serif or sans text face (the journal presets,
 `:publication`) `inherit_text_font` is on by default: the text part of a
@@ -60,7 +66,7 @@ and the math italics come from the math font. You no longer have to call
 `set_default_mathtext!(true; inherit_text_font = true)` yourself.
 
 ```julia
-set_default_mathtext!(true; size = "\\large", font = "TeX", inherit_text_font = true)
+set_default_mathtext!(true; size = "\\large", font = "STIX-Web", inherit_text_font = true)
 fig = plot_scatter(1:3, [1, 4, 9]; xlabel = "Contrast \$\\lambda\$")
 set_default_mathtext!()
 get_default_mathtext()

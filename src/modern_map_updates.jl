@@ -1,6 +1,4 @@
-# PlotlyBase's layout-updater registry predates `layout.map`.  Keep this
-# updater package-owned so adding MapLibre support does not mutate or replace
-# methods in the dependency.
+# `update_maps!`: PlotlyBase's layout updaters have no `layout.map` member.
 
 const _MAP_NESTED_UPDATE_KEYS = (:center, :bounds)
 

@@ -1133,53 +1133,6 @@ function _svg_canonical_elements(svg::String)::String
 	return svg[1:head_end] * sorted
 end
 
-const _MATHJAX_GLYPH_DEFS = r"<defs id=\"MathJax_SVG_glyphs\">(.*?)</defs>"s
-const _MATHJAX_GLYPH_PATH = r"<path\b[^>]*?\bid=\"([^\"]+)\"[^>]*?/>"
-
-"""
-	_svg_merge_mathjax_glyphs(svg::String) -> String
-
-plotly.js copies MathJax's whole session glyph cache into every math label of
-an exported SVG: `<defs id="MathJax_SVG_glyphs">` and each glyph id appear once
-per label (duplicate ids, invalid XML), and glyphs of figures exported earlier
-in the session are carried along (the file depends on the session). Keep one
-glyph definitions block, at the first one's place, holding each glyph the file
-refers to (`href="#id"`) once, in id order. An SVG without MathJax glyphs is
-returned unchanged; a referenced glyph no block defines is left as it is.
-"""
-function _svg_merge_mathjax_glyphs(svg::String)::String
-	blocks = collect(eachmatch(_MATHJAX_GLYPH_DEFS, svg))
-	isempty(blocks) && return svg
-	glyphs = Dict{String,String}()
-	for block in blocks, m in eachmatch(_MATHJAX_GLYPH_PATH, block.captures[1])
-		get!(glyphs, String(m.captures[1]), String(m.match))
-	end
-	# References from outside the glyph blocks (a glyph path does not refer
-	# to other glyphs).
-	out = IOBuffer()
-	cursor = 1
-	for block in blocks
-		write(out, SubString(svg, cursor, prevind(svg, block.offset)))
-		cursor = block.offset + ncodeunits(block.match)
-	end
-	write(out, SubString(svg, cursor))
-	rest = String(take!(out))
-	used = Set{String}()
-	for m in eachmatch(r"href=\"#([^\"]+)\"", rest)
-		haskey(glyphs, m.captures[1]) && push!(used, String(m.captures[1]))
-	end
-	merged = "<defs id=\"MathJax_SVG_glyphs\">" * join(glyphs[id] for id in sort!(collect(used))) * "</defs>"
-	result = IOBuffer()
-	cursor = 1
-	for (k, block) in enumerate(blocks)
-		write(result, SubString(svg, cursor, prevind(svg, block.offset)))
-		k == 1 && write(result, merged)
-		cursor = block.offset + ncodeunits(block.match)
-	end
-	write(result, SubString(svg, cursor))
-	return String(take!(result))
-end
-
 # A length for an SVG attribute: plain decimal, at most 6 decimals (1e-6 of a
 # unit; floating-point noise such as 8.299999999999999 cm prints as 8.3).
 # Export sizes are at least 1 px (0.0104 in) and finite, so Julia's shortest

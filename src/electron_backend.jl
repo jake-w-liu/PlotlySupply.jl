@@ -1,4 +1,4 @@
-const _PLOTLYJS_VERSION = "2.35.2"
+const _PLOTLYJS_VERSION = "4.4.0"
 const _PLOTLY_CDN_URL =
 	"https://cdn.plot.ly/plotly-$(_PLOTLYJS_VERSION).min.js"
 const _PLOTLYJS_ARTIFACT_RELATIVE_PATH =
@@ -388,7 +388,6 @@ function _syncplot_html(
 	autoplay::Bool,
 	timeout_s::Float64,
 	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	mathjax::NamedTuple{(:font, :inherit_text_font)} = _mathjax_page_config(),
 )
 	plotlyjs_uri = _plotlyjs_render_asset_uri()
 	divid_js = _json_js(divid)
@@ -404,14 +403,8 @@ function _syncplot_html(
 	# (`_export_window_html`), and as there it is loaded only to draw math:
 	# the render below waits for it when the model has math
 	# (`_write_syncplot_model`), within its deadline, and so does an update
-	# that draws math (`_with_live_mathjax`). A parser-blocking load made
-	# every window, with math or not, wait for the CDN, and opening a window
-	# holds the Electron connection that exports share.
-	mathjax_head = _mathjax_config_script(
-		mathjax.font;
-		inherit_text_font = mathjax.inherit_text_font,
-	) * "\n" * _mathjax_lazy_loader_script()
-	mathjax_wait_js = _json_js(" while loading MathJax from $(_MATHJAX_CDN_URL)")
+	# that draws math (`_with_live_mathjax`).
+	mathjax_head = _mathjax_loader_html()
 
 	return """
 <!doctype html>
@@ -506,15 +499,15 @@ $mathjax_head
         const div = document.getElementById($divid_js);
         if (!div) throw new Error("SyncPlot plot div was not found");
         const model = window.__plotlysupply_model;
-        const math = window.__plotlysupply_model_math === true;
+        const math = window.__plotlysupply_model_math;
         window.__plotlysupply_model = null;
         window.__plotlysupply_model_math = null;
         if (!model || typeof model !== "object") {
           throw new Error("SyncPlot model was not loaded");
         }
         if (math) {
-          waiting = $mathjax_wait_js;
-          // Fetched once the page has loaded: a script still loading delays
+          waiting = " while loading MathJax";
+          // Loaded once the page has loaded: a script still loading delays
           // the page's load event, which opening the window waits for while
           // it holds the Electron connection that exports share.
           if (document.readyState !== "complete") {
@@ -522,7 +515,7 @@ $mathjax_head
               window.addEventListener("load", resolve, {once: true});
             });
           }
-          await window.__plotlysupplyLoadMathJax();
+          await window.__plotlysupplyLoadMathJax(math);
           waiting = "";
           requireTimeRemaining();
         }
@@ -557,11 +550,11 @@ $mathjax_head
 """
 end
 
-# The model script of a live page: the figure, and whether some text of it
-# may hold math (`window.__plotlysupply_model_math`, the test the exports
-# make, `_HTML_MATH_PATTERN`: two `$` in the JSON), so the page loads MathJax
-# before it draws.
-function _write_syncplot_model(path::AbstractString, p::Plot)
+# The model script of a live page: the figure and, when some text of it may hold
+# math (the test the exports make, `_HTML_MATH_PATTERN`: two `$` in the JSON),
+# the settings with which the page loads MathJax before it draws
+# (`window.__plotlysupply_model_math`, else `null`).
+function _write_syncplot_model(path::AbstractString, p::Plot, mathjax = _mathjax_page_config())
 	open(path, "w") do io
 		write(io, "window.__plotlysupply_model = ")
 		PlotlyBase.JSON.json(
@@ -573,9 +566,9 @@ function _write_syncplot_model(path::AbstractString, p::Plot)
 		)
 		write(io, ";\n")
 	end
-	math = _file_has_math(path)
+	math = _file_has_math(path) ? _mathjax_local_settings_js(mathjax) : "null"
 	open(path, "a") do io
-		write(io, "window.__plotlysupply_model_math = ", math ? "true" : "false", ";\n")
+		write(io, "window.__plotlysupply_model_math = ", math, ";\n")
 	end
 	return nothing
 end
@@ -611,12 +604,11 @@ function _syncplot_readiness_script()
 end
 
 # MathJax configuration each live page was built with, keyed by its SyncPlot's
-# resources (weakly, so a collected SyncPlot drops its entry). MathJax 2 fixes
-# its SVG font when it starts, so a page whose configuration differs from
+# resources (weakly, so a collected SyncPlot drops its entry). MathJax takes its
+# font when it starts, so a page whose configuration differs from
 # `_mathjax_page_config()` is reloaded before its next renderer update
 # (`_ensure_renderer_mathjax_current!`). SyncPlots that were not built by
 # `_create_syncplot_window` have no entry and are never reloaded.
-const _MathJaxPageConfig = NamedTuple{(:font, :inherit_text_font),Tuple{String,Union{Nothing,Bool}}}
 const _SYNCPLOT_MATHJAX_PAGES = WeakKeyDict{_SyncPlotResources,_MathJaxPageConfig}()
 
 function _record_syncplot_mathjax!(resources::_SyncPlotResources, config)
@@ -659,11 +651,11 @@ function _ensure_renderer_mathjax_current!(sp::SyncPlot, committed_model::Plot)
 			autoplay = false,
 			timeout_s = spec.timeout_s,
 			title = spec.title,
-			mathjax = current,
 		))
 		_write_syncplot_model(
 			joinpath(tempdir, _SYNCPLOT_MODEL_FILENAME),
 			committed_model,
+			current,
 		)
 		_ec_native(() -> Base.invokelatest(() -> ec.load(window, _file_uri(index_file))), ec, _ec_window_app(window))
 		result = _ec_run(ec, window, _syncplot_readiness_script())
@@ -895,7 +887,7 @@ function _create_syncplot_window(
 		autoplay = autoplay,
 		timeout_s = timeout_s,
 	)
-	# Read (and validate) the MathJax configuration once: the page is built with
+	# Read (and validate) the MathJax configuration once: the page typesets with
 	# it and the SyncPlot records it, so a later change reloads the page.
 	mathjax = _mathjax_page_config()
 	electron_app = app === nothing ? _default_electron_app(ec) : app
@@ -905,7 +897,6 @@ function _create_syncplot_window(
 		autoplay = options.autoplay,
 		timeout_s = options.timeout_s,
 		title = options.title,
-		mathjax = mathjax,
 	)
 	readiness_js = _syncplot_readiness_script()
 
@@ -919,7 +910,7 @@ function _create_syncplot_window(
 	sp = nothing
 	try
 		write(tmpfile, html)
-		_write_syncplot_model(model_file, p)
+		_write_syncplot_model(model_file, p, mathjax)
 		file_uri = _file_uri(tmpfile)
 
 		window = _ec_native(() -> Base.invokelatest(() -> ec.Window(
@@ -1517,17 +1508,17 @@ function _run_plotlyjs_script!(
 end
 
 # A renderer script that may draw math (a `$...$` pair, `_HTML_MATH_PATTERN`)
-# first waits for the page's MathJax (`_mathjax_lazy_loader_script`), at most
-# the window's `timeout_s` after the load began; past that it draws the math
-# as TeX source. A page PlotlySupply did not build has no loader and draws at
-# once.
+# first waits for the page's MathJax (`_MATHJAX_LOADER_JS`), at most the
+# window's `timeout_s` after the load began; past that it draws the math as TeX
+# source. A page PlotlySupply did not build has no loader and draws at once.
 function _with_live_mathjax(sp::SyncPlot, js::AbstractString)
 	occursin(_HTML_MATH_PATTERN, js) || return js
 	spec = getfield(sp, :_resources).creation_spec
 	budget_ms = round(Int, 1000 * (spec === nothing ? _SYNCPLOT_STARTUP_TIMEOUT_SECONDS : spec.timeout_s))
 	expression = rstrip(c -> isspace(c) || c == ';', js)
 	return "(async function () { const load = window.__plotlysupplyLoadMathJax; " *
-		"if (typeof load === \"function\") await load($budget_ms); return await (\n$expression\n); })()"
+		"if (typeof load === \"function\") await load($(_mathjax_local_settings_js()), $budget_ms); " *
+		"return await (\n$expression\n); })()"
 end
 
 # ── Auto-refresh infrastructure ─────────────────────────────────────
@@ -1661,6 +1652,13 @@ function _check_trace_indices(who::AbstractString, p::Plot, inds; unique::Bool =
 	return nothing
 end
 
+# PlotlyBase's constructors store a trace in a `JSON.Object`, other traces hold a
+# `Dict`, and the traces of `Plot(scatter(...))` all have to be of the first kind.
+# One that joins such a figure takes over the kind of its neighbours.
+Base.convert(::Type{T}, trace::T) where {T <: GenericTrace} = trace
+Base.convert(::Type{GenericTrace{T}}, trace::GenericTrace) where {T <: AbstractDict{Symbol, Any}} =
+	GenericTrace{T}(convert(T, trace.fields))
+
 function _do_addtraces!(p::Plot, traces::AbstractTrace...)
 	push!(p.data, traces...)
 	return p
@@ -1732,7 +1730,19 @@ end
 # those elements through a caller-owned wrapper.
 _copy_mutation_container(value) =
 	_copy_mutation_container(value, IdDict{Any,Any}())
-const _BuiltinMutationDict = Union{Dict,IdDict}
+# PlotlyBase keeps trace, layout and attribute fields in a `JSON.Object`.
+const _BuiltinMutationDict = Union{Dict,IdDict,PlotlyBase.JSON.Object}
+
+# The key object `dict` stores for `key`, or `default`: `getkey` for every
+# built-in container.
+_stored_key(dict::Dict, key, default) = getkey(dict, key, default)
+_stored_key(dict::IdDict, key, default) = haskey(dict, key) ? key : default
+function _stored_key(dict::PlotlyBase.JSON.Object, key, default)
+	for stored in keys(dict)
+		isequal(stored, key) && return stored
+	end
+	return default
+end
 const _BuiltinPlotlyAttribute = Union{
 	PlotlyBase.PlotlyAttribute,
 	PlotlyBase.PlotlyFrame,
@@ -2985,27 +2995,10 @@ function _rebase_unchanged_mutation_container!(
 	missing_key = Ref(nothing)
 	processed_staged_keys = IdDict{Any,Nothing}()
 	for (original_key, original_child) in original
-		exact_original_key_present = if staged isa Dict
-			getkey(staged, original_key, missing_key) ===
-				original_key
-		elseif staged isa IdDict
-			haskey(staged, original_key)
-		else
-			haskey(staged, original_key)
-		end
-		staged_key = if exact_original_key_present
-			original_key
-		elseif staged isa Dict || staged isa IdDict
+		staged_key = _stored_key(staged, original_key, missing_key) === original_key ?
+			original_key :
 			Base.deepcopy_internal(original_key, memo)
-		else
-			original_key
-		end
-		key_present = if staged isa Dict
-			getkey(staged, staged_key, missing_key) === staged_key
-		else
-			haskey(staged, staged_key)
-		end
-		if !key_present
+		if _stored_key(staged, staged_key, missing_key) !== staged_key
 			unchanged = false
 			continue
 		end
@@ -3039,13 +3032,7 @@ function _rebase_unchanged_mutation_container!(
 		if rebased_key !== staged_key
 			preserved_roots === nothing ||
 				(preserved_roots[staged_key] = rebased_key)
-			existing_key = if staged isa Dict
-				getkey(staged, rebased_key, missing_key)
-			else
-				haskey(staged, rebased_key) ?
-					rebased_key :
-					missing_key
-			end
+			existing_key = _stored_key(staged, rebased_key, missing_key)
 			(
 				existing_key === missing_key ||
 				existing_key === staged_key
@@ -3505,7 +3492,7 @@ function _rebuild_projected_component!(
 	next_ind = 1
 	while next_ind <= length(nodes)
 		value = nodes[next_ind]
-		if value isa Dict || value isa IdDict
+		if value isa _BuiltinMutationDict
 			for (key, child) in value
 				register_child!(key, next_ind)
 				register_child!(child, next_ind)
@@ -3619,7 +3606,7 @@ function _staged_graph_unchanged(
 	# stores, whose plotting state is their contents. Array/dictionary
 	# wrappers and third-party container subtypes may carry parent links, tags,
 	# or other metadata, so they fall through to structural field comparison.
-	if original isa Dict || original isa IdDict
+	if original isa _BuiltinMutationDict
 		length(original) == length(staged) || return false
 		missing_key = Ref(nothing)
 		for (original_key, original_value) in original
@@ -3634,38 +3621,11 @@ function _staged_graph_unchanged(
 				haskey(projected_roots, memoized_key) ?
 				projected_roots[memoized_key] :
 				memoized_key
-			projected_key_present = if staged isa Dict
-				getkey(
-					staged,
-					projected_key,
-					missing_key,
-				) === projected_key
-			else
-				haskey(staged, projected_key)
-			end
-			memoized_key_present = if staged isa Dict
-				getkey(
-					staged,
-					memoized_key,
-					missing_key,
-				) === memoized_key
-			else
-				haskey(staged, memoized_key)
-			end
 			staged_key =
-				projected_key_present ?
+				_stored_key(staged, projected_key, missing_key) === projected_key ?
 				projected_key :
 				memoized_key
-			key_present = if staged isa Dict
-				getkey(staged, staged_key, missing_key) === staged_key
-			else
-				haskey(staged, staged_key)
-			end
-			(
-				projected_key_present ||
-				memoized_key_present
-			) || return false
-			key_present || return false
+			_stored_key(staged, staged_key, missing_key) === staged_key || return false
 			_staged_graph_unchanged(
 				original_key,
 				staged_key,
@@ -3794,7 +3754,7 @@ function _connect_candidate_graph_nodes!(
 
 	if value isa BigInt
 		return nothing
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		for (key, child) in value
 			_connect_candidate_graph_nodes!(
 				root_index,
@@ -3874,7 +3834,7 @@ function _graph_reaches_staged_node(
 		_array_contains_mutation_container(value) && return true
 	end
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_graph_reaches_staged_node(key, memo, seen) &&
 				return true
@@ -3922,7 +3882,7 @@ function _graph_contains_memoized_identity(
 	haskey(seen, value) && return false
 	seen[value] = nothing
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_graph_contains_memoized_identity(
 				key,
@@ -3979,7 +3939,7 @@ function _collect_graph_mutable_identities!(
 	seen[value] = nothing
 	ismutable(value) && (identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_graph_mutable_identities!(
 				identities,
@@ -4040,7 +4000,7 @@ function _collect_model_memoized_identities!(
 		haskey(memo, value) &&
 		(identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_model_memoized_identities!(
 				identities,
@@ -4107,7 +4067,7 @@ function _collect_setter_memoized_identities!(
 	seen[value] = nothing
 	haskey(memo, value) && (identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_setter_memoized_identities!(
 				identities,
@@ -4516,19 +4476,13 @@ function _collect_changed_graph_nodes!(
 	seen[original] = staged
 
 	node_changed = false
-	if original isa Dict || original isa IdDict
+	if original isa _BuiltinMutationDict
 		node_changed = length(original) != length(staged)
 		missing_key = Ref(nothing)
 		for (original_key, original_child) in original
 			staged_key =
 				Base.deepcopy_internal(original_key, memo)
-			key_present = if staged isa Dict
-				getkey(staged, staged_key, missing_key) ===
-					staged_key
-			else
-				haskey(staged, staged_key)
-			end
-			if !key_present
+			if _stored_key(staged, staged_key, missing_key) !== staged_key
 				node_changed = true
 				continue
 			end
@@ -6234,9 +6188,8 @@ const _LAYOUT_OBJECT_FAMILIES = Dict(PlotlyBase._layout_obj_updaters)
 function _apply_layout_updater!(updater, layout::Layout, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
 	verb = nameof(updater)
 	family = get(_LAYOUT_OBJECT_FAMILIES, verb, nothing)
-	# Vector updates and the alias-preserving Mapbox path have their own
-	# merge semantics.
-	(family === nothing || family === :mapbox) && return updater(layout, with; kwargs...)
+	# Vector updates have their own merge semantics.
+	family === nothing && return updater(layout, with; kwargs...)
 	update = _layout_object_update(with, kwargs, verb)
 	prefix = String(family)
 	targets = Symbol[key for key in keys(layout.fields) if startswith(String(key), prefix)]
@@ -7971,7 +7924,7 @@ function _prepare_purge_transaction(sp::SyncPlot, p::Plot)
 	# the window stays a valid plot whose state equals the Julia model. Frames
 	# are re-added without autoplay; purging never starts an animation.
 	purged_model = Plot(
-		GenericTrace{Dict{Symbol,Any}}[],
+		GenericTrace[],
 		staged_layout,
 		p.frames,
 		p.divid,
@@ -9907,30 +9860,11 @@ function PlotlyBase.update_polars!(sp::SyncPlot, args...; kwargs...)
 	end
 end
 
-function PlotlyBase.update_mapboxes!(
-	sp::SyncPlot,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	kwargs...,
-)
-	# `row`/`col`/`secondary_y`/`inset`/`show` would become layout attributes (Y31).
-	_verb_reject_cell_keywords("update_mapboxes!", kwargs)
-	return _mutate_and_refresh_syncplot!(
-		sp;
-		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
-	) do current
-		_update_mapboxes_preserving_aliases!(
-			current.layout,
-			with;
-			kwargs...,
-		)
-	end
-end
-
 function _shallow_clone_modern_map_container(value)
 	if value isa _BuiltinPlotlyAttribute &&
-		(value.fields isa Dict || value.fields isa IdDict)
+		value.fields isa _BuiltinMutationDict
 		return typeof(value)(copy(value.fields))
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		return copy(value)
 	end
 	return value
@@ -9954,9 +9888,9 @@ end
 
 function _modern_map_builtin_storage(value)
 	if value isa _BuiltinPlotlyAttribute &&
-		(value.fields isa Dict || value.fields isa IdDict)
+		value.fields isa _BuiltinMutationDict
 		return value.fields
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		return value
 	end
 	return nothing
@@ -10147,7 +10081,7 @@ function _modern_map_graph_contains_identity(
 			end
 			# Third-party dictionaries can keep public alias-bearing metadata
 			# outside their key/value iteration.
-			if value isa Dict || value isa IdDict
+			if value isa _BuiltinMutationDict
 				return false
 			end
 		elseif value isa AbstractArray
@@ -11033,25 +10967,6 @@ function PlotlyBase.update_geos!(
 	end
 end
 
-function PlotlyBase.update_mapboxes!(
-	p::_RefreshablePlot,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	kwargs...,
-)
-	# `row`/`col`/`secondary_y`/`inset`/`show` would become layout attributes (Y31).
-	_verb_reject_cell_keywords("update_mapboxes!", kwargs)
-	return _transactional_full_plot_mutation!(
-		p;
-		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
-	) do current
-		_update_mapboxes_preserving_aliases!(
-			current.layout,
-			with;
-			kwargs...,
-		)
-	end
-end
-
 function update_maps!(
 	p::_RefreshablePlot,
 	with::PlotlyBase.PlotlyAttribute = attr();
@@ -11062,6 +10977,14 @@ function update_maps!(
 		with,
 		kwargs,
 	)
+end
+
+# plotly.js 4 has no `layout.mapbox`; its successor is `layout.map`.
+for T in (:_RefreshablePlot, :SyncPlot, :SubplotFigure)
+	@eval function PlotlyBase.update_mapboxes!(fig::$T, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
+		Base.depwarn("`update_mapboxes!` is deprecated, use `update_maps!` instead.", :update_mapboxes!)
+		return update_maps!(fig, with; kwargs...)
+	end
 end
 
 function PlotlyBase.update_scenes!(
@@ -11515,278 +11438,7 @@ end
 
 const _EXPORT_STATE = _ExportState()
 
-const _MATHJAX_CDN_URL =
-	"https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.9/MathJax.js?config=TeX-AMS-MML_SVG"
-const _MATHJAX_SVG_FONT_ENV_VAR = "PLOTLYSUPPLY_MATHJAX_SVG_FONT"
-const _MATHJAX_SVG_FONT_DEFAULT = "Latin-Modern"
-
-# The MathJax SVG font in effect now: `set_default_mathtext!(; font)`, else the
-# PLOTLYSUPPLY_MATHJAX_SVG_FONT environment variable, else Latin-Modern. It is
-# read on every export and live-window update, never cached, so a change takes
-# effect immediately (`_ensure_export_window_locked!`,
-# `_ensure_renderer_mathjax_current!`).
-function _mathjax_svg_font()
-	configured = _MATHTEXT_SETTINGS[].font
-	isempty(configured) || return configured
-	font = strip(get(ENV, _MATHJAX_SVG_FONT_ENV_VAR, ""))
-	isempty(font) && return _MATHJAX_SVG_FONT_DEFAULT
-	canonical = _mathjax_font_name(font)
-	canonical === nothing && throw(ArgumentError(
-		"mathtext: invalid $(_MATHJAX_SVG_FONT_ENV_VAR) value $(repr(String(font))): expected " *
-		"one of the MathJax SVG fonts $(join(_MATHJAX_SVG_FONTS, ", ")).",
-	))
-	return canonical
-end
-
-# The MathJax configuration a page is built with. Pages that typeset labels
-# (export window, live SyncPlot window, HTML export) are rebuilt when it changes.
-_mathjax_page_config() = (
-	font = _mathjax_svg_font(),
-	inherit_text_font = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-
-function _validated_mathjax_font(font::AbstractString)
-	canonical = _mathjax_font_name(font)
-	canonical === nothing && throw(ArgumentError(
-		"invalid MathJax SVG font name $(repr(font)): expected one of " *
-		"$(join(_MATHJAX_SVG_FONTS, ", ")).",
-	))
-	return canonical
-end
-
-# Page-level MathJax 2.7 extensions, installed by every page PlotlySupply builds
-# (`__INHERIT__` is replaced by `null`, `true` or `false`, the
-# `set_default_mathtext!(; inherit_text_font)` setting, and `__FONT__` by the
-# JSON string of the canonical SVG font name).
-#
-# 1. Explicit text metrics. MathJax draws characters it has no glyph for (CJK,
-#    and with `mtextFontInherit` every `\text{…}` run) as SVG <text> that
-#    inherits its font from where MathJax measured it. plotly.js typesets in a
-#    temporary <div> sized to the label, then moves the SVG into the figure
-#    (and toImage serializes it), where that inheritance is lost: the text came
-#    out at the page default size, overlapping or tiny (verified by export).
-#    Each <text> therefore carries the measured `font-size` (and, when
-#    inheriting, family/weight/style) as attributes. Double quotes in font
-#    lists become single quotes: plotly's SVG serializer decodes entities and
-#    would otherwise break the attribute (export failed with "[object Event]").
-# 2. Label font. The label plotly.js is typesetting is looked up (the hidden
-#    source <text>, same TeX after plotly's own `<`/`>` rewrite; a label
-#    without a math group yet is preferred). Its text runs are drawn in its
-#    own font (MathJax `mtextFontInherit`) when the setting says so or, with
-#    the setting `null`, when the figure's style sets a text font family
-#    (`layout.meta.plotlysupply.style.font_family`: every journal preset and
-#    `:publication`), so a label's text parts have the face and size of its
-#    plain text (L9). plotly.js gives its temporary <div> only the label's
-#    font size, so when inheriting the label's family/weight/style are set on
-#    the <div> before MathJax measures it: MathJax then matches the math's
-#    x-height to that font.
-# 3. Calligraphic letters in Latin-Modern. MathJax 2.7.9's Latin-Modern font
-#    data has no calligraphic font: its `-tex-caligraphic` variant (`\mathcal`,
-#    `\cal`) lists the roman Main font, so `\mathcal{E}` came out as an upright
-#    roman E (verified by export: glyph LATINMODERNMAIN-45). The Latin Modern
-#    Math script alphabet (U+1D49C…, MathJax's LatinModernMathJax_Script) is
-#    drawn from the Computer Modern calligraphic design (cmsy), the letters
-#    LaTeX's `\mathcal` prints, so the calligraphic variants are pointed at the
-#    font data's own `script`/`bold-script` variants (same font, offsets and
-#    letter-like-symbol remaps). The patch runs when the font data has loaded,
-#    before anything is typeset. Other fonts have a calligraphic font
-#    (TeX: MathJax_Caligraphic) and are left alone.
-# 4. Italic words. In the data of the Unicode math fonts (all but TeX and
-#    Neo-Euler) the variant of `\mathit` lists the roman fonts without the
-#    offset to the italic alphabet, so `\mathit{Frequency}` came out upright,
-#    like `\mathrm` (verified by export: glyph LATINMODERNMAIN-46). It gets the
-#    letters of the font's own `italic` variant and keeps `noIC`, MathJax's
-#    spacing for the letters of a word.
-# 5. Script sizes. MathJax 2 never draws a script below `scriptminsize`
-#    (8 px): at journal sizes (8 pt labels, 7.5 px subscripts) the scripts
-#    came out as large as their base. The minimum is lifted, so scripts are
-#    0.71 (and 0.5) of their base at every size, as in TeX.
-const _MATHJAX_PAGE_EXTENSIONS_JS = raw"""
-(function () {
-  var INHERIT = __INHERIT__;
-  var FONT = __FONT__;
-  var current = INHERIT === true;
-  var patchVariants = function () {
-    var data = MathJax.OutputJax.SVG.FONTDATA;
-    var variants = (data && data.VARIANT) || {};
-    if (FONT === "Latin-Modern") {
-      if (!variants["script"] || !variants["bold-script"]) {
-        throw new Error("PlotlySupply: the Latin-Modern font data has no script variant");
-      }
-      variants["-tex-caligraphic"] = variants["script"];
-      variants["-tex-caligraphic-bold"] = variants["bold-script"];
-    }
-    var italic = variants["italic"], mathit = variants["-tex-mathit"];
-    if (italic && italic.offsetA && mathit && !mathit.offsetA) {
-      var letters = {};
-      for (var key in italic) letters[key] = italic[key];
-      letters.noIC = true;
-      variants["-tex-mathit"] = letters;
-    }
-  };
-  MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
-    var SVG = MathJax.OutputJax.SVG;
-    if (SVG.FONTDATA && SVG.FONTDATA.VARIANT) {
-      patchVariants();
-    } else {
-      MathJax.Hub.Register.LoadHook(SVG.fontDir + "/fontdata.js", patchVariants);
-    }
-  });
-  var MATH = /([^$]*)([$]+[^$]*[$]+)([^$]*)/;
-  var LT = /(<|&lt;|&#60;)/g, GT = /(>|&gt;|&#62;)/g;
-  var sourceLabel = function (div) {
-    var tex = div.textContent, fallback = null;
-    var nodes = document.querySelectorAll('text[data-math="N"]');
-    for (var i = 0; i < nodes.length; i++) {
-      var node = nodes[i];
-      if (node.style.display !== "none") continue;
-      var m = (node.getAttribute("data-unformatted") || "").match(MATH);
-      if (!m || m[2].replace(LT, "\\lt ").replace(GT, "\\gt ") !== tex) continue;
-      var group = (node.getAttribute("class") || "text").split(" ")[0] + "-math-group";
-      var typeset = false;
-      for (var c = node.parentNode ? node.parentNode.firstChild : null; c; c = c.nextSibling) {
-        if (c.classList && c.classList.contains(group)) { typeset = true; break; }
-      }
-      if (!typeset) return node;
-      if (fallback === null) fallback = node;
-    }
-    return fallback;
-  };
-  var styleFamily = function (label) {
-    var gd = label && label.closest ? label.closest(".js-plotly-plot") : null;
-    var meta = gd && gd.layout && gd.layout.meta;
-    var own = meta && meta.plotlysupply;
-    var style = own && own.style;
-    var family = style && style.font_family;
-    return typeof family === "string" && family.replace(/\s+/g, "") !== "";
-  };
-  var typesetLabel = MathJax.Hub.Typeset;
-  MathJax.Hub.Typeset = function (element) {
-    if (element && element.nodeType === 1 && /^math-output-/.test(element.id || "")) {
-      var label = sourceLabel(element);
-      current = INHERIT !== null ? INHERIT : (label !== null && styleFamily(label));
-      var output = MathJax.OutputJax.SVG;
-      if (output && output.config) output.config.mtextFontInherit = current;
-      if (current && label !== null) {
-        element.style.fontFamily = label.style.fontFamily;
-        element.style.fontWeight = label.style.fontWeight;
-        element.style.fontStyle = label.style.fontStyle;
-      }
-    }
-    return typesetLabel.apply(this, arguments);
-  };
-  MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
-    var MML = MathJax.ElementJax.mml;
-    MML.math.prototype.defaults.scriptminsize = "0px";
-    MML.mstyle.prototype.defaults.scriptminsize = "0px";
-    var SVG = MathJax.OutputJax.SVG, TEXT = SVG.BBOX.TEXT, init = TEXT.prototype.Init;
-    TEXT.Augment({
-      Init: function (scale, text, def) {
-        def = def || {};
-        var host = SVG.textSVG;
-        if (host && host.isConnected) {
-          var cs = window.getComputedStyle(host);
-          if (!def["font-size"] && cs.fontSize) def["font-size"] = cs.fontSize;
-          if (current) {
-            if (!def["font-family"] && cs.fontFamily) def["font-family"] = cs.fontFamily.replace(/"/g, "'");
-            if (!def["font-weight"] && cs.fontWeight) def["font-weight"] = cs.fontWeight;
-            if (!def["font-style"] && cs.fontStyle) def["font-style"] = cs.fontStyle;
-          }
-        }
-        return init.call(this, scale, text, def);
-      }
-    });
-  });
-})();
-"""
-
-function _mathjax_config_script(
-	font::AbstractString = _mathjax_svg_font();
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-	name = _validated_mathjax_font(font)
-	extensions = replace(
-		_MATHJAX_PAGE_EXTENSIONS_JS,
-		"__INHERIT__" => inherit_text_font === nothing ? "null" : inherit_text_font ? "true" : "false",
-		"__FONT__" => _json_js(name),
-	)
-	return "  <script type=\"text/x-mathjax-config\">\n" *
-		"    MathJax.Hub.Config({SVG: {font: \"$(name)\"}});\n" *
-		extensions *
-		"  </script>"
-end
-
-# MathJax configuration plus the pinned MathJax 2.7.9 loader, as synchronous
-# tags: plotly.js checks `window.MathJax` when it draws text, so MathJax must
-# be parsed before the first render. Used by the standalone HTML export; the
-# export window and live pages load MathJax on demand
-# (`_mathjax_lazy_loader_script`).
-function _mathjax_head_html(
-	font::AbstractString = _mathjax_svg_font();
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-	return _mathjax_config_script(font; inherit_text_font = inherit_text_font) *
-		"\n  <script src=\"$(_MATHJAX_CDN_URL)\"></script>"
-end
-
-# The export window loads MathJax only when a figure with math is drawn
-# (`await window.__plotlysupplyLoadMathJax()` before `Plotly.newPlot`), so a
-# figure without math never waits on the CDN: a synchronous loader made the
-# first export of any figure wait for the CDN connection, about 70 s where a
-# firewall drops the packets (exp-07). The promise settles once MathJax has
-# finished starting up (its configuration above applied), or at once with
-# `false` when the script cannot be loaded; the figure is then drawn without
-# typeset math, as with the synchronous loader offline. A failed load is
-# forgotten (its <script> removed), so the next figure with math loads
-# MathJax again: one failed load used to leave every later export of the
-# window without math. Live pages load MathJax the same way
-# (`_syncplot_html`); their updates pass a budget (ms): the promise then
-# settles with `false` once the load has run that long, without stopping it,
-# so updates while the CDN hangs do not each wait the whole budget.
-function _mathjax_lazy_loader_script()
-	return """
-  <script>
-    window.__plotlysupplyLoadMathJax = (function () {
-      var pending = null, loaded = false, started = 0;
-      return function (budget) {
-        if (!pending) {
-          started = Date.now();
-          pending = new Promise(function (resolve) {
-            var script = document.createElement('script');
-            var failed = function () {
-              if (script.parentNode) script.parentNode.removeChild(script);
-              pending = null;
-              resolve(false);
-            };
-            script.src = $(_json_js(_MATHJAX_CDN_URL));
-            script.onload = function () {
-              var hub = window.MathJax && window.MathJax.Hub;
-              if (hub && hub.Register) {
-                hub.Register.StartupHook('End', function () { loaded = true; resolve(true); });
-              } else {
-                failed();
-              }
-            };
-            script.onerror = failed;
-            document.head.appendChild(script);
-          });
-        }
-        if (budget === undefined || loaded) return pending;
-        var left = started + budget - Date.now();
-        if (left <= 0) return Promise.resolve(false);
-        return Promise.race([pending, new Promise(function (resolve) {
-          setTimeout(function () { resolve(false); }, left);
-        })]);
-      };
-    })();
-  </script>"""
-end
-
-function _export_window_html(
-	divid::String;
-	font::AbstractString = _mathjax_svg_font(),
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
+function _export_window_html(divid::String)
 	plotlyjs_uri = _plotlyjs_render_asset_uri()
 	match(r"^[A-Za-z0-9_-]+$", divid) === nothing && throw(ArgumentError(
 		"export window div id must contain only letters, digits, '_' and '-'; got $(repr(divid))",
@@ -11801,10 +11453,9 @@ function _export_window_html(
     html, body, #$divid { margin:0; padding:0; width:100%; height:100%; overflow:hidden; }
     @media print {
       /* printToPDF scales the page content down to fit the widest box in the
-         page. MathJax leaves a hidden measuring div (about 300 px wide) in the
-         body, which shrank every narrower PDF/EPS page drawn after it. Every
-         body child but the figure takes no room in print; it is clipped, not
-         removed (the figure's math refers to glyph definitions inside it). */
+         page. plotly.js keeps hidden measuring elements in the body. Every body
+         child but the figure takes no room in print; it is clipped, not
+         removed. */
       body > :not(#$divid) {
         position: absolute !important; left: 0 !important; top: 0 !important;
         width: 0 !important; height: 0 !important;
@@ -11824,8 +11475,7 @@ function _export_window_html(
 <body>
   <div id="$divid"></div>
   <script src="$plotlyjs_uri" charset="utf-8"></script>
-$(_mathjax_config_script(font; inherit_text_font = inherit_text_font))
-$(_mathjax_lazy_loader_script())
+$(_mathjax_loader_html())
 </body>
 </html>
 """
@@ -12085,11 +11735,7 @@ function _ensure_export_window_locked!(
 	tmpfile = joinpath(tempdir, "index.html")
 	win = nothing
 	try
-		write(tmpfile, _export_window_html(
-			divid;
-			font = font,
-			inherit_text_font = mathjax.inherit_text_font,
-		))
+		write(tmpfile, _export_window_html(divid))
 		file_uri = _file_uri(tmpfile)
 		win = _ec_native(() -> Base.invokelatest(() -> ec.Window(
 			app,

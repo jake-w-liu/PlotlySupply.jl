@@ -1666,16 +1666,16 @@ end
 # the tick labels' depth, measured to the title's baseline (bottom, right) or
 # its centre line (left, top), so the clear gap between the boxes was about
 # 1.4 em of a journal style's 8 pt title, and it depends on the family, the
-# side and, for MathJax, on the height of the expression. Under a style with
+# side and, for math, on the height of the formula. Under a style with
 # a `title_gap` (`_style_title_gap`: 0.5 em for the sized styles) every
 # Cartesian axis with a title gets
 #
 # - `title.standoff`: plotly's automargin, and the room estimates that follow
 #   it (`_fin_title_push`), reserve `_depth + standoff + 0.7 f` (plus 1.3 f
-#   per extra line) for the title, so the standoff is what makes that hold
-#   the title as drawn at the gap (`_AXES_TITLE_GAP_RESERVE_EM`, more for
-#   MathJax); a title that does not fit its margin is stopped at the paper
-#   edge, nearer than the gap;
+#   per extra line, plus `_axes_title_box_record!` for a tall formula) for the
+#   title, so the standoff is what makes that hold the title as drawn at the
+#   gap (`_AXES_TITLE_GAP_RESERVE_EM`); a title that does not fit its margin
+#   is stopped at the paper edge, nearer than the gap;
 # - a record `layout.meta["plotlysupply:titlegap"]` (axis key => [standoff,
 #   gap px]). plotly.js (src/plotlyjs_compat_asset.jl, the D24 title seams)
 #   then moves a recorded title, once it is drawn, so that its box sits
@@ -1694,9 +1694,6 @@ const _AXES_TITLE_GAP_META_KEY = Symbol("plotlysupply:titlegap")
 # drew the box 0.07-0.34 em nearer than the standoff, probe j3: the seam
 # moves it in to the gap).
 const _AXES_TITLE_GAP_RESERVE_EM = 0.55
-# Room (em) a MathJax title gets beyond its estimated height (see
-# `_axes_title_gap_updates!`): the largest excess drawn over a plain line.
-const _AXES_TITLE_GAP_MATH_EM = 0.45
 
 # Whether `key` names a Cartesian axis of a layout (xaxis, yaxis5, ...).
 _axes_is_cartesian_key(key) = key isa Symbol && occursin(r"^[xy]axis([1-9][0-9]*)?$", String(key))
@@ -1773,25 +1770,8 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 			wrap !== nothing && !wrap[3]
 		(standoff === nothing || ours || wrap_standoff) || continue
 		size = _axes_title_font_size(layout, key, axis)
-		# A MathJax title taller than its plain line (a fraction, a root, a
-		# script) is drawn by the seam at the same gap, but plotly reserves
-		# margin by the standoff: the standoff takes the excess of its
-		# estimated height, so the margin holds the title (the seam then moves
-		# it in to the gap) instead of the paper edge capping the move.
-		# The estimate runs short for scripts and delimiters (drawn 1.2-1.53 em
-		# against 1.125 em for a plain line, render probe j4), so a MathJax
-		# title also gets `_AXES_TITLE_GAP_MATH_EM`.
-		# The further rows of a MathJax array (`\\`) have their room already:
-		# the patched plotly.js pushes `_FIN_MATH_ROW_EM` per row
-		# (`_fin_math_title_rows`); counted here too, a wrapped two-row :aps
-		# y title stood 21 px off its tick labels (vm3-05).
-		text = _fin_title_text(axis)
-		extra = occursin('$', text) ?
-			max(0.0, _text_extent(text, size)[2] - _AXES_LINE_HEIGHT_EM * size * (1 + count(_FIN_LINE_BREAK, text)) -
-				_FIN_MATH_ROW_EM * size * _fin_math_title_rows(text)) +
-			_AXES_TITLE_GAP_MATH_EM * size : 0.0
 		# Rounded to 0.01 px so the value survives a JSON round trip as it is.
-		want = round((gap_em + _AXES_TITLE_GAP_RESERVE_EM) * size + extra; digits = 2)
+		want = round((gap_em + _AXES_TITLE_GAP_RESERVE_EM) * size; digits = 2)
 		gap = round(gap_em * size; digits = 2)
 		if !(ours && rec[1] == want)
 			title = _cmn_mapping_get(axis, :title)
@@ -1808,6 +1788,40 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_meta_set!(layout, _AXES_TITLE_GAP_META_KEY, value)
 	end
 	return updates
+end
+
+# ---------------------------------------------------------------------------
+# The room of a tall math title
+# ---------------------------------------------------------------------------
+
+const _AXES_TITLE_BOX_META_KEY = Symbol("plotlysupply:titlebox")
+
+"""
+	_axes_title_box_record!(layout::Layout) -> Bool
+
+Write `layout.meta["plotlysupply:titlebox"]`: per Cartesian axis whose math
+title is taller than a plain line, the px it reaches above and below one
+(`_text_math_overhang`). The patched plotly.js gives the title that room, in
+the margin and beside the tick labels (src/plotlyjs_compat_asset.jl), and
+`_fin_title_push` counts it. Returns whether the record changed.
+"""
+function _axes_title_box_record!(layout::Layout)
+	record = nothing
+	for (key, axis) in layout.fields
+		_axes_is_cartesian_key(key) || continue
+		text = _fin_title_text(axis)
+		occursin('$', text) || continue
+		reach = _text_math_overhang(text, _axes_title_font_size(layout, key, axis))
+		sum(reach) > 0 || continue
+		record === nothing && (record = Dict{Any, Any}())
+		# (rounded, so the value survives a JSON round trip as it is)
+		record[key] = Any[round(px; digits = 2) for px in reach]
+	end
+	old = _fin_meta_get(layout, _AXES_TITLE_BOX_META_KEY)
+	old isa PlotlyBase.PlotlyAttribute && (old = old.fields)
+	same = record === nothing ? old === nothing : old isa AbstractDict && length(old) == length(record) &&
+		all(((key, value),) -> isequal(_cmn_mapping_get(old, key), value), record)
+	return !same && _fin_meta_set!(layout, _AXES_TITLE_BOX_META_KEY, record)
 end
 
 # ---------------------------------------------------------------------------
@@ -2470,10 +2484,11 @@ out settled. The caller runs it under the style the figure carries.
 """
 function _axes_apply_fits!(fig)
 	p = _cmn_plot(fig)
+	recorded = _axes_title_box_record!(p.layout)
 	(_axes_has_log_axis(p.layout) || _axes_has_outside_bar_text(p) || _axes_wants_title_gaps(p.layout)) ||
-		return false
+		return recorded
 	updates = _axes_finalize_updates!(Dict{Symbol, Any}(), p, _fin_layout_size(p.layout))
-	isempty(updates) && return false
+	isempty(updates) && return recorded
 	relayout!(_cmn_relayout_target(fig); updates...)
 	return true
 end

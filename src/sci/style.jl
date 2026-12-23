@@ -149,7 +149,7 @@
 #       the cycle of `fig` (for builders that work on a temporary figure).
 #
 #   _style_mathsize(style = _active_style())::String
-#       "" or a MathJax 2 size switch for the mathtext pipeline (the built-in
+#       "" or a TeX size switch for the mathtext pipeline (the built-in
 #       styles give ""). `_label` and `mathtext` (src/sci/mathtext.jl,
 #       `_mathtext_default_size`) fall back to it when the
 #       `set_default_mathtext!` size is "", so every math label of a figure
@@ -399,9 +399,7 @@ const _STYLE_TICKLABEL_STANDOFF = 2
 # keeps `round(Int, ·)` in range (no canvas comes near 2^31 px).
 const _STYLE_MIN_FIGURE_PX = 10.0
 const _STYLE_MAX_FIGURE_PX = Float64(typemax(Int32))
-# `mathsize` accepts exactly the MathJax 2 size switches the mathtext pipeline
-# accepts (`_MATHTEXT_SIZES`, src/sci/mathtext.jl): `\footnotesize` does not
-# exist in MathJax 2 and would render as a red undefined macro.
+# `mathsize` accepts the size switches the mathtext pipeline accepts.
 const _STYLE_MATHSIZES = ("", ("\\" * name for name in _MATHTEXT_SIZES)...)
 const _STYLE_LOG_TICKS = (:auto, :decades)
 # Key under `layout.meta` where a style records what a figure must remember
@@ -488,10 +486,8 @@ Every field is validated by the constructor and on assignment
   `NamedTuple`/`Dict` with any of `l`, `r`, `t`, `b`, `pad`. When set, the
   figure title is given `automargin=true` so it never overlaps the plot.
 - `mathsize=""`: MathJax size switch applied to math labels by the mathtext
-  pipeline when `set_default_mathtext!` sets no size: `""` or one of
-  `"\\\\tiny"`, `"\\\\Tiny"`, `"\\\\scriptsize"`, `"\\\\small"`,
-  `"\\\\normalsize"`, `"\\\\large"`, `"\\\\Large"`, `"\\\\LARGE"`, `"\\\\huge"`,
-  `"\\\\Huge"` (MathJax 2 has no `\\footnotesize`).
+  pipeline when `set_default_mathtext!` sets no size: `""` or one of the size
+  switches listed there, e.g. `"\\\\small"` or `"\\\\Large"`.
 - `cycle=:none`: per-trace line-style cycle used where the caller does not pass
   `dash`/`marker_symbol`: `:dash` (solid, dash, dot, dashdot), `:marker`
   (circle, square, diamond, triangle-up, x, triangle-down, cross, star; a
@@ -1642,11 +1638,8 @@ end
 function _style_trace_cell_key(layout::Layout, trace::GenericTrace)
 	value = get(trace.fields, :type, "scatter")
 	value isa Union{AbstractString, Symbol} || return nothing
-	type = Symbol(value)
-	# PlotlyBase's classifier raises a KeyError for a name it does not know.
-	(type in PlotlyBase._TRACE_TYPES || type in _MODERN_MAP_TRACE_TYPES) || return nothing
-	kind = _plotlysupply_subplot_kind_from_trace_type(type)
-	kind isa AbstractString || return nothing
+	kind = _subplot_kind_of_trace_type(Symbol(value))
+	kind === nothing && return nothing
 	return _style_cell_key(layout, kind, trace.fields)
 end
 
@@ -1681,7 +1674,7 @@ end
 # the attribute that carries it: the scatter family (`line.color`, or
 # `marker.color` without lines), bars (`marker.color`), box/violin
 # (`line.color`; fill and points derive from it) and uniform mesh3d (`color`).
-const _STYLE_CELL_COLOR_SCATTER_TYPES = union(_STYLE_LINE_TRACE_TYPES, Set(["scattermapbox", "scattermap"]))
+const _STYLE_CELL_COLOR_SCATTER_TYPES = union(_STYLE_LINE_TRACE_TYPES, Set(["scattermap"]))
 const _STYLE_CELL_COLOR_BAR_TYPES = Set(["bar", "histogram", "barpolar", "funnel"])
 const _STYLE_CELL_COLOR_BOX_TYPES = Set(["box", "violin"])
 
@@ -2669,12 +2662,10 @@ _style_ref_string(value) = value isa Union{AbstractString, Symbol} ? String(valu
 const _STYLE_TRACE_COLORBAR_TYPES = Set{String}([
 	"choropleth",
 	"choroplethmap",
-	"choroplethmapbox",
 	"cone",
 	"contour",
 	"contourcarpet",
 	"densitymap",
-	"densitymapbox",
 	"heatmap",
 	"heatmapgl",
 	"histogram2d",
@@ -2708,11 +2699,7 @@ end
 function _style_trace_kind(fields)
 	type_value = get(fields, :type, "scatter")
 	(type_value isa AbstractString || type_value isa Symbol) || return ""
-	kind_symbol = Symbol(type_value)
-	kind_symbol in _MODERN_MAP_TRACE_TYPES && return "map"
-	kind_symbol in PlotlyBase._TRACE_TYPES || return ""
-	kind = PlotlyBase.get_subplotkind_from_trace_type(kind_symbol)
-	return kind isa AbstractString ? String(kind) : ""
+	return something(_subplot_kind_of_trace_type(Symbol(type_value)), "")
 end
 
 # Layout keys of the axes/scene/polar/ternary a trace draws into, including the
@@ -2813,10 +2800,13 @@ end
 _style_ref_base(ref) = replace(String(ref), r" domain$" => "")
 
 # Which font (if any) one root-layout annotation receives.
-function _annotation_role_font(annotation, cell, title_font, annotation_font)
+# `bar_title_font(name)` is the font of a math colorbar title, which is an
+# annotation but follows the other colorbar titles.
+function _annotation_role_font(annotation, cell, title_font, annotation_font, bar_title_font)
 	d = _symbol_dict(annotation)
 	name = get(d, :name, nothing)
 	name_string = name isa AbstractString ? String(name) : ""
+	startswith(name_string, _CBAR_TITLE_ANNOTATION_PREFIX) && return bar_title_font(name_string)
 	names_cell(m) = tryparse(Int, m[1]) == cell.row && tryparse(Int, m[2]) == cell.col
 	title_match = match(_STYLE_PANEL_TITLE_NAME, name_string)
 	if title_match !== nothing
@@ -2975,8 +2965,8 @@ function _font_role_updates(
 
 	# Colorbars: trace-level, marker/line-level, and layout coloraxes.
 	trace_new = Pair{Int, Dict{Symbol, Any}}[]
+	coloraxis_keys = Set{Symbol}()
 	if !isempty(colorbar_tick_font) || !isempty(colorbar_title_font) || !isempty(colorbar_lines)
-		coloraxis_keys = Set{Symbol}()
 		function add_coloraxis!(ref)
 			id = _style_ref_string(ref)
 			occursin(r"^coloraxis\d*$", id) && push!(coloraxis_keys, Symbol(id))
@@ -3034,13 +3024,29 @@ function _font_role_updates(
 		end
 	end
 
+	# A math colorbar title is an annotation named after its bar.
+	scoped_title_keys = nothing
+	function bar_title_font(name)
+		(isempty(colorbar_title_font) || !in_cell) && return colorbar_title_font
+		if scoped_title_keys === nothing
+			scoped_title_keys = Set{Any}(String.(coloraxis_keys))
+			owners = _fin_title_bar_owners(p)
+			for index in scoped
+				_cbar_slot(p.data[index], index) === nothing && continue
+				push!(scoped_title_keys, _cbar_trace_title_key(p, index; owners))
+			end
+		end
+		return any(key -> key !== nothing && startswith(name, _cbar_title_owner(key) * ":"), scoped_title_keys) ?
+			colorbar_title_font : nothing
+	end
+
 	# Root annotations (panel titles take the title role).
-	if !isempty(annotation_font) || !isempty(title_font)
+	if !isempty(annotation_font) || !isempty(title_font) || !isempty(colorbar_title_font)
 		annotations = current(:annotations)
 		if annotations !== nothing
 			updated = _style_update_annotation_vector(
 				annotations,
-				a -> _annotation_role_font(a, cell, title_font, annotation_font),
+				a -> _annotation_role_font(a, cell, title_font, annotation_font, bar_title_font),
 				"layout.annotations",
 				who,
 			)

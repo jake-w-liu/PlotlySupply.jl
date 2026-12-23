@@ -67,8 +67,9 @@ fig2 = plot_ohlc(1:4, o, h, l, c; xrange = (0, 5))
 Geographic maps ([`plot_scattergeo`](@ref), [`plot_choropleth`](@ref)) draw
 on plotly's built-in outlines. Tile maps ([`plot_scattermap`](@ref),
 [`plot_choroplethmap`](@ref), [`plot_densitymap`](@ref)) use MapLibre with the
-token-free `"open-street-map"` style by default; the `*mapbox` variants are
-the older Mapbox-based versions. Tiles are downloaded when the map is drawn.
+token-free `"open-street-map"` style by default. Tiles are downloaded when the
+map is drawn. plotly.js 4 no longer has Mapbox maps, so the `*mapbox` functions
+draw the same MapLibre maps as the functions without the suffix.
 
 ```julia
 fig = plot_scattergeo([2.35, 13.40], [48.86, 52.52]; color = "red", marker_size = 10,

@@ -80,8 +80,7 @@ false` is passed to `to_syncplot` or `plot(...; sync = true)`.
 
 Building and exporting figures needs no window: `subplots(...; sync = false)`
 builds a grid without one, and [`savefig`](@ref) renders in a hidden window
-of its own. Math in windows and exports is typeset by MathJax from a CDN, and
-geo maps load their topology from `cdn.plot.ly`.
+of its own. Geo maps load their topology from `cdn.plot.ly`.
 
 The hidden window is still an Electron process. On macOS and Windows that
 needs nothing extra; on Linux without a display server run Julia inside a
@@ -91,24 +90,27 @@ alone starts no Electron process and loads no export code.
 
 ## Downloads and working offline
 
-The Electron binary is installed with the package (Electron\_jll). The
-plotly.js bundle (plotly.js-dist-min 2.35.2, from the npm registry, checked
-against its SHA-256) is a lazy artifact: it is downloaded the first time a
-window is opened or a figure is exported, not at install. To prepare a machine
-that will work offline, fetch it once while online:
+The Electron binary is installed with the package (Electron\_jll). plotly.js
+4.4.0, MathJax 4.1.3 and the math fonts are lazy artifacts from the npm
+registry, checked against their SHA-256. They are downloaded when they are first
+needed, not at install: plotly.js (1.6 MB) with the first window or export,
+MathJax (5 MB) and the math font (14 MB for the default one) with the first
+label that has math. To prepare a machine that will work offline, fetch them
+once while online:
 
 ```julia
-# fragment: downloads the plotly.js artifact
+# fragment: downloads the plotly.js and MathJax artifacts
 using Pkg, PlotlySupply
-Pkg.Artifacts.ensure_artifact_installed("plotlyjs",
-    joinpath(pkgdir(PlotlySupply), "Artifacts.toml"))
+for name in ("plotlyjs", "mathjax", "mathjax_newcm")    # other fonts: mathjax_stix2, mathjax_asana
+    Pkg.Artifacts.ensure_artifact_installed(name,
+        joinpath(pkgdir(PlotlySupply), "Artifacts.toml"))
+end
 ```
 
-Offline, windows and PDF, SVG, PNG, JPEG, TIFF and EPS exports work once the
-artifact is present; math labels and geo maps still need their CDNs (MathJax,
-`cdn.plot.ly`). A window loads MathJax only to draw math (a `$...$` pair in
-some text), so a figure without math opens without the CDN. A window that
-opens with math waits for MathJax within its `timeout_s` (past it,
+Windows and PDF, SVG, PNG, JPEG, TIFF and EPS exports, math included, then work
+offline; only geo maps (`cdn.plot.ly`) and tile maps still need the network. A
+window loads MathJax only to draw math (a `$...$` pair in some text). A window
+that opens with math waits for MathJax within its `timeout_s` (past it,
 `to_syncplot` fails with a timeout that names MathJax); a change that adds
 math to an open window waits at most as long, then draws the math as its TeX
 source.
@@ -127,10 +129,10 @@ starts the application:
 `CLAUDE_CODE_SANDBOX`, `AGENT_SANDBOX`, `SANDBOX` and
 `PLOTLYSUPPLY_DISABLE_ELECTRON_SANDBOX`.
 
-The pages PlotlySupply renders are its own (the figure's JSON and the bundled
-plotly.js; MathJax and map topology from their CDNs), so the risk is small,
-but the renderer then has the rights of the Julia process. Do not set these
-variables to show figures built from untrusted input (for example a figure
-JSON or HTML labels from a web form) on a machine you care about. An
-application you pass yourself (`app = ...` to `to_syncplot` or `subplots`)
-is used with the settings you gave it.
+The pages PlotlySupply renders are its own (the figure's JSON, plotly.js and
+MathJax from the artifacts, map topology and tiles from the web), so the risk
+is small, but the renderer then has the rights of the Julia process. Do not set
+these variables to show figures built from untrusted input (for example a
+figure JSON or HTML labels from a web form) on a machine you care about. An
+application you pass yourself (`app = ...` to `to_syncplot` or `subplots`) is
+used with the settings you gave it.

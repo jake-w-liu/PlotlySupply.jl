@@ -42,7 +42,7 @@ end
 
 # One `rgb()`/`rgba()` component. Colour channels are 0-255 or a percentage;
 # alpha is 0-1 or a percentage. Out-of-range values are clamped, as CSS and
-# plotly.js (tinycolor) do. Returns `nothing` when the text is not a number.
+# plotly.js do. Returns `nothing` when the text is not a number.
 function _parse_rgb_component(text::AbstractString, is_alpha::Bool)
 	percent = endswith(text, "%")
 	number = tryparse(Float64, percent ? chop(text) : text)
@@ -117,8 +117,8 @@ function _parse_colour_string(text::AbstractString, original, who::AbstractStrin
 		return (channels[1], channels[2], channels[3], has_alpha ? channels[4] : 1.0)
 	end
 	lowercase(s) == "transparent" && return (0.0, 0.0, 0.0, 0.0)
-	plotly_only = get(_PLOTLYJS_ONLY_COLOURS, lowercase(s), nothing)
-	plotly_only === nothing || return plotly_only
+	retired = get(_RETIRED_COLOUR_NAMES, lowercase(s), nothing)
+	retired === nothing || return retired
 	colorant = try
 		parse(Colors.Colorant, s)
 	catch err
@@ -190,14 +190,12 @@ function _blend_over(c, alpha::Real, background = "#ffffff"; who::AbstractString
 	return _rgba_string((blend(sr, br), blend(sg, bg), blend(sb, bb), out_alpha))
 end
 
-# Colour names plotly.js 2.35.2 reads: the `names` table of the tinycolor copy
-# in the bundled plotly.min.js (the 148 CSS Color 4 names and "burntsienna";
-# test/color.jl compares it with the bundle). Colors.jl knows 518 names more
-# (X11 names such as "navyblue", "gray80", "red3"), which plotly.js replaces
-# by its default colour.
+# Colour names plotly.js reads: the 148 names of CSS Color 4. Colors.jl knows
+# 518 names more (X11 names such as "navyblue", "gray80", "red3"), which
+# plotly.js draws in its default colour or black.
 const _PLOTLYJS_COLOR_NAMES = Set{String}(split("""
 	aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue
-	blueviolet brown burlywood burntsienna cadetblue chartreuse chocolate coral
+	blueviolet brown burlywood cadetblue chartreuse chocolate coral
 	cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray
 	darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid
 	darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey
@@ -217,23 +215,21 @@ const _PLOTLYJS_COLOR_NAMES = Set{String}(split("""
 	thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen
 	"""))
 
-# The names of plotly.js's table that Colors.jl does not know, as tinycolor
-# draws them: its "burntsienna" (#ea7e5d) was refused as an invalid colour.
-# Colors.jl gives every other name of the table the value plotly.js gives it
-# (test/color.jl compares the whole table with the bundle).
-const _PLOTLYJS_ONLY_COLOURS = Dict{String, _RGBA4}(
+# A name that plotly.js read before version 4, which neither CSS nor Colors.jl
+# knows.
+const _RETIRED_COLOUR_NAMES = Dict{String, _RGBA4}(
 	"burntsienna" => (0xea / 255, 0x7e / 255, 0x5d / 255, 1.0),
 )
 
 # Hex colours and rgb()/rgba() with whole-number channels and a plain decimal
-# alpha. tinycolor (plotly.js's colour parser) reads these exactly as
-# `_parse_color` does; it reads other forms differently from CSS: a channel
-# "1.0" as 100 %, an alpha in percent or below 0 as 1, a hue above 360 as 360.
+# alpha: the forms every plotly.js version, browser and SVG program reads as
+# `_parse_color` does. Others are written in hex: plotly.js 2 read a channel
+# "1.0" as 100 % and a hue above 360 as 360.
 const _PLOTLYJS_PLAIN_COLOUR = r"^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|rgb\(\s*[0-9]+\s*,\s*[0-9]+\s*,\s*[0-9]+\s*\)|rgba\(\s*[0-9]+\s*,\s*[0-9]+\s*,\s*[0-9]+\s*,\s*(?:[0-9]*\.)?[0-9]+\s*\))$"
 
 # `true` when plotly.js reads the colour text `text` (which `_parse_color`
 # accepts) as the colour `_parse_color` gives: a plotly.js colour name,
-# "transparent" or a `_PLOTLYJS_PLAIN_COLOUR` form. Like tinycolor, the test
+# "transparent" or a `_PLOTLYJS_PLAIN_COLOUR` form. Like plotly.js, the test
 # ignores case and surrounding white space.
 function _plotlyjs_reads_colour(text::AbstractString)
 	s = lowercase(strip(text))

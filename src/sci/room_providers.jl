@@ -700,7 +700,7 @@ end
 # figure fractions (`spec` from `_figure_annotation_spec`, with a `fy`): the
 # height `annotate!` reserves for it (`_figure_annotation_text_height`).
 function _lt_caption_span(plan, item, spec)
-	height = _figure_annotation_text_height(_cmn_mapping_get(item, :text), _figure_annotation_fontsize(item, plan.layout))
+	height = _figure_annotation_text_height(item, plan.layout)
 	anchor = something(_fin_string(_cmn_mapping_get(item, :yanchor)), "auto")
 	anchor == "auto" && (anchor = _annotation_auto_yanchor(spec.fy))
 	below = anchor == "top" ? height : anchor == "middle" ? height / 2 : 0.0
@@ -1047,27 +1047,39 @@ function _lt_title_decoration!(out, plan)
 	# So does the math title of a colorbar (threed-f02; requested earlier).
 	at_top = at_top || any(r -> r.side === :top && r.area !== :figure &&
 		plan.areas[r.area].current[2][2] >= highest - _LT_EDGE_TOL, plan.requests)
-	# A pinned title of several lines or with math is always given its band
+	# A pinned title of several lines is always given its band
 	# (tm-title-top-clip): plotly.js must not push the margin for it, the
-	# first line is placed for that (`_lt_title_pin`).
+	# first line is placed for that (`_lt_title_pin`). So is a math title:
+	# plotly.js measures the title for its push before MathJax has typeset
+	# it, when it has no height.
 	pin = _lt_title_pin(plan, d)
-	at_top || (pin !== nothing && (pin.shift > 0 || pin.recorded)) || return out
+	at_top || occursin('$', d[:text]) || (pin !== nothing && (pin.shift > 0 || pin.recorded)) || return out
 	pad = _symbol_dict(get(d, :pad, nothing))
 	pad_b = something(_legend_real(get(pad, :b, nothing)), 0.0)
 	band = if pin === nothing
 		_text_title_band(p) + pad_b
+	elseif !at_top
+		# Alone above the plot: the margin plotly.js gives a title of one
+		# plain line, the title with its pads and its automargin pad (the
+		# engine adds a gap on either side of the band), and no less than
+		# plotly.js pushes for: it measures a title of several plain lines
+		# from the pinned pad, and math with 0.3 em to spare.
+		base = _fin_margins_base(plan.layout)
+		need = _lt_title_need(plan, d, pin.pad - pin.shift)
+		spare = min(_FIN_AUTOMARGIN_EXTRA, base.l, base.r, base.t, base.b)
+		if occursin('$', d[:text])
+			spare = max(spare, 0.3 * _legend_title_font_size(p, d) + 1)
+		else
+			spare = max(spare, pin.shift)
+		end
+		max(_fin_unraised_margin(plan.layout, :t), need + spare) - 2 * _ROOM_GAP
 	else
 		# The text starts about where a one-line title's does (`pin.pad` less
 		# the shift); plotly.js measures the band from `pin.pad`, so the
 		# margin (the band, `_ROOM_GAP` and, for a positive margin,
 		# `_FIN_AUTOMARGIN_EXTRA`, `_room_grow_margins`) must hold the shift
-		# too, or plotly.js pushes it while drawing. A MathJax title keeps
-		# the whole shift: plotly.js measures its svg box, taller than the
-		# estimate (measured: 33.5 px against 27.7 px for a two-line math
-		# title under :ieee, which the gap and extra alone did not cover).
-		math = occursin(r"\$[^$]*\$", string(get(d, :text, "")))
-		slack = math ? 0.0 :
-			_ROOM_GAP + (_fin_isfinite_real(plan.margins.t) && plan.margins.t > 0 ? _FIN_AUTOMARGIN_EXTRA : 0.0)
+		# too, or plotly.js pushes it while drawing.
+		slack = _ROOM_GAP + (_fin_isfinite_real(plan.margins.t) && plan.margins.t > 0 ? _FIN_AUTOMARGIN_EXTRA : 0.0)
 		pin.pad - pin.shift + _text_extent(d[:text], _legend_title_font_size(p, d))[2] + _TEXT_PANEL_GAP + pad_b +
 			max(pin.shift - slack, 0.0)
 	end
@@ -1974,14 +1986,24 @@ end
 # :ieee; a fraction 5 px above it. A pinned title of several lines or with
 # math therefore gets its band from the room providers (the margin holds it,
 # plotly.js does not push) and `pad.t` grows by this shift (px), which puts
-# its top where a one-line plain title's is (about 0.3 em above the pad);
-# the text height estimate errs large, so a MathJax title lands lower.
-function _lt_title_shift(p::Plot, d)
+# its first line where a one-line plain title's is: 0.7 em below the pad
+# `base`, or 1 em (plotly.js `getMainTitleDyAdj`) when its push makes the room.
+function _lt_title_shift(plan, d, base::Float64)
 	text = string(get(d, :text, ""))
-	size = _legend_title_font_size(p, d)
-	occursin(r"\$[^$]*\$", text) && return max(_text_extent(text, size)[2] / 2 - 0.05 * size, 0.0)
+	size = _legend_title_font_size(plan.p, d)
+	if occursin('$', text)
+		pushed = _lt_title_need(plan, d, base) > _fin_unraised_margin(plan.layout, :t)
+		return _text_math_overhang(text, size)[1] + (pushed ? 0.3 * size : 0.0)
+	end
 	occursin(r"<br\s*/?>"i, text) && return 0.7 * size
 	return 0.0
+end
+
+# Px from the top of the figure to the bottom of the title `d` with its pads,
+# `base` px above it: what plotly.js compares with the top margin.
+function _lt_title_need(plan, d, base::Float64)
+	below = _legend_real(get(_symbol_dict(get(d, :pad, nothing)), :b, nothing))
+	return base + _text_extent(d[:text], _legend_title_font_size(plan.p, d))[2] + something(below, 0.0)
 end
 
 # Key (in `layout.meta.plotlysupply`; one word: it is a `relayout!` path
@@ -2006,7 +2028,7 @@ function _lt_title_pin(plan, d)
 	record = _style_meta_get(own, _LT_TITLE_SHIFT_META_KEY)
 	recorded = record isa AbstractVector && length(record) == 2 && all(v -> v isa Real, record)
 	recorded && pad !== nothing && abs(pad - record[1]) <= 1e-6 && (base = pad - Float64(record[2]))
-	shift = round(_lt_title_shift(plan.p, d); digits = 3)
+	shift = round(_lt_title_shift(plan, d, base); digits = 3)
 	return (pad = round(base + shift; digits = 3), shift = shift, recorded = recorded)
 end
 

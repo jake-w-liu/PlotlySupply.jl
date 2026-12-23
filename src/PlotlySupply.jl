@@ -27,18 +27,12 @@ module PlotlySupply
 using LazyArtifacts
 using Reexport
 @reexport using PlotlyBase
-include("modern_map_subplots.jl")
+include("retired_attributes.jl")
+include("subplot_layout.jl")
+include("mathjax.jl")
 # Re-export so the documented `meshgrid(y, x)` workflow works after `using
 # PlotlySupply` (the heatmap/surface/quiver examples rely on it).
 @reexport using MeshGrid
-
-# PlotlyBase exports `json`, but recent JSON.jl releases no longer export that
-# function for `using JSON` to import. Restore the documented binding while
-# retaining forward compatibility with a PlotlyBase release that defines it.
-const _JSON_IS_OWN = !isdefined(@__MODULE__, :json)
-if _JSON_IS_OWN
-	json(args...; kwargs...) = PlotlyBase.JSON.json(args...; kwargs...)
-end
 
 struct _SyncPlotCreationSpec
 	width::Int
@@ -133,8 +127,7 @@ automatically once its `SyncPlot` has become unreachable and been
 garbage-collected.
 
 LaTeX labels such as `"\$x^2\$"` are typeset with MathJax in the window, as
-in [`savefig`](@ref); MathJax is loaded from a CDN, so without network access
-such labels are shown as plain text. A closed window ends editing: every
+in [`savefig`](@ref). A closed window ends editing: every
 mutator on a `SyncPlot` whose window is closed throws an
 `InvalidStateException("SyncPlot window is not open")` and leaves the figure
 unchanged ([`savefig`](@ref) still works); build without a window (the plain
@@ -321,7 +314,6 @@ export plot_histogram2d, plot_histogram2d!, annotate!
 export plot_sankey, plot_sankey!, plot_parcoords, plot_parcoords!, plot_ternary, plot_ternary!, plot_image, plot_image!
 export plot_mesh3d, plot_mesh3d!, plot_isosurface, plot_isosurface!, plot_volume, plot_volume!, plot_streamtube, plot_streamtube!
 export plot_choropleth, plot_choropleth!, plot_scattergeo, plot_scattergeo!
-export scattermap, choroplethmap, densitymap
 export plot_scattermap, plot_scattermap!, plot_choroplethmap, plot_choroplethmap!, plot_densitymap, plot_densitymap!
 export plot_scattermapbox, plot_scattermapbox!, plot_choroplethmapbox, plot_choroplethmapbox!, plot_densitymapbox, plot_densitymapbox!
 export set_template!, get_default_template, set_default_template!

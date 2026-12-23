@@ -242,38 +242,36 @@ const _TRANSPARENT_BACKGROUND = "rgba(0,0,0,0)"
 # Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
 const _JSON_NONFINITE_AS_NULL = (allownan = true, nan = "null", inf = "null", ninf = "null", _PLOTLY_JSON_STYLE...)
 
-# `json` of a figure: the plotly figure JSON, with non-finite numbers written
-# as `null` (plotly.js draws them as gaps) like `savefig(...; format = "json")`
-# does, where PlotlyBase's own serialiser raises on NaN/Inf. `kwargs` are
-# JSON.jl's; the non-finite keywords may be overridden. A grid figure
-# serialises its plotly figure, not its fields. The positional indent of the
-# documented `json(fig, 2)` form is JSON.jl's `pretty` keyword (its own
-# two-argument method is `json(filename, obj)`, which would bypass the
-# figure methods).
-if _JSON_IS_OWN
-	# JSON.jl's writer keywords (the fields of its `WriteOptions`, `pretty`
-	# included); any other keyword reached JSON.jl as a MethodError.
-	const _JSON_WRITE_KEYWORDS = isdefined(PlotlyBase.JSON, :WriteOptions) ?
-		Tuple(unique((:pretty, fieldnames(PlotlyBase.JSON.WriteOptions)...))) : nothing
-	_check_json_keywords(kwargs) =
-		_JSON_WRITE_KEYWORDS === nothing ? nothing : _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
-	json(p::Plot; kwargs...) = (_check_json_keywords(kwargs);
-		PlotlyBase.JSON.json(p; _JSON_NONFINITE_AS_NULL..., kwargs...))
-	json(io::IO, p::Plot; kwargs...) = (_check_json_keywords(kwargs);
-		PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL..., kwargs...))
-	json(sp::SyncPlot; kwargs...) = json(sp.plot; kwargs...)
-	json(io::IO, sp::SyncPlot; kwargs...) = json(io, sp.plot; kwargs...)
-	json(sf::SubplotFigure; kwargs...) = json(getfield(sf, :fig); kwargs...)
-	json(io::IO, sf::SubplotFigure; kwargs...) = json(io, getfield(sf, :fig); kwargs...)
-	function json(fig::Union{Plot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
-		(indent isa Bool || indent < 0) && throw(ArgumentError(
-			"json: the indent must be a non-negative integer; got $(repr(indent)).",
-		))
-		haskey(kwargs, :pretty) && throw(ArgumentError(
-			"json: pass the indent positionally or as `pretty`, not both.",
-		))
-		return json(fig; pretty = Int(indent), kwargs...)
-	end
+# A `Plot` of generic traces: what PlotlySupply and `Plot(...)` build.
+const _GenericTracePlot = Plot{<:AbstractVector{<:GenericTrace}}
+
+# `json` of a figure (JSON.jl's function, which PlotlyBase re-exports): the
+# plotly figure JSON with non-finite numbers written as `null` (plotly.js draws
+# them as gaps), as `savefig(...; format = "json")` writes it, where JSON.jl
+# alone raises on NaN/Inf. `kwargs` are JSON.jl's; the non-finite keywords may
+# be overridden. A window or grid serialises its plotly figure, not its fields.
+const _JSON_WRITE_KEYWORDS = Tuple(unique((:pretty, fieldnames(PlotlyBase.JSON.WriteOptions)...)))
+_check_json_keywords(kwargs) = _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
+function PlotlyBase.JSON.json(p::_GenericTracePlot; kwargs...)
+	_check_json_keywords(kwargs)
+	return invoke(PlotlyBase.JSON.json, Tuple{Any}, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+end
+function PlotlyBase.JSON.json(io::IO, p::_GenericTracePlot; kwargs...)
+	_check_json_keywords(kwargs)
+	return invoke(PlotlyBase.JSON.json, Tuple{IO, Any}, io, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+end
+PlotlyBase.JSON.json(fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	PlotlyBase.JSON.json(_plot_obj(fig); kwargs...)
+PlotlyBase.JSON.json(io::IO, fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	PlotlyBase.JSON.json(io, _plot_obj(fig); kwargs...)
+function PlotlyBase.JSON.json(fig::Union{_GenericTracePlot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
+	(indent isa Bool || indent < 0) && throw(ArgumentError(
+		"json: the indent must be a non-negative integer; got $(repr(indent)).",
+	))
+	haskey(kwargs, :pretty) && throw(ArgumentError(
+		"json: pass the indent positionally or as `pretty`, not both.",
+	))
+	return PlotlyBase.JSON.json(fig; pretty = Int(indent), kwargs...)
 end
 
 # Plots built by PlotlySupply (and `Plot(...)` of generic traces) serialise
@@ -281,7 +279,6 @@ end
 # `string` of a figure, and the plotly JSON MIME type. These methods are
 # narrower than PlotlyBase's (a `Plot` of any trace vector), so they extend
 # rather than replace them.
-const _GenericTracePlot = Plot{<:AbstractVector{<:GenericTrace}}
 function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwargs...)
 	_compat_reject_keywords("savejson", kwargs)
 	lowercase(splitext(filename)[2]) == ".json" || throw(ArgumentError(
@@ -309,19 +306,35 @@ _nonfinite_as_nothing(x) = x
 
 _symbol_fields(d::AbstractDict) = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(d))
 
-# The text/html MIME type (notebooks, Documenter pages, VS Code) goes through
-# PlotlyBase's `to_html`, whose serialiser raises on NaN/Inf: it renders a
-# copy built from the figure's lowered form with non-finite numbers as `null`,
-# the same document `json(fig)` describes. The figure itself is not changed.
-function Base.show(io::IO, mime::MIME"text/html", p::_GenericTracePlot; kwargs...)
-	lowered = PlotlyBase.JSON.lower(_s3_stock_copy(p))
-	data = [GenericTrace(_symbol_fields(_nonfinite_as_nothing(t))) for t in lowered[:data]]
-	layout = Layout()
-	# Set directly: the constructor would merge the layout defaults again.
-	layout.fields = _symbol_fields(_nonfinite_as_nothing(lowered[:layout]))
-	frames = [PlotlyFrame{Dict{Symbol,Any}}(_symbol_fields(_nonfinite_as_nothing(f))) for f in lowered[:frames]]
-	q = Plot(data, layout, isempty(frames) ? PlotlyFrame[] : frames, p.divid, p.config)
-	return PlotlyBase.to_html(io, q; kwargs...)
+# Notebooks, Documenter pages and VS Code show a figure through the text/html MIME
+# type. The output is a fragment that loads the plotly.js version of this package
+# from its CDN, once per page. It is the stock plotly.js, so 3-D scenes are framed
+# for it (`_s3_stock_copy`).
+function Base.show(io::IO, ::MIME"text/html", p::_GenericTracePlot)
+	figure = _html_figure(_s3_stock_copy(p))
+	figure.config[:showSendToCloud] = false
+	print(io, """
+$(_html_figure_div(figure))
+<script type="text/javascript">
+(function () {
+  var page = window.__plotlysupplyPlotlyJS || (window.__plotlysupplyPlotlyJS = {});
+  var url = $(_json_html(_PLOTLY_CDN_URL));
+  var plotly = page[url] || (page[url] = new Promise(function (resolve, reject) {
+    if (window.Plotly && window.Plotly.version === $(_json_html(_PLOTLYJS_VERSION))) { resolve(); return; }
+    var script = document.createElement("script");
+    script.src = url;
+    script.charset = "utf-8";
+    script.onload = resolve;
+    script.onerror = function () { delete page[url]; reject(new Error("plotly.js could not be loaded from " + url)); };
+    document.head.appendChild(script);
+  }));
+  plotly.then(function () {
+$(_html_draw_script(figure))
+  });
+})();
+</script>
+""")
+	return nothing
 end
 
 struct _ExportOptions
@@ -357,29 +370,38 @@ _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, o
 		occursin(_HTML_MATH_PATTERN, layout_js) || occursin(_HTML_MATH_PATTERN, data_js),
 	)
 
-# The line of a draw script that loads MathJax (once per window) before a
-# figure with math is drawn (`_mathjax_lazy_loader_script`). A load that
-# failed is recorded in the page for `_EXPORT_MATHJAX_RESULT_JS`.
-_export_mathjax_js(prepared::_PreparedRendererExport) =
-	prepared.math ?
-	"    if (!(await window.__plotlysupplyLoadMathJax())) window.__plotlysupplyMathJaxFailed = true;\n" : ""
+# The lines of a draw script that load MathJax (once per window) before a figure
+# with math is drawn (`_MATHJAX_LOADER_JS`). What went wrong is recorded in the
+# page for `_EXPORT_MATHJAX_RESULT_JS`.
+_export_mathjax_js(prepared::_PreparedRendererExport) = prepared.math ? """
+    window.__plotlysupplyTexErrors.length = 0;
+    if (!(await window.__plotlysupplyLoadMathJax($(_mathjax_local_settings_js())))) window.__plotlysupplyMathJaxFailed = true;
+""" : ""
 
-# Whether MathJax was loaded for every draw of the export just captured (and
-# the record cleared for the next one).
-const _EXPORT_MATHJAX_RESULT_JS = "(function () { const failed = window.__plotlysupplyMathJaxFailed === true; " *
-	"window.__plotlysupplyMathJaxFailed = false; return !failed; })()"
+# Whether MathJax was loaded for every draw of the export just captured, and the
+# TeX it could not parse (`[source, message]` pairs). The record is cleared for
+# the next export.
+const _EXPORT_MATHJAX_RESULT_JS = """
+(function () {
+  const loaded = window.__plotlysupplyMathJaxFailed !== true;
+  window.__plotlysupplyMathJaxFailed = false;
+  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0)};
+})()
+"""
 
 # Set while exports cannot load MathJax: the warning is given once per such
 # run of failures, and an export that typesets its math again ends the run.
 const _EXPORT_MATHJAX_FAILING = Threads.Atomic{Bool}(false)
 
-function _note_export_mathjax(typeset::Bool)
-	if typeset
+function _note_mathjax_result(result)
+	if result["loaded"] === true
 		_EXPORT_MATHJAX_FAILING[] = false
 	elseif !Threads.atomic_xchg!(_EXPORT_MATHJAX_FAILING, true)
-		@warn "savefig: MathJax could not be loaded from $(_MATHJAX_CDN_URL), so the math " *
-			"(`\$...\$`) of the figure is drawn as TeX source. Math labels need access to that " *
-			"CDN; the next export with math loads MathJax again."
+		@warn "savefig: MathJax $(_MATHJAX_VERSION) could not be loaded, so the math (`\$...\$`) of the " *
+			"figure is drawn as TeX source. The next export with math tries again."
+	end
+	for (tex, message) in unique(Tuple(String.(pair)) for pair in result["errors"])
+		@warn "savefig: MathJax could not typeset a label, so its TeX source is drawn: $message" label = "\$$tex\$"
 	end
 	return nothing
 end
@@ -1007,52 +1029,18 @@ const _HTML_MATH_PATTERN = r"\$[^$]*\$"
 Write `p` as a standalone HTML page. The page embeds the bundled plotly.js
 $(_PLOTLYJS_VERSION) that desktop plots and image exports render with (so it
 draws exactly like them and needs no network for plotly.js) and loads MathJax
-2.7.9 from its CDN when it is opened, only when the figure has math (a `\$...\$`
-pair in some text). Geo maps also need network: plotly.js fetches their
-topology (topojson) from `cdn.plot.ly`, and tile maps their tiles, so offline
-such a map draws no coastlines. Non-finite numbers become `null` and
+$(_MATHJAX_VERSION) from its CDN when it is opened, only when the figure has math
+(a `\$...\$` pair in some text). Geo maps also need network: plotly.js fetches
+their topology (topojson) from `cdn.plot.ly`, and tile maps their tiles, so
+offline such a map draws no coastlines. Non-finite numbers become `null` and
 every embedded JSON blob is escaped so user text cannot end the inline script.
 """
 function _savefig_html(io::IO, p::Plot; background::Union{Nothing,String} = nothing)
-	lowered = PlotlyBase.JSON.lower(p)
-	data = lowered[:data]
-	layout = lowered[:layout]
-	frames = lowered[:frames]
-	config = lowered[:config]
-	background === nothing || _apply_export_background!(layout, data, background)
-	get!(config, :responsive, true)
-
-	base_url_line = ""
-	if p.config.showLink === true || p.config.showEditInChartStudio === true
-		url = something(p.config.plotlyServerURL, "https://plot.ly")
-		base_url_line = "window.PLOTLYENV.BASE_URL = $(_json_html(url));\n"
-	else
-		for key in (:plotlyServerURL, :linkText, :showLink)
-			haskey(config, key) && delete!(config, key)
-		end
-	end
-
-	data_json = _json_html(data)
-	layout_json = _json_html(layout)
-	config_json = _json_html(config)
-	frames_json = isempty(frames) ? "" : _json_html(frames)
-	# MathJax (a blocking script from its CDN) only when some text may hold
-	# math, i.e. a `$...$` pair (plotly.js's own test): a figure without it
-	# draws without network access.
-	mathjax_head = any(text -> occursin(_HTML_MATH_PATTERN, text),
-		(data_json, layout_json, config_json, frames_json)) ? _mathjax_head_html() : ""
-	then_frames = isempty(frames) ? "" :
-		".then(function () { return Plotly.addFrames(gd, $(frames_json)); })" *
-		".then(function () { return Plotly.animate(gd, null); })"
-	div_width = _html_css_length(_lowered_get(layout, :width), "100%")
-	div_height = _html_css_length(_lowered_get(layout, :height), "100%")
-	divid = string(p.divid)
+	figure = _html_figure(p; background = background)
 	# The same patched Plotly.js that desktop plots and image exports use, so
 	# the saved page draws mathematical legends and text exactly like them; the
 	# page opts in to putting data a late margin push left off its axes back on
-	# them (`_PLOTLYJS_REALIGN_LAYERS_REPLACEMENT`), as the desktop window does.
-	plotlyjs_script = _compatible_plotlyjs_inline_script()
-
+	# them (patch `realign_layers`), as the desktop window does.
 	print(
 		io,
 		"""
@@ -1061,19 +1049,14 @@ function _savefig_html(io::IO, p::Plot; background::Union{Nothing,String} = noth
 <head>
   <meta charset="utf-8" />
   <style>html, body { margin: 0; padding: 0; height: 100%; }</style>
-  <script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-$(mathjax_head)
-$(plotlyjs_script)
+$(_compatible_plotlyjs_inline_script())
 </head>
 <body>
-  <div id="$(_html_attribute(divid))" class="plotly-graph-div" style="height:$(div_height); width:$(div_width);"></div>
+$(_html_figure_div(figure))
   <script type="text/javascript">
-window.PLOTLYENV = window.PLOTLYENV || {};
 window.__plotlysupplyRealignLayers = true;
-$(base_url_line)(function () {
-  var gd = document.getElementById($(_json_html(divid)));
-  if (!gd) { return; }
-  Plotly.newPlot(gd, $(data_json), $(layout_json), $(config_json))$(then_frames);
+(function () {
+$(_html_draw_script(figure))
 })();
   </script>
 </body>
@@ -1081,6 +1064,56 @@ $(base_url_line)(function () {
 """,
 	)
 	return nothing
+end
+
+# The parts of a figure that an HTML page draws.
+function _html_figure(p::Plot; background::Union{Nothing,String} = nothing)
+	lowered = PlotlyBase.JSON.lower(p)
+	config = Dict{Symbol,Any}(pairs(lowered[:config]))
+	get!(config, :responsive, true)
+	background === nothing || _apply_export_background!(lowered[:layout], lowered[:data], background)
+	return (divid = string(p.divid), data = lowered[:data], layout = lowered[:layout],
+		frames = lowered[:frames], config = config)
+end
+
+function _html_figure_div(figure)
+	width = _html_css_length(_lowered_get(figure.layout, :width), "100%")
+	height = _html_css_length(_lowered_get(figure.layout, :height), "100%")
+	return "  <div id=\"$(_html_attribute(figure.divid))\" class=\"plotly-graph-div\" " *
+		"style=\"height:$height; width:$width;\"></div>"
+end
+
+# Longest time (ms) a page waits for MathJax before it draws a figure.
+const _HTML_MATHJAX_BUDGET_MS = 10_000
+
+# JavaScript statements that draw `figure` in its div once `Plotly` is defined. A
+# figure with math first waits for MathJax from its CDN, for a limited time; when
+# MathJax arrives later, the figure is drawn again. A MathJax 3 or 4 that the page
+# (a notebook) already has is used as it is, and an older one is left alone.
+function _html_draw_script(figure)
+	data, layout, config = _json_html(figure.data), _json_html(figure.layout), _json_html(figure.config)
+	frames = isempty(figure.frames) ? "" : _json_html(figure.frames)
+	animate = isempty(frames) ? "" :
+		".then(function () { return Plotly.addFrames(gd, $frames); })" *
+		".then(function () { return Plotly.animate(gd, null); })"
+	draw = """
+  var gd = document.getElementById($(_json_html(figure.divid)));
+  if (!gd) { return; }
+  var draw = function () {
+    return Plotly.newPlot(gd, $data, $layout, $config)$animate;
+  };"""
+	any(text -> occursin(_HTML_MATH_PATTERN, text), (data, layout, config, frames)) ||
+		return draw * "\n  draw();"
+	return draw * """
+
+  if (window.MathJax && window.MathJax.version) { draw(); return; }
+  if (!window.__plotlysupplyLoadMathJax) {$(_MATHJAX_LOADER_JS)  }
+  var settings = $(_mathjax_settings_js(; cdn = true));
+  window.__plotlysupplyLoadMathJax(settings, $(_HTML_MATHJAX_BUDGET_MS)).then(function (ready) {
+    draw();
+    if (ready) { return; }
+    window.__plotlysupplyLoadMathJax(settings).then(function (late) { if (late) { Plotly.redraw(gd); } });
+  });"""
 end
 
 function _savefig_json(io::IO, p::Plot; background::Union{Nothing,String} = nothing)
@@ -1443,8 +1476,8 @@ function _finalize_image(data_url::String, fmt::String, options::_ExportOptions)
 		bytes = _tiff_encode(width, height, channels, pixels, dpi)
 	elseif fmt == "jpeg"
 		dpi === nothing || (bytes = _jpeg_set_density(bytes, dpi))
-	elseif fmt == "svg"
-		svg = _svg_merge_mathjax_glyphs(String(bytes))
+	elseif fmt == "svg" && (options.deterministic || options.units !== :px)
+		svg = String(bytes)
 		options.deterministic &&
 			(svg = _svg_canonical_elements(_svg_canonical_root(_svg_stable_ids(svg))))
 		if options.units !== :px
@@ -2222,8 +2255,8 @@ function _capture_renderer_outputs(
 		urls[fmt] = _capture_image_data_url(ec, win, divid, prepared, fmt)
 	end
 	captures = Pair{String,_CapturedPDF}[]
-	# Whether MathJax typeset the figure's math (`nothing`: it has none).
-	typeset = nothing
+	# What MathJax made of the figure's math (`nothing`: it has none).
+	math = nothing
 	try
 		for fmt in pdf_formats
 			job_id = _next_pdf_job_id_locked!(state)
@@ -2240,12 +2273,12 @@ function _capture_renderer_outputs(
 			)
 			push!(captures, fmt => captured)
 		end
-		prepared.math && (typeset = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS) === true)
+		prepared.math && (math = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS))
 	catch
 		_discard_captured_pdfs(captures)
 		rethrow()
 	end
-	return (urls, captures, typeset)
+	return (urls, captures, math)
 end
 
 # Remove the private directories of captures that will not be consumed.
@@ -2287,7 +2320,7 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	urls, captures, typeset = _with_export_window(
+	urls, captures, math = _with_export_window(
 		state;
 		ec = ec,
 		timeout_s = options.timeout,
@@ -2334,7 +2367,7 @@ function _export_outputs(
 			rethrow()
 		end
 	end
-	typeset === nothing || _note_export_mathjax(typeset)
+	math === nothing || _note_mathjax_result(math)
 
 	for (index, (fmt, captured)) in enumerate(captures)
 		try
@@ -2638,7 +2671,7 @@ by plotly.js in a hidden Electron window (no Kaleido or Python needed); eps is
 converted from a PDF print by Ghostscript (`gs` must be on `PATH`); html and
 json are written in-process. JSON and HTML write non-finite numbers (`NaN`,
 `±Inf`) as `null`, which plotly.js draws as a gap. An html file embeds the
-bundled plotly.js renderer (about 4.5 MB) and loads MathJax from its CDN when
+bundled plotly.js renderer (about 4.8 MB) and loads MathJax from its CDN when
 mathematical text is present.
 
 What each file contains:
@@ -2753,15 +2786,12 @@ With several file names the options and destinations are validated first.
 Each distinct format is rendered once and the files are published one by one
 after all the outputs are ready.
 
-LaTeX labels are typeset by MathJax 2.7 in the font chosen with
+LaTeX labels are typeset by MathJax $(_MATHJAX_VERSION) in the font chosen with
 [`set_default_mathtext!`](@ref)`(; font = ...)`, one of `"Latin-Modern"` (the
-default), `"TeX"`, `"STIX-Web"`, `"Asana-Math"`, `"Neo-Euler"`,
-`"Gyre-Pagella"` and `"Gyre-Termes"`. When no font is set that way, the
-environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT` (same names) is used. The
-font applies to html and image export and to live windows. Under
-Latin-Modern, `\\mathcal` draws Latin Modern's script letters, and
-`\\boldsymbol{\\nabla}`, `\\boldsymbol{\\partial}` and `\\boldsymbol{\\ell}` stay
-upright-regular (the font has no bold glyphs for them; `font = "TeX"` has).
+default), `"TeX"`, `"STIX-Web"` and `"Asana-Math"`. When no font is set that way,
+the environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT` (same names) is used.
+The font applies to html and image export and to live windows. TeX that MathJax
+cannot read is drawn as its source, with a warning.
 
 # Errors
 `ArgumentError` for unknown keywords, invalid values, an unsupported format, a
@@ -3625,11 +3655,9 @@ for (fn, desc) in (
 	(:candlestick, "candlestick financial"),
 	(:carpet, "carpet coordinate-system"),
 	(:choropleth, "geographic choropleth"),
-	(:choroplethmapbox, "Mapbox-tiled choropleth"),
 	(:cone, "3D cone vector-field"),
 	(:contour, "2D contour"),
 	(:contourcarpet, "contour over a `carpet` coordinate system"),
-	(:densitymapbox, "density heatmap on Mapbox tiles"),
 	(:funnel, "funnel"),
 	(:funnelarea, "funnel-area"),
 	(:heatmap, "heatmap"),
@@ -3653,7 +3681,6 @@ for (fn, desc) in (
 	(:scattercarpet, "scatter over a `carpet` coordinate system"),
 	(:scattergeo, "geographic scatter"),
 	(:scattergl, "WebGL scatter"),
-	(:scattermapbox, "scatter on Mapbox tiles"),
 	(:scatterpolar, "polar scatter"),
 	(:scatterpolargl, "WebGL polar scatter"),
 	(:scatterternary, "ternary scatter"),
@@ -4085,9 +4112,8 @@ for (fn, name, desc) in (
 	(:update_scenes!, "scene", "3D scene"),
 	(:update_ternaries!, "ternary", "ternary"),
 	(:update_geos!, "geo", "geographic"),
-	(:update_mapboxes!, "mapbox", "mapbox"),
 )
-	subplot_note = if fn in (:update_geos!, :update_mapboxes!)
+	subplot_note = if fn === :update_geos!
 		"On a [`SubplotFigure`](@ref) `sf` the update applies to the `$(name)` " *
 		"object of ONE cell: the cell given by `row`/`col` (pass both) or, " *
 		"without them, the active cell, which then becomes the active cell; " *

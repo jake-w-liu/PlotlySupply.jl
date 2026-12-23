@@ -173,11 +173,11 @@ function _label3d_macro!(cur::_TexPlainCursor, name::String)
 	end
 	name in _TEX_PLAIN_IGNORED && return ""
 	name in _LABEL3D_BOLD_MATH_MACROS && return "<b>" * _label3d_arg!(cur) * "</b>"
-	name in _LABEL3D_BOLD_TEXT_MACROS && return "<b>" * _tex_plain_raw_arg!(cur) * "</b>"
+	name in _LABEL3D_BOLD_TEXT_MACROS && return "<b>" * _tex_plain_text_arg!(cur) * "</b>"
 	name in _LABEL3D_ITALIC_MATH_MACROS && return "<i>" * _label3d_arg!(cur) * "</i>"
-	name in _LABEL3D_ITALIC_TEXT_MACROS && return "<i>" * _tex_plain_raw_arg!(cur) * "</i>"
+	name in _LABEL3D_ITALIC_TEXT_MACROS && return "<i>" * _tex_plain_text_arg!(cur) * "</i>"
 	name in _TEX_PLAIN_FONT_MACROS && return _label3d_arg!(cur)
-	name in _TEX_PLAIN_TEXT_MACROS && return _tex_plain_raw_arg!(cur)
+	name in _MATHTEXT_TEXT_MACROS && return _tex_plain_text_arg!(cur)
 	if name == "mathbb"
 		arg = _label3d_arg!(cur)
 		return get(_TEX_PLAIN_BLACKBOARD, arg, arg)
@@ -4129,7 +4129,7 @@ end
 # with no original is copied, so the snapshot can be restored again.
 function _s3_restore_value(value, originals::IdDict{Any, Any}, done::IdDict{Any, Any})
 	haskey(done, value) && return done[value]
-	if value isa PlotlyBase.PlotlyAttribute || value isa Dict
+	if value isa PlotlyBase.PlotlyAttribute || value isa _BuiltinMutationDict
 		original = get(originals, value, nothing)
 		original isa typeof(value) || return (done[value] = deepcopy(value))
 		done[value] = original

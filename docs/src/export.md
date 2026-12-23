@@ -14,7 +14,7 @@ The format comes from the file extension (`format` overrides it):
 | `eps` | Ghostscript from the PDF | `gs` must be on `PATH`; text is outlines; translucent colours are blended over their background |
 | `png`, `jpeg` (`.jpg`) | plotly.js in a hidden Electron window | raster, exactly `round(width * scale)` pixels; `dpi` is stored in the file; JPEG is lossy (quality 0.92) |
 | `tiff` (`.tif`) | plotly.js in a hidden Electron window | raster, baseline TIFF 6.0, lossless LZW, 8-bit RGB (RGBA when a pixel is translucent), resolution tags set, 300 dpi unless `dpi`/`scale` say otherwise |
-| `html` | Julia | interactive page; embeds the patched plotly.js (about 4.5 MB per file), MathJax comes from its CDN when the figure has math |
+| `html` | Julia | interactive page; embeds the patched plotly.js (about 4.8 MB per file), MathJax comes from its CDN when the figure has math |
 | `json` | Julia | the plotly figure JSON |
 
 No Kaleido or Python is needed. `NaN` and `Inf` are written as `null` in
@@ -154,12 +154,13 @@ field and colorbar fitted to that size, not to the size it had on screen.
 
 LaTeX labels are typeset by MathJax with the `Latin-Modern` font unless
 [`set_default_mathtext!`](@ref)`(; font = ...)` chooses another (`"TeX"`,
-`"STIX-Web"`, `"Asana-Math"`, `"Neo-Euler"`, `"Gyre-Pagella"`,
-`"Gyre-Termes"`); the environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT`
-(same names) is only the fallback. MathJax is loaded from a CDN, so exporting
-a figure with math needs network access. An export that cannot load it draws
-the math as its TeX source and warns (once, until an export typesets math
-again); the next export with math loads MathJax again.
+`"STIX-Web"`, `"Asana-Math"`, see [Text and math](text.md)); the environment
+variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT` (same names) is only the fallback.
+MathJax is downloaded with the first math label of the installation and then
+used from disk. An export that cannot load it draws the math as its TeX source
+and warns (once, until an export typesets math again); the next export with
+math tries again. TeX that MathJax cannot read is drawn as its source, with a
+warning that names the label and the reason.
 
 plotly.js is patched when it is loaded (windows, image export and the HTML
 file all use the patched copy): math text groups get an explicit font family

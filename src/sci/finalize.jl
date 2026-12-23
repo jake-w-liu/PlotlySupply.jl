@@ -998,7 +998,7 @@ end
 # `meta` committed the staged copies the new `meta` held). Anything else
 # (an array, a value) is `new`; `done` maps each new container to its kept one.
 function _fin_keep_container!(old, new, done::IdDict{Any, Any})
-	(old === new || !(new isa Dict || new isa PlotlyBase.PlotlyAttribute)) && return new
+	(old === new || !(new isa _BuiltinMutationDict || new isa PlotlyBase.PlotlyAttribute)) && return new
 	haskey(done, new) && return done[new]
 	typeof(old) === typeof(new) || return new
 	done[new] = old
@@ -1106,6 +1106,11 @@ function _fin_text_chars(text)
 	s = replace(s, r"\\[A-Za-z]+" => "x", r"[\$\{\}\^_]" => "")
 	return length(s)
 end
+
+# A tick label given as text, in characters of 0.6 em (what plotly.js' own
+# labels, whose text is not known, are counted at): from its width in the
+# figure's font, measured at 100 px, where glyph rounding does not show.
+_fin_label_chars(text) = _text_extent(text isa AbstractString ? text : string(text), 100.0)[1] / 60
 
 # A `<…>` holding no other `<` or `>` (plotly.js 2.35.2 svg_text_utils
 # SPLIT_TAGS) is dropped when plotly styles it, its name (after `<` or `</`,
@@ -1225,7 +1230,7 @@ function _fin_tick_chars(mapping, lo::Float64, hi::Float64, len_px::Float64, isl
 	_cmn_mapping_get(mapping, :showticklabels) === false && return 0
 	text = _cmn_mapping_get(mapping, :ticktext)
 	if (text isa AbstractVector || text isa Tuple) && !isempty(text)
-		return maximum(_fin_text_chars, text)
+		return maximum(_fin_label_chars, text)
 	end
 	extra = 0
 	for key in (:tickprefix, :ticksuffix)
@@ -1443,20 +1448,12 @@ function _fin_title_push(mapping, font::Float64)
 	text = _fin_title_text(mapping)
 	isempty(text) && return 0.0
 	size = _fin_mapping_font_size(_cmn_mapping_get(mapping, :title), :font, _plotly_big_font(font))
-	# Every further line of a multi-line title adds one line height, every
-	# further row of a math title `_FIN_MATH_ROW_EM` (what the patched
-	# plotly.js pushes for it, src/plotlyjs_compat_asset.jl `St`).
+	# Every further line of a multi-line title adds one line height, a math
+	# title what it reaches beyond a plain line (`_axes_title_box_record!`).
 	lines = 1 + count(_FIN_LINE_BREAK, text)
 	return _fin_title_base(mapping) + _FIN_TITLE_PER_PX * size + (lines - 1) * _FIN_LINE_EM * size +
-		_fin_math_title_rows(text) * _FIN_MATH_ROW_EM * size
+		sum(_text_math_overhang(text, size))
 end
-
-# Extra rows (`\\`) of a `$…$` title, which the patched plotly.js gives
-# `_FIN_MATH_ROW_EM` title font sizes of room each (src/plotlyjs_compat_asset.jl,
-# `St`: the same test, the whole text between `$` signs); 0 for other text.
-const _FIN_MATH_ROW_EM = 1.6
-_fin_math_title_rows(text::AbstractString) =
-	(length(text) >= 2 && startswith(text, '$') && endswith(text, '$')) ? count("\\\\", text) : 0
 
 # D24: the measured base holds plotly_white's 15 px `title.standoff`; an
 # axis's own standoff (the title gap of a sized style, or the user's) moves
@@ -1864,7 +1861,7 @@ function _fin_bar_width(layout::Layout, item::_FinBar, Hp::Float64; len_px = not
 		if key !== nothing
 			# A math title drawn beside the bar as an annotation.
 			annotation = _fin_right_title_annotation(layout, key)
-			annotation === nothing || (width += _fin_math_title_depth(annotation, font) + 4)
+			annotation === nothing || (width += _fin_math_title_depth(annotation, font))
 			# One drawn above or below it, from the bar's left edge.
 			for end_side in (:top, :bottom)
 				above = _fin_title_annotation(layout, key, end_side)
@@ -1899,29 +1896,13 @@ end
 # of up to two characters at about half width.
 const _FIN_BAR_OFFSET_CHARS = 4
 
-# Width of a -90 deg MathJax colorbar title, in font sizes: rendered at the
-# default 12 px, `$E_z$`, `$|J_s|$`, `$|E|^2$` and `$\frac{a}{b}$` measured
-# 13.5, 16, 18 and 19 px wide.
-const _FIN_MATH_TITLE_EM = 1.6
-
 # Px a math colorbar title annotation takes across its lines (the width of a
-# -90 deg title, the height of an upright one), from the anchor side of its
-# box to the far side of the glyphs: its lines and MathJax rows measured by
-# `_text_extent` (a fraction or a second line, tm-cbar-math-title-clip: a
-# 1.6 em guess cut them at the figure edge) times `_FIN_MATH_TITLE_BOX`,
-# never less than the `_FIN_MATH_TITLE_EM` measured for one row.
+# -90 deg title, the height of an upright one), its frame included.
 function _fin_math_title_depth(annotation, font::Float64)
 	size = _fin_mapping_font_size(annotation, :font, font)
 	text = _cmn_mapping_get(annotation, :text)
-	depth = text isa AbstractString ? _FIN_MATH_TITLE_BOX * _text_extent(text, size)[2] : 0.0
-	return max(depth, _FIN_MATH_TITLE_EM * size)
+	return _text_extent(text isa AbstractString ? text : "", size)[2] + _TEXT_ANNOTATION_FRAME
 end
-
-# plotly.js 2.35.2 centres the glyphs of a math annotation in the box of its
-# MathJax svg plus the frame: rendered -90 deg colorbar titles (one row, a
-# fraction, two lines; 12 px :default and :ieee) reached 1.09-1.19 x their
-# `_text_extent` past the annotation's anchor.
-const _FIN_MATH_TITLE_BOX = 1.2
 
 # The math title annotation on `side` of the bar keyed `key` (coloraxis id
 # or plot-area key, see `_cbar_title_owner`), or `nothing`.
@@ -3235,23 +3216,6 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 			est > have + 0.5 && (layout_updates[Symbol(:margin_, letter)] = _style_number(ceil(est)))
 		end
 	end
-	# A math x title at the bottom paper edge (vm-xtitleclip).
-	# A bottom margin left to plotly (unset, 80 px) is not raised.
-	current_b = _cmn_mapping_get(get(layout.fields, :margin, nothing), :b)
-	math_b = 0.0
-	if _fin_isfinite_real(current_b)
-		# The margin before the room engine raised it (its record), as the
-		# user or style set it.
-		rec = get(_room_margin_record(layout), :b, nothing)
-		base_b = rec !== nothing && abs(Float64(current_b) - rec[2]) <= 0.5 ? rec[1] : Float64(current_b)
-		math_b = _fin_math_xtitle_px(layout; pending = layout_updates, base = base_b, accs, Wp = plan.Wp)
-	end
-	if math_b > 0
-		_room_note_margin!(plan, :b, math_b)
-		queued = get(layout_updates, :margin_b, nothing)
-		have = max(Float64(current_b), _fin_isfinite_real(queued) ? Float64(queued) : 0.0)
-		math_b > have + 0.5 && (layout_updates[:margin_b] = _style_number(ceil(math_b)))
-	end
 	_room_margin_updates!(plan)
 	# What polar and ternary subplots need outside their discs is kept too
 	# (`_fin_domain_margin_needs`).
@@ -3293,7 +3257,7 @@ function _fin_bar_plot_needs(bars_by_area, layout::Layout)
 		side = something(_fin_string(_cmn_mapping_get(title, :side)), vertical ? "top" : "right")
 		titled = text !== nothing && !isempty(text)
 		if vertical
-			along = titled && side in ("top", "bottom") ? _room_text_height(text, size) + 5 : 0.0
+			along = titled && side in ("top", "bottom") ? _text_extent(text, size)[2] + 5 : 0.0
 			need_h = max(need_h, along + 2 * _cbar_real(bar, :ypad, 10.0) + 1)
 		else
 			along = titled && side == "right" ? _text_extent(text, size)[1] + size / 2 : 0.0
@@ -3479,7 +3443,9 @@ function _fin_wrap_holds(layout::Layout)
 	return out
 end
 
-_fin_wrap_lines(text::AbstractString) = 1 + count(_ -> true, eachmatch(_FIN_LINE_BREAK, text)) + _fin_math_title_rows(text)
+# Lines of a title: `<br>` breaks, and the rows of a wrapped math title.
+_fin_wrap_lines(text::AbstractString) =
+	1 + count(_FIN_LINE_BREAK, text) + (startswith(text, '$') ? count("\\\\", text) : 0)
 
 # The wrap record of `layout`: axis key => (title as written, as wrapped,
 # whether the title had a standoff the wrap did not write: the user's or
@@ -3704,13 +3670,35 @@ function _fin_math_title_words(text::AbstractString)
 			push!(current, (false, piece))
 			continue
 		end
-		for (k, part) in enumerate(split(piece, ' '))
+		for (k, part) in enumerate(_fin_tex_text_words(piece))
 			k > 1 && !isempty(current) && (push!(words, current); current = Tuple{Bool, String}[])
-			isempty(part) || push!(current, (true, String(part)))
+			isempty(part) || push!(current, (true, part))
 		end
 	end
 	isempty(current) || push!(words, current)
 	return (prefix, words)
+end
+
+# The text of a `\text{…}` argument split at the spaces a line may break at:
+# not one of a group (`\textit{two words}`), of math in the text (`\(…\)`) or
+# written as `\ `.
+function _fin_tex_text_words(piece::AbstractString)
+	words = [IOBuffer()]
+	depth = 0
+	escaped = false
+	for c in piece
+		if escaped
+			depth += c == '(' ? 1 : c == ')' ? -1 : 0
+		elseif c == ' ' && depth == 0
+			push!(words, IOBuffer())
+			continue
+		else
+			depth += c == '{' ? 1 : c == '}' ? -1 : 0
+		end
+		print(words[end], c)
+		escaped = c == '\\' && !escaped
+	end
+	return String.(take!.(words))
 end
 
 # The TeX of `words` set on one row, a space between words (in a text run;
@@ -4501,7 +4489,8 @@ end
 # (`_fin_x_turned_labels_px`), which is known given the axis extents `accs`
 # and the axis length `len` (px): counted as one line, the room below an
 # axis whose labels `xticks!(...; angle)` or plotly turned put colorbars,
-# captions and the next grid row over the labels and the axis title.
+# captions and the next grid row over the labels and the axis title. A tall
+# math label (a fraction) adds what it reaches beyond a line.
 function _fin_x_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = nothing)
 	axis = get(layout.fields, xkey, nothing)
 	_cmn_mapping_get(axis, :visible) === false && return 0.0
@@ -4511,6 +4500,10 @@ function _fin_x_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = no
 	if _cmn_mapping_get(axis, :showticklabels) !== false
 		turned = accs === nothing || len === nothing ? nothing : _fin_x_turned_labels_px(layout, xkey, accs, Float64(len))
 		labels = something(turned, (_fin_axis_type(layout, xkey) == "log" ? 1.8 : 1.4) * tickfont + 1)
+		texts = _cmn_mapping_get(axis, :ticktext)
+		if texts isa AbstractVector || texts isa Tuple
+			labels += maximum(t -> t isa AbstractString ? sum(_text_math_overhang(t, tickfont)) : 0.0, texts; init = 0.0)
+		end
 	end
 	return labels + _fin_tick_len(axis) + _fin_title_push(axis, font)
 end
@@ -4768,7 +4761,7 @@ function _fin_left_decoration(layout::Layout, accs, ykey::Symbol, dy, Hp::Float6
 	return _fin_y_labels_px(layout, accs, ykey, dy, Hp)
 end
 
-const _FIN_DOMAIN_SUBPLOT = r"^(scene|polar|ternary|geo|mapbox|map|smith)([2-9]|[1-9][0-9]+)?$"
+const _FIN_DOMAIN_SUBPLOT = r"^(scene|polar|ternary|geo|map|smith)([2-9]|[1-9][0-9]+)?$"
 
 # The plot areas of `positions` (`domains` overriding axis domains): per
 # base x axis `(dx, dy, ykey)`, per domain subplot (scene, polar, ...)
@@ -4856,9 +4849,6 @@ const _FIN_HBAR_TITLE_RISE = 0.35
 # titles, a cell legend, a colorbar and a figure legend at the IEEE
 # single-column size (336 x 252 px) needs 62 % between its rows.
 const _ROOM_MAX_SHARE = 2 / 3
-# Height of a MathJax colorbar title drawn above or below a horizontal bar,
-# in font sizes (`$|E|^2$` and `$\frac{a}{b}$` render about 1.6 em tall).
-const _FIN_MATH_TITLE_H = 1.8
 
 """
 	_RoomRequest
@@ -5050,33 +5040,6 @@ function _room_current(layout::Layout, key::Symbol)
 		value === nothing && return nothing
 	end
 	return value
-end
-
-"""
-	_room_text_width(text, fontsize) -> px
-	_room_text_height(text, fontsize) -> px
-
-Generous size estimates of a label: HTML tags and `\$` dropped, a TeX
-command as one glyph, 0.6 em per character, the widest `<br>` line; 1.4 em
-per line, 2.2 em for a line of a math text with fractions, sums, integrals
-or scripts.
-"""
-function _room_text_width(text, fontsize::Real)
-	s = text isa AbstractString ? String(text) : string(text)
-	lines = split(s, r"<br\s*/?>"i)
-	return maximum(line -> _fin_text_chars(line), lines) * 0.6 * Float64(fontsize)
-end
-
-function _room_text_height(text, fontsize::Real)
-	s = text isa AbstractString ? String(text) : string(text)
-	isempty(s) && return 0.0
-	math = occursin('$', s)
-	total = 0.0
-	for line in split(s, r"<br\s*/?>"i)
-		tall = math && occursin(r"\\frac|\\dfrac|\\sum|\\int|\^|_", line)
-		total += (tall ? 2.2 : 1.4) * Float64(fontsize)
-	end
-	return total
 end
 
 _room_box(xd, yd) = (xd === nothing || yd === nothing) ? nothing :
@@ -6433,7 +6396,7 @@ _room_bar_key(item::_FinBar) = item.coloraxis !== nothing ? "coloraxis:$(item.co
 # automargin push redraws a geo or map figure (render probe Z49: the legend
 # kept its place for the first margins and ran into the bar placed for the
 # grown ones; with the margin set beforehand both match).
-const _FIN_MARGIN_FIRST_SUBPLOT = r"^(geo|map|mapbox)([2-9]|[1-9][0-9]+)?$"
+const _FIN_MARGIN_FIRST_SUBPLOT = r"^(geo|map)([2-9]|[1-9][0-9]+)?$"
 
 # The math title annotation of a bar (`_cbar_find_title_annotation`), under
 # the bar's own key (`_FinBar.title`): a bar of a plot area without one has
@@ -6461,17 +6424,10 @@ function _fin_hbar_above(plan, item::_FinBar)
 end
 
 # Px a horizontal bar's math title annotation on `side` (:top or :bottom)
-# takes across its rows: measured as for a vertical bar's title
-# (`_fin_math_title_depth`), at least the 1.8 em of one row, and the 4 px
-# between it and the bar. A fixed 1.8 em cut a two-line or a fraction title
-# at the page bottom and ran a two-line top title into the x title (seams-26:
-# :default, the title reached 527 px on a 500 px page).
+# takes across its rows, and the 4 px between it and the bar.
 function _fin_hbar_math_title_px(plan, item::_FinBar, side::Symbol)
-	height = _FIN_MATH_TITLE_H * plan.font
-	key = item.title
-	annotation = key === nothing ? nothing : _fin_title_annotation(plan.layout, key, side)
-	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
-	return height + 4
+	annotation = _fin_title_annotation(plan.layout, item.title, side)
+	return annotation === nothing ? 0.0 : _fin_math_title_depth(annotation, plan.font) + 4
 end
 
 # Px a vertical bar's math title (`title_side = :top`/`:bottom`: an annotation
@@ -6760,19 +6716,14 @@ end
 
 # Px a vertical bar's math title drawn above it (`_cbar_title_annotation`,
 # side :top) reaches above the bar's top end: the gap clearing the end tick
-# label plus the MathJax height. 0 without such a title.
+# label plus the height of the title. 0 without such a title.
 function _fin_vbar_title_above(plan, item::_FinBar)
 	found = _fin_bar_title_annotation(plan.p, item)
 	(found === nothing || found.side !== :top) && return 0.0
 	tick = _fin_mapping_font_size(item.bar, :tickfont, plan.font)
 	clear = 2 + max(0.0, 0.5 * _CBAR_LINE_EM * tick - _cbar_real(item.bar, :ypad, 10.0))
-	# The title's own rows, as below the bar (`_room_vbar_title_px`): a fixed
-	# 1.8 em left a two-line title 1.1 px past the figure top under :ieee
-	# (S-text-legend-1: 28.7 px drawn, 19.2 px reserved).
 	annotation = _fin_title_annotation(plan.layout, item.title, :top)
-	height = _FIN_MATH_TITLE_H * plan.font
-	annotation === nothing || (height = max(height, _fin_math_title_depth(annotation, plan.font)))
-	return clear + height
+	return annotation === nothing ? 0.0 : clear + _fin_math_title_depth(annotation, plan.font)
 end
 
 # The same below the bar (`title_side = :bottom`), on the bottom areas `areas`
@@ -7244,7 +7195,7 @@ function _room_requests!(plan, ::Val{:offset})
 		side === nothing && continue
 		text = _cmn_mapping_get(item, :text)
 		text isa AbstractString || continue
-		width = _text_extent(text, _fin_mapping_font_size(item, :font, plan.font))[1]
+		width = _text_extent(text, _fin_mapping_font_size(item, :font, plan.font))[1] + _TEXT_ANNOTATION_FRAME
 		px = width - _room_label_px(plan.areas[area].own[side]) - _ROOM_GAP
 		px > 0 && _request_room!(plan, area, side, px; owner = :offset, key = String(name) * ":side", order = 90)
 	end
@@ -7260,7 +7211,7 @@ function _room_requests!(plan, ::Val{:grid_titles})
 		_cmn_mapping_get(item, :visible) === false && continue
 		text = _cmn_mapping_get(item, :text)
 		(text isa AbstractString && !isempty(text)) || continue
-		px = _room_text_height(text, _fin_mapping_font_size(item, :font, plan.font))
+		px = _text_extent(text, _fin_mapping_font_size(item, :font, plan.font))[2]
 		_request_room!(plan, :figure, letter == "x" ? :bottom : :left, px;
 			owner = :grid_titles, key = letter, order = 5)
 	end
@@ -7528,6 +7479,32 @@ function _fin_orphan_cbar_titles(p::Plot)
 	return length(kept) == length(existing) ? nothing : kept
 end
 
+# A math colorbar title without a font size gets the one plotly.js gives a plain
+# title: 1.2 times the layout font, rounded. The size written last is recorded
+# in `layout.meta`, so that such titles follow a later change of the layout
+# font; any other size is the user's or the style's. Returns the annotations
+# to write (`base` when nothing changes).
+const _FIN_CBAR_TITLE_SIZE_KEY = Symbol("plotlysupply:cbtitlesize")
+
+function _fin_size_cbar_titles!(p::Plot, base)
+	_fin_has_cbar_titles(p) || return base
+	existing = base === nothing ? p.layout.fields[:annotations] : base
+	auto = round(Int, 1.2 * _fin_font_size(p.layout), RoundNearestTiesUp)
+	written = _fin_meta_get(p.layout, _FIN_CBAR_TITLE_SIZE_KEY)
+	result = nothing
+	for (i, item) in enumerate(existing)
+		name = _cmn_item_name(item)
+		(name isa AbstractString && startswith(name, _CBAR_TITLE_ANNOTATION_PREFIX)) || continue
+		size = _cmn_mapping_get(_cmn_mapping_get(item, :font), :size)
+		(size === nothing || (size == written && size != auto)) || continue
+		result === nothing && (result = collect(Any, existing))
+		result[i] = _style_update_path(item, (:font,), Dict{Symbol, Any}(:size => auto), "layout.annotations[$(i)]", "colorbar title")
+	end
+	result === nothing && return base
+	_fin_meta_set!(p.layout, _FIN_CBAR_TITLE_SIZE_KEY, auto)
+	return result
+end
+
 const _FIN_PANEL_TITLE_NAME = r"^plotlysupply:title!?:(\d+):(\d+)(:.*)?$"
 
 # `annotations` (the layout's when `nothing`) with every panel title
@@ -7730,11 +7707,12 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	# `strict` is the append-only fast path (`_transactional_high_level_plot_mutation!`).
 	strict && _fin_own_meta!(p.layout)
 	keyed = _fin_symbol_keys!(p.layout)
+	keyed |= _fin_upgrade_retired!(ctx)
 	records = _fin_owned_meta_snapshot(p.layout)
 	hosts_written = ctx.sf !== nothing && _fin_sync_inset_hosts!(p.layout, ctx.insets)
 	updates = _fin_match_group_updates(p.layout, p.data)
-	orphans = _fin_orphan_cbar_titles(p)
-	orphans === nothing || (updates[:annotations] = orphans)
+	titles = _fin_size_cbar_titles!(p, _fin_orphan_cbar_titles(p))
+	titles === nothing || (updates[:annotations] = titles)
 	# One collection for the run (Z81): no write of the run changes an extent
 	# (see `_FinAxes`).
 	accs = _fin_collect_axes(p)
@@ -7783,6 +7761,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 		(fitted || refit) || break
 		wrote = true
 	end
+	_axes_title_box_record!(p.layout)
 	_FIN_LAST_ROUNDS[] = rounds
 	# M5: 3-D scenes are framed for the final domains and margins, at the
 	# export size when there is one (scene3d.jl; layout writes only).
@@ -7799,7 +7778,7 @@ end
 # legends, colour axes, the margin, title and font) holding one is replaced
 # by a Symbol-keyed copy, its nested mappings with it (arrays and other
 # values are kept as they are; a Symbol key beside the same String one
-# wins). Other entries can hold data mappings keyed by Strings (a Mapbox
+# wins). Other entries can hold data mappings keyed by Strings (a map
 # style object) and are left as they are. Returns whether it replaced
 # anything.
 const _FIN_SYMBOL_KEY_ENTRY = r"^(?:(?:xaxis|yaxis|legend|coloraxis)\d*|margin|title|font)$"
@@ -7836,6 +7815,20 @@ function _fin_with_symbol_keys(x::AbstractDict)
 		out[k isa Symbol ? k : Symbol(string(k))] = _fin_with_symbol_keys(v)
 	end
 	return out
+end
+
+# Rewrite retired plotly.js names (src/retired_attributes.jl). Returns whether
+# the figure used any.
+function _fin_upgrade_retired!(ctx::_FinContext)
+	wrote = _fin_relayout!(ctx, _retired_layout_updates(ctx.p.layout.fields))
+	for (index, trace) in enumerate(ctx.p.data)
+		trace isa GenericTrace || continue
+		updates = _retired_trace_updates(trace.fields)
+		isempty(updates) && continue
+		_fin_restyle!(ctx, index, updates)
+		wrote = true
+	end
+	return wrote
 end
 
 # The finalizer's records in `layout.meta` (`plotlysupply:` keys), copied:
@@ -8029,55 +8022,6 @@ function _fin_trace_margin_updates!(updates::Dict{Symbol, Any}, p::Plot, height:
 	return updates
 end
 
-# plotly.js 2.35.2 pushes the bottom margin for an x title by its tick depth,
-# standoff and one title font size (axes.js, the same for any title), but a
-# MathJax title is drawn lower: its glyph box reached 0.44-0.77 title font
-# sizes past `_fin_x_labels_px` where a plain title stayed within it
-# (vm-xtitleclip: `$x$ ($\mu$m)`, `$\ell = L/\sqrt{T}$`, `$\frac{a}{b}$` and
-# "frequency $f$ (Hz)" under :default, :ieee, :aps and :nature, measured on
-# 4x PNGs), so under a tight bottom margin (4 px) the descenders were cut at
-# the page edge. `_FIN_MATH_XTITLE_EM` title font sizes plus
-# `_FIN_MATH_XTITLE_PAD` px cover the largest measured.
-const _FIN_MATH_XTITLE_EM = 0.8
-const _FIN_MATH_XTITLE_PAD = 1.0
-
-# The px the bottom margin needs for the math titles of the x axes drawn at
-# the bottom paper edge (0 when none): their tick labels, ticks and title
-# (`_fin_x_labels_px`, turned labels counted given the axis extents `accs`
-# and the plot width `Wp`) and the MathJax depth beyond what plotly pushes.
-# `pending` holds the updates of the calling pass (a y domain there is the
-# one drawn). Only a title whose plain room exceeds the bottom margin `base`
-# (as the user or style set it) counts: plotly then sets the page edge by
-# its push, which the MathJax glyphs pass. A margin that already holds the
-# plain room is pushed further by plotly than the glyphs reach (:default,
-# 50 px for 48.1 px of plain room: drawn 60 px, the deepest of the titles
-# above 54.4 px), so nothing is written there.
-function _fin_math_xtitle_px(layout::Layout; pending::AbstractDict = Dict{Symbol, Any}(), base::Real = 0.0,
-		accs = nothing, Wp = nothing)
-	need = 0.0
-	font = _fin_font_size(layout)
-	for (key, axis) in layout.fields
-		(key isa Symbol && _fin_is_axis_key(key) && String(key)[1] == 'x') || continue
-		_cmn_mapping_get(axis, :visible) === false && continue
-		text = _fin_title_text(axis)
-		occursin('$', text) || continue
-		something(_fin_string(_cmn_mapping_get(axis, :side)), "bottom") == "bottom" || continue
-		anchor = _fin_axis_key(_cmn_mapping_get(axis, :anchor, "y"))
-		anchor === nothing && continue
-		queued = get(pending, Symbol(anchor, :_domain), nothing)
-		edge = queued isa AbstractVector && length(queued) == 2 ? Float64(queued[1]) :
-			_cmn_y_axis_domain(layout, anchor)[1]
-		edge <= 1e-9 || continue
-		span = get(pending, Symbol(key, :_domain), nothing)
-		span = span isa AbstractVector && length(span) == 2 ? span : _fin_domain(layout, key)
-		plain = _fin_x_labels_px(layout, key; accs, len = Wp === nothing ? nothing : (span[2] - span[1]) * Wp)
-		plain > base || continue
-		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, _plotly_big_font(font))
-		need = max(need, plain + _FIN_MATH_XTITLE_EM * size + _FIN_MATH_XTITLE_PAD)
-	end
-	return need
-end
-
 # The tick label plotly.js 2.35.2 centres on the last tick of an x axis that
 # ends at (or near) the right paper edge sticks out past the plot area by half
 # its width less the tick's distance from the axis end and the axis end's
@@ -8155,7 +8099,7 @@ function _fin_tick_overhang_px(p::Plot, accs, Wp::Float64, W::Float64;
 			best === nothing && continue
 			tick = best[2]
 			text = (texts isa AbstractVector || texts isa Tuple) && best[1] <= length(texts) ? string(texts[best[1]]) : nothing
-			chars = text === nothing ? _fin_number_chars(tick, _fin_value_decimals(tick)) + extra : _fin_text_chars(text)
+			chars = text === nothing ? _fin_number_chars(tick, _fin_value_decimals(tick)) + extra : _fin_label_chars(text)
 		else
 			dtick = _cmn_mapping_get(axis, :dtick)
 			step = _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), false)

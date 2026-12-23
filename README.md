@@ -32,8 +32,9 @@ of a session takes about a third of a second instead of 15 seconds. The price is
 a longer one-time precompilation after each install or update (minutes) and a
 larger package image (about 110 MB). To skip the workload, see
 [Performance](https://jake-w-liu.github.io/PlotlySupply.jl/dev/performance/).
-The plotly.js bundle (about 4.6 MB) is downloaded once, the first time a
-window is opened or a figure is exported; to prepare an offline machine, see
+plotly.js (a 1.6 MB download) is fetched once, the first time a window is
+opened or a figure is exported, and MathJax with its math font (19 MB) with the
+first label that has math; to prepare an offline machine, see
 [Live windows](https://jake-w-liu.github.io/PlotlySupply.jl/dev/windows/).
 
 ## Quick tour
@@ -261,7 +262,7 @@ constructor except `show`. A keyword a function does not take raises an error.
   `scale = 1`, 384 / `scale` ppi on a page enlarged by `scale`); rasters
   above 384 dpi draw the scene resampled.
 - `savefig(fig, ["fig.pdf", "fig.png"])` writes several files from one render.
-- HTML embeds plotly.js (about 4.5 MB per file); MathJax is loaded from its CDN
+- HTML embeds plotly.js (about 4.8 MB per file); MathJax is loaded from its CDN
   when the figure has math.
 
 See the [documentation](https://jake-w-liu.github.io/PlotlySupply.jl/dev/) for

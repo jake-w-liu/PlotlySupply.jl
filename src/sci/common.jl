@@ -191,8 +191,7 @@ end
 
 Resolved drawing target of one figure cell (spec §2):
 
-- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:geo`, `:map`, `:mapbox` or
-  `:domain`.
+- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:geo`, `:map` or `:domain`.
 - `row`, `col`: the SubplotFigure cell (`0, 0` for a plain Plot/SyncPlot). For
   an inset these are the host cell.
 - `xkey`, `ykey`: layout axis keys (`:xaxis3`, `:yaxis3`); `:none` unless
@@ -222,7 +221,6 @@ const _CMN_CELL_KINDS = (
 	:ternary,
 	:geo,
 	:map,
-	:mapbox,
 	:domain,
 )
 
@@ -275,7 +273,7 @@ function _cmn_plot_kind(p::Plot)
 	end
 	fields = p.layout.fields
 	(haskey(fields, :xaxis) || haskey(fields, :yaxis)) && return (:xy, :none)
-	for kind in (:scene, :polar, :ternary, :geo, :map, :mapbox)
+	for kind in (:scene, :polar, :ternary, :geo, :map)
 		haskey(fields, kind) && return (kind, kind)
 	end
 	return (:xy, :none)

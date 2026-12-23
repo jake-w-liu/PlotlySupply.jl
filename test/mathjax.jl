@@ -2,153 +2,142 @@ using Test, PlotlySupply
 
 isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 
-# The page every renderer loads: the bundled plotly.js with its MathJax
-# compatibility patch, and the MathJax configuration. Nothing is rendered here.
+# Math labels: the plotly.js and MathJax files every renderer loads, and what an
+# export draws with them.
 
-@testset "MathJax renderer page" begin
-	PS = PlotlySupply
-	raw = PS._plotlyjs_asset_path()
-	source = read(raw, String)
-	license = read(joinpath(dirname(raw), "LICENSE"), String)
-	patched = PS._patch_plotlyjs_math_fonts(source)
+const _PSM = PlotlySupply
 
-	@testset "the compatibility patch applies to the bundled plotly.js only" begin
-		@test patched != source
-		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, patched) && !occursin(PS._PLOTLYJS_MATH_FONT_SEAM, patched)
-		# Plotly.toImage settles the subplot data layers of its copy before it captures it,
-		# and _doPlot realigns them on screen in the pages that opt in.
-		@test occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_REPLACEMENT, patched) &&
-			!occursin(PS._PLOTLYJS_TO_IMAGE_SETTLE_SEAM, patched)
-		@test occursin(PS._PLOTLYJS_REALIGN_LAYERS_REPLACEMENT, patched) &&
-			!occursin(PS._PLOTLYJS_REALIGN_LAYERS_SEAM, patched)
-		# a source without its seams, or with one twice, or already patched, is refused
-		seam = PS._PLOTLYJS_MATH_FONT_SEAM
-		for bad in (replace(source, seam => ""), source * seam, patched)
-			@test_throws ErrorException PS._patch_plotlyjs_math_fonts(bad)
-		end
-		@test read(raw, String) == source                               # the artifact is never changed
-	end
-
-	@testset "the render asset is published once and removed on cleanup" begin
-		mktempdir() do parent
-			state = PS._PlotlyJSCompatAssetState()
-			path = PS._plotlyjs_render_asset_path(; state, cache_parent = parent)
-			@test read(path, String) == patched
-			@test read(joinpath(dirname(path), "LICENSE"), String) == license
-			@test PS._plotlyjs_render_asset_path(; state, cache_parent = parent) == path
-			@test length(readdir(parent)) == 1
-			# a published file changed behind its back is refused, not served
-			write(path, "changed")
-			@test_throws ErrorException PS._plotlyjs_render_asset_path(; state, cache_parent = parent)
-			PS._cleanup_plotlyjs_compat_asset!(state)
-			@test isempty(readdir(parent)) && isfile(raw)
-			# an unexpected plotly.js source is refused and nothing is published
-			input = mkpath(joinpath(parent, "input"))
-			write(joinpath(input, "plotly.min.js"), source * " ")
-			write(joinpath(input, "LICENSE"), license)
-			@test_throws ErrorException PS._plotlyjs_render_asset_path(; state,
-				source_path = joinpath(input, "plotly.min.js"), cache_parent = parent)
-			@test readdir(parent) == ["input"]
-		end
-	end
-
-	@testset "the export window and the live window load the patched asset" begin
-		uri = PS._plotlyjs_render_asset_uri()
-		@test uri != PS._file_uri(PS._plotlyjs_asset_path())
-		@test occursin(uri, PS._export_window_html("font-export"))
-		@test occursin(uri, PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
-		# The live page realigns data layers on screen; exports keep their own settle step.
-		@test occursin("window.__plotlysupplyRealignLayers = true;",
-			PS._syncplot_html("font-live"; autoplay = false, timeout_s = 1.0))
-		@test !occursin("__plotlysupplyRealignLayers", PS._export_window_html("font-export"))
-	end
-
-	@testset "HTML export carries the patched plotly.js and the MathJax settings" begin
-		p = plot_scatter(0:2, 0:2; legend = raw"$\mathit{Field}$", fontsize = 18)
-		before = savefig(p; format = "json")
-		html = String(savefig(p; format = "html"))
-		@test occursin(PS._PLOTLYJS_MATH_FONT_REPLACEMENT, html) && occursin(license, html)
-		@test occursin("window.__plotlysupplyRealignLayers = true;", html)   # as in the live window
-		@test !occursin("<script src=\"$(PS._PLOTLY_CDN_URL)\"></script>", html)   # standalone, no CDN plotly.js
-		@test occursin("SVG: {font: \"Latin-Modern\"}", html)
-		@test occursin("-tex-caligraphic", html)                        # \mathcal drawn as script letters
-		@test savefig(p; format = "json") == before                     # exporting does not change the figure
-		try
-			set_default_mathtext!(; font = "TeX")
-			@test occursin("SVG: {font: \"TeX\"}", String(savefig(p; format = "html")))
-		finally
-			set_default_mathtext!()
-		end
-	end
-
-	@testset "update! restyles a trace" begin
-		p = plot_scatter([0.0, 1.0], [1.0, 2.0])
-		update!(p, 1, Dict(:opacity => 0.25))
-		@test p.data[1][:opacity] == 0.25 && p.data[1][:y] == [1.0, 2.0]
+# The math labels of an exported SVG, in drawing order: size (px) and markup.
+function _drawn_math(svg::AbstractString)
+	return map(eachmatch(r"<svg class=\"[a-z-]+-math\"[^>]*>.*?</svg>"s, svg)) do m
+		attribute(name) = parse(Float64, match(Regex(" $(name)=\"([0-9.]+)\""), m.match).captures[1])
+		(width = attribute("width"), height = attribute("height"), markup = String(m.match))
 	end
 end
 
-@testset "the export window typesets only figures with math" begin
-	PS = PlotlySupply
-	# A fresh export window draws a plain figure first.
-	lock(() -> PS._retire_export_window_locked!(PS._EXPORT_STATE; throw_errors = false), PS._EXPORT_STATE.lock)
-	@test !occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = "plain"); format = "svg")))
-	@test occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = raw"$\alpha_1$"); format = "svg")))
+# An SVG that draws each of `labels` as an annotation.
+function _math_sheet(labels; size = 16)
+	fig = plot_scatter(0:1, 0:1)
+	for (i, label) in enumerate(labels)
+		annotate!(fig, 0.5, i / (length(labels) + 1), label; fontsize = size)
+	end
+	return String(savefig(fig; format = "svg"))
 end
 
-# LaTeX sets \mathit in italics. The MathJax data of the Unicode math fonts lists the
-# roman letters for it, so \mathit{Width} came out upright, like \mathrm{Width}.
-@testset "\\mathit draws italic letters" begin
-	glyphs(label) = [m.captures[1] for m in eachmatch(r"href=\"#([A-Z]+-[0-9A-F]+)\"",
-		String(savefig(plot_scatter(1:3, 1:3; xlabel = label); format = "svg")))]
-	code(glyph) = parse(Int, last(split(glyph, '-')); base = 16)
+@testset "the patched plotly.js" begin
+	raw = _PSM._plotlyjs_asset_path()
+	source, license = read(raw, String), read(joinpath(dirname(raw), "LICENSE"), String)
+	patched = _PSM._patch_plotlyjs(source)
+	@test all(occursin(last(patch), patched) for patch in values(_PSM._PLOTLYJS_PATCHES))
+	seam = first(first(values(_PSM._PLOTLYJS_PATCHES)))
+	for other in (replace(source, seam => ""), source * seam, patched)      # another or a patched bundle
+		@test_throws ErrorException _PSM._patch_plotlyjs(other)
+	end
+	mktempdir() do parent
+		state = _PSM._PlotlyJSCompatAssetState()
+		path = _PSM._plotlyjs_render_asset_path(; state, cache_parent = parent)
+		@test read(path, String) == patched && read(joinpath(dirname(path), "LICENSE"), String) == license
+		@test _PSM._plotlyjs_render_asset_path(; state, cache_parent = parent) == path
+		write(path, "changed")                                              # refused, not served
+		@test_throws ErrorException _PSM._plotlyjs_render_asset_path(; state, cache_parent = parent)
+		_PSM._cleanup_plotlyjs_compat_asset!(state)
+		@test isempty(readdir(parent)) && read(raw, String) == source
+	end
+	uri = _PSM._plotlyjs_render_asset_uri()
+	@test occursin(uri, _PSM._export_window_html("export"))
+	@test occursin(uri, _PSM._syncplot_html("live"; autoplay = false, timeout_s = 1.0))
+end
+
+@testset "math is as large as the layout expects it" begin
+	labels = [raw"$x_2^2$", raw"$\frac{\partial E_y}{\partial x}$", raw"$\sqrt{\epsilon_r\mu_r}$", raw"$\sum_{i=1}^{N} a_i$",
+		raw"$$\sum_{i=1}^{N} a_i$$", raw"$\left(\dfrac{a}{b}\right)^2$", raw"$\hat{\mathbf{k}}\times\vec{E}$", raw"$\overline{AB}$",
+		raw"$\begin{pmatrix}a & b\\ c & d\end{pmatrix}$", raw"$\mathcal{L}\,\mathbb{R}^3\,\mathit{Re}\,\mathrm{Re}$", raw"$\Large x^2$",
+		raw"Contrast $\epsilon_r - 1$ (dB)", raw"$\operatorname{Re} z = \cos\theta$", raw"$\boldsymbol{\alpha\beta}$"]
 	try
-		for font in ("Latin-Modern", "STIX-Web", "Asana-Math", "Gyre-Pagella", "Gyre-Termes")
-			set_default_mathtext!(; font)
-			# W, i, d, t of the math italic alphabet; its h is the Planck constant
-			@test code.(glyphs(raw"$\mathit{Width}$")) == [0x1D44A, 0x1D456, 0x1D451, 0x1D461, 0x210E]
-			@test code.(glyphs(raw"$\mathit{\Gamma}$")) == [0x1D6E4]
-			@test code.(glyphs(raw"$\mathrm{Width}$")) == Int.(collect("Width"))   # stays upright
+		for font in _PSM._MATHJAX_FONT_NAMES, style in (:default, :ieee)
+			with_style(style) do
+				set_default_mathtext!(; font)
+				drawn = _drawn_math(_math_sheet(labels))
+				@test length(drawn) == length(labels)
+				family = _PSM._active_style().font_family
+				for (label, box) in zip(labels, drawn)
+					width, height = _PSM._text_extent(_PSM._label(label), 16.0; family)
+					@test width ≈ box.width rtol = 0.02
+					@test box.height - 0.5 <= height <= 1.2 * box.height
+				end
+			end
 		end
-		# The TeX font has a text italic of its own and keeps it.
-		set_default_mathtext!(; font = "TeX")
-		@test glyphs(raw"$\mathit{Width}$") == ["MJMAINI-" * string(Int(c); base = 16, pad = 2) |> uppercase for c in "Width"]
 	finally
 		set_default_mathtext!()
 	end
 end
 
-# An export whose MathJax cannot be loaded draws its math as TeX source and
-# warns once until an export typesets again; the next figure with math loads
-# MathJax again instead of reusing the failed load for the rest of the session.
-@testset "the export window loads MathJax again after a failed load" begin
-	PS = PlotlySupply
-	typeset(svg) = occursin("MathJax_SVG_glyphs", svg)
-	math = plot_scatter(1:3, [1.0, 3.0, 2.0]; title = raw"$\alpha^2 + \beta$ MATHTITLE")
-	fresh_window() = lock(() -> PS._retire_export_window_locked!(PS._EXPORT_STATE; throw_errors = false),
-		PS._EXPORT_STATE.lock)
+@testset "text beside math is printed as typed" begin
+	typed = "5% & < 7 > \"q\" 'r' #1 ^b_c~{d} `e` |f| "
+	markup = only(_drawn_math(with_style(() -> _math_sheet([typed * raw"$\alpha$"]), :ieee))).markup
+	drawn = join(m.captures[1] for m in eachmatch(r"<text[^>]*>([^<]*)</text>", markup))
+	characters = ("&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&#60;" => "<", "&#62;" => ">", "&#39;" => "'", "\u00a0" => " ")
+	@test replace(drawn, characters...) == typed
+end
+
+@testset "the alphabets of each math font differ" begin
+	outlines(label) = [m.captures[1] for m in eachmatch(r"<path[^>]* d=\"([^\"]+)\"", only(_drawn_math(_math_sheet([label]))).markup)]
+	try
+		for font in _PSM._MATHJAX_FONT_NAMES
+			set_default_mathtext!(; font)
+			# \mathit was upright in the Unicode fonts of MathJax 2
+			letters = outlines.([raw"$\mathrm{W}$", raw"$\mathit{W}$", raw"$\mathbf{W}$", raw"$\mathcal{W}$", raw"$\mathbb{W}$"])
+			@test all(==(1) ∘ length, letters) && allunique(letters)
+		end
+	finally
+		set_default_mathtext!()
+	end
+	@test_throws ArgumentError set_default_mathtext!(; font = "Comic")
+end
+
+@testset "a math title stands on the line of a plain one" begin
+	number(tag, pattern) = parse(Float64, match(pattern, tag).captures[1])
+	svg(title) = String(savefig(with_style(() -> plot_scatter(1:3, 1:3; title), :ieee); format = "svg"))
+	plain = match(r"<text class=\"gtitle\"[^>]*>", svg("x field")).match
+	math = match(r"<svg class=\"gtitle-math\"[^>]*>", svg(raw"$x$ field")).match
+	view = parse.(Float64, split(match(r"viewBox=\"([^\"]+)\"", math).captures[1]))
+	math_baseline = number(math, r" y=\"([-0-9.]+)\"") - view[2] / view[4] * number(math, r" height=\"([0-9.]+)\"")
+	plain_baseline = number(plain, r" y=\"([-0-9.]+)\"") + number(plain, r" dy=\"([0-9.]+)em\"") * number(plain, r"font-size: ([0-9.]+)px")
+	@test math_baseline ≈ plain_baseline atol = 0.5
+end
+
+@testset "HTML pages carry the patched plotly.js and load MathJax for math" begin
+	fig = plot_scatter(0:2, 0:2; legend = raw"$\mathit{Field}$")
+	before = savefig(fig; format = "json")
+	html = String(savefig(fig; format = "html"))
+	@test savefig(fig; format = "json") == before
+	@test all(occursin(last(patch), html) for patch in values(_PSM._PLOTLYJS_PATCHES))
+	@test !occursin(_PSM._PLOTLY_CDN_URL, html) && occursin("mathjax@$(_PSM._MATHJAX_VERSION)", html)
+	@test !occursin("mathjax@", String(savefig(plot_scatter(0:2, 0:2; legend = "Field"); format = "html")))
+	notebook = sprint(show, MIME("text/html"), fig)
+	@test occursin(_PSM._PLOTLY_CDN_URL, notebook) && occursin("mathjax@$(_PSM._MATHJAX_VERSION)", notebook)
+end
+
+@testset "TeX that MathJax cannot read, and MathJax that cannot be loaded" begin
+	bad = plot_scatter(1:3, 1:3; title = raw"$\begin{nosuch} x \end{nosuch}$ MATHTITLE")
+	svg = @test_logs (:warn, r"could not typeset") String(savefig(bad; format = "svg"))
+	@test isempty(_drawn_math(svg)) && occursin("MATHTITLE", svg)
+	# Without its files the TeX source is drawn, with one warning until math works again.
+	math = plot_scatter(1:3, 1:3; title = raw"$\alpha^2$ MATHTITLE")
+	fresh_window() = lock(() -> _PSM._retire_export_window_locked!(_PSM._EXPORT_STATE; throw_errors = false), _PSM._EXPORT_STATE.lock)
 	fresh_window()
-	savefig(plot_scatter(1:3, 1:3; title = "PLAIN"); format = "svg")     # MathJax not loaded yet
-	ec, app = PS._electroncall(), PS._EXPORT_STATE.app
-	cdn(blocked) = PS._ec_run(ec, app, "(function () { const r = require('electron').session.defaultSession.webRequest; " *
-		(blocked ? "r.onBeforeRequest({urls: ['*://cdnjs.cloudflare.com/*']}, function (d, cb) { cb({cancel: true}); });" :
+	savefig(plot_scatter(1:3, 1:3); format = "svg")
+	ec, app = _PSM._electroncall(), _PSM._EXPORT_STATE.app
+	block(on) = _PSM._ec_run(ec, app, "(function () { const r = require('electron').session.defaultSession.webRequest; " *
+		(on ? "r.onBeforeRequest({urls: ['file://*/*startup.js']}, function (d, cb) { cb({cancel: true}); });" :
 			"r.onBeforeRequest(null);") * " return 'ok'; })()")
 	try
-		cdn(true)
-		svg = @test_logs (:warn, r"MathJax could not be loaded") String(savefig(math; format = "svg"))
-		@test typeset(svg) === false && occursin("MATHTITLE", svg)
-		svg = @test_logs String(savefig(math; format = "svg"))          # the same failure: no new warning
-		@test typeset(svg) === false
-		cdn(false)
-		for _ in 1:2
-			@test typeset(@test_logs String(savefig(math; format = "svg"))) === true
-		end
-		# A failure after a success warns again.
-		fresh_window()
-		cdn(true)
-		@test_logs (:warn, r"MathJax could not be loaded") savefig(math; format = "svg")
+		block(true)
+		svg = @test_logs (:warn, r"could not be loaded") String(savefig(math; format = "svg"))
+		@test isempty(_drawn_math(svg)) && occursin("MATHTITLE", svg)
+		@test isempty(_drawn_math(@test_logs String(savefig(math; format = "svg"))))
 	finally
-		cdn(false)
+		block(false)
 	end
-	@test typeset(String(savefig(math; format = "svg"))) === true
+	@test length(_drawn_math(@test_logs String(savefig(math; format = "svg")))) == 1
 end

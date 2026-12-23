@@ -2,9 +2,54 @@
 
 ## Unreleased
 
-- `\mathit{...}` in labels is italic in every math font that has italic
-  letters, as in LaTeX. With Latin Modern (the default), STIX-Web, Asana-Math,
-  Gyre-Pagella and Gyre-Termes it was drawn upright, like `\mathrm`.
+### Math in labels
+
+- Labels are typeset by MathJax 4.1.3 instead of MathJax 2.7.9. It is downloaded
+  once, with the first math label, so windows and exports with math then work
+  offline. Exported HTML files still load it from a CDN.
+- Every alphabet has its own letters in every math font. `\mathit{...}` was
+  upright and several script, bold and sans-serif letters were missing or wrong,
+  because the glyph tables of the MathJax 2 fonts are incomplete.
+- Text and math of one label have the same size, and a label with math stands on
+  the same line, at the same distance from the axis, as a plain one. Tall math
+  (fractions, sums, matrices, several lines) gets the room it needs.
+- Text beside math prints as typed: `%`, `&`, `#`, `<`, quotes and backslashes no
+  longer need TeX escapes.
+- TeX that MathJax cannot read, an unknown macro included, is drawn as its
+  source, and the export warns with the label and the reason. A window opens
+  with the source, too, when MathJax itself cannot be loaded.
+- Colorbars and axes accept math tick labels, fractions included.
+- Labels are typeset while plotly.js draws the figure, not afterwards. Math
+  legends had moved the axes after the data was drawn.
+
+### Fixes
+
+- The title of a shared colorbar has the size of the other titles. It was 1.2
+  times too large in the journal styles. A math colorbar title matches a plain
+  one in the default style as well, and `set_fonts!(fig; colorbar = ...)` sets it.
+
+### Dependencies
+
+- plotly.js 4.4.0 instead of 2.35.2, PlotlyBase 0.11, ColorSchemes 3.32,
+  Colors 0.13.4.
+- plotly.js 4 has no Mapbox maps, `heatmapgl` or `pointcloud`. The `*mapbox`
+  functions, `Spec(kind = "mapbox")` and `update_mapboxes!` still work and draw
+  MapLibre maps; figures that hold the other two are drawn as `heatmap` and
+  `scattergl`. Titles written as plain strings (`Layout(title = "T")`) and the
+  old flat title attributes (`titlefont`, `titleside`) are still understood.
+
+### Changed behaviour
+
+- The math fonts are `"Latin-Modern"` (default) and `"TeX"`, both drawn with New
+  Computer Modern, `"STIX-Web"` (STIX Two Math) and `"Asana-Math"`.
+  `"Gyre-Termes"` and `"Gyre-Pagella"` are replaced by STIX and Asana with a
+  warning; `"Neo-Euler"` is an `ArgumentError`.
+- `\text{...}` inside math is read as LaTeX reads it: `%` starts a comment and
+  `\%` prints a percent sign.
+- A title given as a string is stored as `title = attr(text = "T")`, the only
+  form plotly.js 4 reads. `fig.layout[:title_text]` returns the string.
+- TeX size switches have LaTeX's sizes: `\large` is 1.095 and `\Large` 1.2 times
+  the normal size (1.2 and 1.44 before).
 
 ## 2.1.0 (2026-12-15)
 

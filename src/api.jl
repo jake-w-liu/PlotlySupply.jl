@@ -120,7 +120,6 @@ for updater in (
 	:update_xaxes!,
 	:update_yaxes!,
 	:update_geos!,
-	:update_mapboxes!,
 	:update_polars!,
 	:update_scenes!,
 	:update_ternaries!,
@@ -429,9 +428,9 @@ const _POWER_TRACE_COLORBARS = (
 	(:histogram, ((:marker, :colorbar),)),
 	# seams-06: the map traces, parcoords/parcats and the hierarchy traces draw
 	# colorbars too.
-	(:densitymap, ((:colorbar,),)), (:densitymapbox, ((:colorbar,),)),
-	(:choroplethmap, ((:colorbar,),)), (:choroplethmapbox, ((:colorbar,),)),
-	(:scattermap, ((:marker, :colorbar),)), (:scattermapbox, ((:marker, :colorbar),)),
+	(:densitymap, ((:colorbar,),)),
+	(:choroplethmap, ((:colorbar,),)),
+	(:scattermap, ((:marker, :colorbar),)),
 	(:parcoords, ((:line, :colorbar),)), (:parcats, ((:line, :colorbar),)),
 	(:splom, ((:marker, :colorbar),)), (:sunburst, ((:marker, :colorbar),)),
 	(:treemap, ((:marker, :colorbar),)), (:icicle, ((:marker, :colorbar),)),
@@ -515,12 +514,8 @@ function _derive_power_template(source::PlotlyBase.Template)
 		_power_set!(derived.layout.fields, path)
 	end
 	for (type, paths) in _POWER_TRACE_COLORBARS
-		entries = get!(() -> PlotlyBase.PlotlyAttribute{Dict{Symbol, Any}}[], derived.data, type)
-		if isempty(entries)
-			# A user's template may hold plain Dicts.
-			push!(entries, PlotlyBase.PlotlyAttribute{Dict{Symbol, Any}} <: eltype(entries) ?
-				attr() : Dict{Symbol, Any}())
-		end
+		entries = get!(() -> typeof(attr())[], derived.data, type)
+		isempty(entries) && push!(entries, attr())
 		for entry in entries, path in paths
 			fields = entry isa PlotlyBase.PlotlyAttribute ? entry.fields : entry
 			fields isa AbstractDict && _power_set!(fields, path)
@@ -3983,17 +3978,10 @@ function _subplots_checked_specs(specs, rows::Int, cols::Int; who::AbstractStrin
 			"`nothing`; got $(repr(spec)).",
 		))
 		kind = spec.kind
-		known = kind in PlotlyBase._subplot_types || _is_modern_map_spec_kind(kind) ||
-			Symbol(kind) in PlotlyBase._TRACE_TYPES
-		known && try
-			_subplot_effective_single_kind(kind)
-			true
-		catch
-			false
-		end || throw(ArgumentError(
+		_subplot_spec_kind(kind) in PlotlyBase._subplot_types || throw(ArgumentError(
 			"$(who): `specs[$(r), $(c)]` has an unknown subplot kind $(repr(kind)); " *
-			"use \"xy\", \"scene\", \"polar\", \"ternary\", \"geo\", \"domain\", \"mapbox\" or " *
-			"a map kind.",
+			"use \"xy\", \"scene\", \"polar\", \"ternary\", \"geo\", \"map\", \"smith\", " *
+			"\"domain\" or a trace type.",
 		))
 		(spec.rowspan >= 1 && spec.colspan >= 1) || throw(ArgumentError(
 			"$(who): `specs[$(r), $(c)]` needs rowspan >= 1 and colspan >= 1; got " *
@@ -5716,14 +5704,10 @@ function _trace_subplot_kind(trace::GenericTrace)
 	catch
 		throw(ArgumentError("invalid Plotly trace type $(repr(trace_type_value))"))
 	end
-	kind = try
-		_plotlysupply_subplot_kind_from_trace_type(trace_type)
-	catch
+	kind = _subplot_kind_of_trace_type(trace_type)
+	kind === nothing &&
 		throw(ArgumentError("unknown Plotly trace type $(repr(trace_type_value))"))
-	end
-	kind isa AbstractString ||
-		throw(ArgumentError("Plotly trace type $(repr(trace_type_value)) has no subplot kind"))
-	return String(kind), trace_type
+	return kind, trace_type
 end
 
 # Check that every trace can be drawn in cell (row, col) (its subplot kind
@@ -5910,7 +5894,6 @@ const _TERNARY_LAYOUT_MERGE_PATHS = (
 )
 # A cell update merges into `center` and `bounds` instead of replacing them, so
 # setting one bound (`bounds_east = 60`) keeps the other three, as in 2.0.1.
-const _MAPBOX_LAYOUT_MERGE_PATHS = ((:center,), (:bounds,))
 const _MAP_LAYOUT_MERGE_PATHS = (
 	(:center,),
 	(:bounds,),
@@ -5996,12 +5979,12 @@ end
 function _builtin_layout_mapping_fields(existing)
 	fields = if existing isa PlotlyBase.PlotlyAttribute
 		existing.fields
-	elseif existing isa Dict || existing isa IdDict
+	elseif existing isa _BuiltinMutationDict
 		existing
 	else
 		nothing
 	end
-	return fields isa Dict || fields isa IdDict ?
+	return fields isa _BuiltinMutationDict ?
 		fields :
 		nothing
 end
@@ -6207,8 +6190,7 @@ function _collect_layout_mapping_implementation_identities!(
 	ismutable(value) &&
 		(identities[value] = nothing)
 	(
-		value isa Dict ||
-		value isa IdDict ||
+		value isa _BuiltinMutationDict ||
 		value isa AbstractArray
 	) && return identities
 	for index in 1:fieldcount(typeof(value))
@@ -6229,8 +6211,7 @@ function _add_layout_mapping_implementation_identities!(
 	storage = _layout_mapping_storage(value)
 	(
 		storage === nothing ||
-		storage isa Dict ||
-		storage isa IdDict
+		storage isa _BuiltinMutationDict
 	) && return identities
 	seen = IdDict{Any,Nothing}(storage => nothing)
 	for index in 1:fieldcount(typeof(storage))
@@ -6487,7 +6468,7 @@ function _layout_merge_key_reaches_mutation(
 				seen,
 			) && return true
 		end
-		(value isa Dict || value isa IdDict) &&
+		(value isa _BuiltinMutationDict) &&
 			return false
 	elseif value isa AbstractArray
 		_array_elements_may_be_mutation_containers(
@@ -6546,7 +6527,7 @@ function _layout_merge_graph_has_hash_sensitive_key(
 				seen,
 			) && return true
 		end
-		(value isa Dict || value isa IdDict) &&
+		(value isa _BuiltinMutationDict) &&
 			return false
 	elseif value isa AbstractArray
 		_array_elements_may_be_mutation_containers(
@@ -6894,7 +6875,6 @@ function _require_valid_finalized_layout_merge(
 	end
 
 	map_targets = Symbol[]
-	mapbox_targets = Symbol[]
 	for (stored_key, value) in layout.fields
 		(
 			stored_key isa Symbol ||
@@ -6909,14 +6889,6 @@ function _require_valid_finalized_layout_merge(
 			) || continue
 			candidate_key in map_targets ||
 				push!(map_targets, candidate_key)
-		elseif startswith(String(candidate_key), "mapbox")
-			map_root_mutated(
-				value,
-				(:center,),
-				"layout.$candidate_key",
-			) || continue
-			candidate_key in mapbox_targets ||
-				push!(mapbox_targets, candidate_key)
 		end
 	end
 	# Inspect the shared graph once for the transaction, including newly
@@ -6924,8 +6896,6 @@ function _require_valid_finalized_layout_merge(
 	for key in changed_keys
 		if _is_modern_map_layout_key(key)
 			key in map_targets || push!(map_targets, key)
-		elseif startswith(String(key), "mapbox")
-			key in mapbox_targets || push!(mapbox_targets, key)
 		end
 	end
 
@@ -6934,13 +6904,6 @@ function _require_valid_finalized_layout_merge(
 			mutations,
 			layout,
 			map_targets,
-		)
-	end
-	if !isempty(mapbox_targets)
-		_require_valid_finalized_mapbox_layouts(
-			mutations,
-			layout,
-			mapbox_targets,
 		)
 	end
 	return nothing
@@ -7178,11 +7141,9 @@ function _apply_source_layout_to_added_traces!(
 					merge_paths =
 						source_kind == "polar" ?
 						_POLAR_LAYOUT_MERGE_PATHS :
-						source_kind == "mapbox" ?
-							_MAPBOX_LAYOUT_MERGE_PATHS :
-							source_kind == "map" ?
-								_MAP_LAYOUT_MERGE_PATHS :
-								()
+						source_kind == "map" ?
+							_MAP_LAYOUT_MERGE_PATHS :
+							()
 					_prepare_layout_attr_merge!(
 						context,
 						target.layout,
@@ -7805,7 +7766,7 @@ function _subplot_delegate_mutator!(
 	end
 end
 
-# The layout key of the single `kind` object (:geo, :mapbox, :map, ...) of
+# The layout key of the single `kind` object (:geo, :map, ...) of
 # cell (row, col); an empty cell or a cell of another kind is an ArgumentError
 # naming `who`.
 function _subplot_cell_layout_key(
@@ -7825,25 +7786,8 @@ function _subplot_cell_layout_key(
 	return only(target_ref.layout_keys)
 end
 
-# `kind` is the subplot kind of the cell (:geo or :mapbox). MapLibre `map`
-# cells are updated by `_transactional_modern_map_subplot_update!`
-# (electron_backend.jl), which owns the alias-preserving map transaction;
-# `update_maps!` only checks the cell with `_subplot_cell_layout_key`.
-function _subplot_geographic_layout_key(
-	sf::SubplotFigure,
-	row::Int,
-	col::Int,
-	kind::Symbol;
-	who::AbstractString = "SubplotFigure",
-)
-	kind in (:geo, :mapbox) || throw(ArgumentError(
-		"$(who): unsupported geographic subplot kind `$kind`.",
-	))
-	return _subplot_cell_layout_key(sf, row, col, kind; who = who)
-end
-
 # Run `f()` so that an ArgumentError raised by a shared validator (whose
-# message names a Plotly family, such as "mapbox: zoom must be …") names the
+# message names a Plotly family, such as "map: zoom must be …") names the
 # public SubplotFigure function `who` instead. Errors that already start with
 # "`who`:" and other exception types pass through unchanged.
 function _subplot_name_errors(f, who::AbstractString)
@@ -7855,39 +7799,26 @@ function _subplot_name_errors(f, who::AbstractString)
 	end
 end
 
-function _subplot_geographic_update_impl!(
+function _subplot_update_geo_impl!(
 	sf::SubplotFigure,
-	updater::Function,
-	kind::Symbol,
 	with::PlotlyBase.PlotlyAttribute;
 	row::Union{Nothing,Integer} = nothing,
 	col::Union{Nothing,Integer} = nothing,
 	kwargs...,
 )
-	who = String(nameof(updater))
+	who = "update_geos!"
 	r, c = _resolve_subplot_cell(sf; row = row, col = col, who = who)
-	key = _subplot_geographic_layout_key(sf, r, c, kind; who = who)
+	key = _subplot_cell_layout_key(sf, r, c, :geo; who = who)
 	layout = _plot_layout(sf.fig)
 	updated = _subplot_name_errors(who) do
-		if kind === :geo
-			return _subplot_updated_object(layout, key, kind, updater, with, kwargs)
-		end
-		# Mapbox has its own alias-preserving merge and validates the merged
-		# object. Only build the incoming attributes on the scratch layout.
-		temporary = Layout()
-		updater(temporary, with; kwargs...)
-		_require_valid_mapbox_layouts(temporary)
-		return get(temporary.fields, kind, nothing)
+		_subplot_updated_object(layout, key, :geo, PlotlyBase.update_geos!, with, kwargs)
 	end
 	_merge_layout_attr!(
 		layout,
 		key,
 		updated;
 		drop_keys = (:domain,),
-		deep_merge_paths =
-			kind === :geo ?
-			_GEO_LAYOUT_MERGE_PATHS :
-			_MAPBOX_LAYOUT_MERGE_PATHS,
+		deep_merge_paths = _GEO_LAYOUT_MERGE_PATHS,
 		mutate_builtin_target = true,
 	)
 	sf.current_row = r
@@ -7913,24 +7844,6 @@ function _warn_ignored_subplot_domain(
 		"subplot domains are managed by the `subplots(...)` grid. Use " *
 		"`relayout!(sf; <key>_domain = ...)` to move a cell explicitly."
 	return nothing
-end
-
-function _subplot_geographic_update!(
-	sf::SubplotFigure,
-	updater::Function,
-	kind::Symbol,
-	with::PlotlyBase.PlotlyAttribute;
-	kwargs...,
-)
-	return _transactional_subplot_verb!(
-		_subplot_geographic_update_impl!,
-		sf,
-		_SUBPLOT_SELECTION_METADATA_FIELDS,
-		updater,
-		kind,
-		with;
-		kwargs...,
-	)
 end
 
 """
@@ -7962,50 +7875,10 @@ function PlotlyBase.update_geos!(
 	kwargs...,
 )
 	_warn_ignored_subplot_domain("update_geos!", with, kwargs)
-	return _subplot_geographic_update!(
+	return _transactional_subplot_verb!(
+		_subplot_update_geo_impl!,
 		sf,
-		PlotlyBase.update_geos!,
-		:geo,
-		with;
-		row = row,
-		col = col,
-		kwargs...,
-	)
-end
-
-"""
-	update_mapboxes!(sf::SubplotFigure, with=attr(); row=nothing, col=nothing, kwargs...)
-
-Update the legacy `mapbox` layout object of ONE `SubplotFigure` cell: the
-cell given by `row`/`col` (pass both), or the active cell when they are
-omitted. The updated cell becomes the active cell. Keywords are Plotly
-`layout.mapbox` attributes (`style`, `zoom`, `center_lon`, `bearing`, …);
-a partial `center` update keeps the unspecified coordinate.
-
-`style` must be a nonempty style name/URL or a nonempty style object, and
-the view values must be finite numbers; invalid values throw `ArgumentError`
-before anything changes. The grid manages cell domains, so a `domain` value
-is ignored with a warning. To update every mapbox object of the grid at
-once, call `update_mapboxes!(sf.fig; ...)`. Returns `sf`.
-
-# Example
-```julia
-sf = subplots(1, 2; sync=false, specs=[Spec(kind="mapbox") Spec(kind="mapbox")])
-update_mapboxes!(sf; row=1, col=2, style="carto-positron", zoom=3)
-```
-"""
-function PlotlyBase.update_mapboxes!(
-	sf::SubplotFigure,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	row::Union{Nothing,Integer} = nothing,
-	col::Union{Nothing,Integer} = nothing,
-	kwargs...,
-)
-	_warn_ignored_subplot_domain("update_mapboxes!", with, kwargs)
-	return _subplot_geographic_update!(
-		sf,
-		PlotlyBase.update_mapboxes!,
-		:mapbox,
+		_SUBPLOT_SELECTION_METADATA_FIELDS,
 		with;
 		row = row,
 		col = col,
@@ -8982,7 +8855,7 @@ function plot_quiver!(
 	)
 end
 
-# Geographic (geo, mapbox, MapLibre map) mutators on a SubplotFigure: append
+# Geographic (geo and tile map) mutators on a SubplotFigure: append
 # to the cell given by `row`/`col` (both or neither; default: the active
 # cell), which must be of the trace's subplot kind. Every positional shape
 # of the Plot-level method has an explicit method here.
@@ -9047,70 +8920,6 @@ function plot_choroplethmap!(
 		z;
 		row = row,
 		col = col,
-		kwargs...,
-	)
-end
-
-# Legacy mapbox cells additionally receive the token-free default style when
-# neither the call nor the cell sets one (see `_subplot_mapbox_cell_style`).
-function plot_scattermapbox!(
-	sf::SubplotFigure,
-	lon::AbstractVector,
-	lat::AbstractVector;
-	row::Union{Nothing,Integer} = nothing,
-	col::Union{Nothing,Integer} = nothing,
-	style = nothing,
-	kwargs...,
-)
-	return _subplot_mapbox_delegate!(
-		sf,
-		plot_scattermapbox!,
-		(lon, lat);
-		row = row,
-		col = col,
-		style = style,
-		kwargs...,
-	)
-end
-
-function plot_densitymapbox!(
-	sf::SubplotFigure,
-	lon::AbstractVector,
-	lat::AbstractVector,
-	z::AbstractVector;
-	row::Union{Nothing,Integer} = nothing,
-	col::Union{Nothing,Integer} = nothing,
-	style = nothing,
-	kwargs...,
-)
-	return _subplot_mapbox_delegate!(
-		sf,
-		plot_densitymapbox!,
-		(lon, lat, z);
-		row = row,
-		col = col,
-		style = style,
-		kwargs...,
-	)
-end
-
-function plot_choroplethmapbox!(
-	sf::SubplotFigure,
-	geojson,
-	locations::AbstractVector,
-	z::AbstractVector;
-	row::Union{Nothing,Integer} = nothing,
-	col::Union{Nothing,Integer} = nothing,
-	style = nothing,
-	kwargs...,
-)
-	return _subplot_mapbox_delegate!(
-		sf,
-		plot_choroplethmapbox!,
-		(geojson, locations, z);
-		row = row,
-		col = col,
-		style = style,
 		kwargs...,
 	)
 end
@@ -10587,7 +10396,7 @@ end
 const _PLOT_SUBPLOT_KIND_NAMES = Dict{Symbol, String}(
 	:xy => "Cartesian (x/y)", :scene => "3-D scene", :polar => "polar",
 	:domain => "pie/domain", :ternary => "ternary", :geo => "geographic map",
-	:map => "tile map", :mapbox => "tile map", :smith => "Smith chart",
+	:map => "tile map", :smith => "Smith chart",
 )
 
 function _check_plot_subplot_kind(fig, kind::Symbol, who::AbstractString)
@@ -24975,24 +24784,6 @@ function _figure_annotation_spec(item)
 	return (fx = fx, fy = fy, dx = dx, dy = dy)
 end
 
-# Estimated height (px) of annotation text: 1.4 em per line, 2.2 em for a
-# line with typeset math that has sub/superscripts or fractions (the D12
-# text-height rule). Lines are split at `<br>` and, in the `\begin{array}`
-# form `_label` gives multi-line math text, at `\\`.
-function _figure_annotation_text_height(text, fontsize::Float64)
-	text isa AbstractString || return 1.4 * fontsize
-	height = 0.0
-	for segment in split(text, r"<br\s*/?>")
-		lines = occursin("\\begin{array}", segment) ? split(segment, "\\\\") : (segment,)
-		math = occursin('$', segment)
-		for line in lines
-			tall = math && (occursin('^', line) || occursin('_', line) || occursin("\\frac", line))
-			height += (tall ? 2.2 : 1.4) * fontsize
-		end
-	end
-	return height
-end
-
 function _figure_annotation_fontsize(item, layout::Layout)
 	size = _cmn_mapping_get(_cmn_mapping_get(item, :font), :size)
 	(size isa Real && !(size isa Bool) && isfinite(size) && size > 0) && return Float64(size)
@@ -25000,6 +24791,10 @@ function _figure_annotation_fontsize(item, layout::Layout)
 	(base isa Real && !(base isa Bool) && isfinite(base) && base > 0) && return Float64(base)
 	return 12.0
 end
+
+# Height (px) of the text of annotation `item` (one line when it has none).
+_figure_annotation_text_height(item, layout::Layout) =
+	_text_extent(string(something(_cmn_mapping_get(item, :text), "")), _figure_annotation_fontsize(item, layout))[2]
 
 # Figure size (px) used for the bottom-margin reservation and the text fit:
 # the layout size, else the active style's default figure size (700 x 500
@@ -25073,7 +24868,7 @@ function _figure_annotations_place!(p::Plot, annotations::Vector{Any}; size = no
 		spec.fy === nothing && continue
 		item = annotations[index]
 		_cmn_mapping_get(item, :showarrow) === false || continue
-		height = _figure_annotation_text_height(_cmn_mapping_get(item, :text), _figure_annotation_fontsize(item, layout))
+		height = _figure_annotation_text_height(item, layout)
 		anchor = something(_cmn_mapping_get(item, :yanchor), "auto")
 		anchor == "auto" && (anchor = _annotation_auto_yanchor(spec.fy))
 		y0 = spec.fy * H + spec.dy
@@ -27154,36 +26949,6 @@ const _MAP_TRACE_ATTRIBUTE_NAMES = Dict{String,Set{String}}(
 		"textposition", "textpositionsrc", "textsrc", "texttemplate", "texttemplatesrc",
 		"transforms", "uid", "uirevision", "unselected", "visible",
 	]),
-	"scattermapbox" => Set{String}([
-		"below", "cluster", "connectgaps", "customdata", "customdatasrc", "fill",
-		"fillcolor", "hoverinfo", "hoverinfosrc", "hoverlabel", "hovertemplate",
-		"hovertemplatesrc", "hovertext", "hovertextsrc", "ids", "idssrc", "lat",
-		"latsrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "line", "lon", "lonsrc", "marker", "meta", "metasrc", "mode",
-		"name", "opacity", "selected", "selectedpoints", "showlegend", "stream",
-		"subplot", "text", "textfont", "textposition", "textsrc", "texttemplate",
-		"texttemplatesrc", "transforms", "uid", "uirevision", "unselected", "visible",
-	]),
-	"choroplethmapbox" => Set{String}([
-		"autocolorscale", "below", "coloraxis", "colorbar", "colorscale", "customdata",
-		"customdatasrc", "featureidkey", "geojson", "hoverinfo", "hoverinfosrc",
-		"hoverlabel", "hovertemplate", "hovertemplatesrc", "hovertext", "hovertextsrc",
-		"ids", "idssrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "locations", "locationssrc", "marker", "meta", "metasrc", "name",
-		"reversescale", "selected", "selectedpoints", "showlegend", "showscale",
-		"stream", "subplot", "text", "textsrc", "transforms", "uid", "uirevision",
-		"unselected", "visible", "z", "zauto", "zmax", "zmid", "zmin", "zsrc",
-	]),
-	"densitymapbox" => Set{String}([
-		"autocolorscale", "below", "coloraxis", "colorbar", "colorscale", "customdata",
-		"customdatasrc", "hoverinfo", "hoverinfosrc", "hoverlabel", "hovertemplate",
-		"hovertemplatesrc", "hovertext", "hovertextsrc", "ids", "idssrc", "lat",
-		"latsrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "lon", "lonsrc", "meta", "metasrc", "name", "opacity", "radius",
-		"radiussrc", "reversescale", "showlegend", "showscale", "stream", "subplot",
-		"text", "textsrc", "transforms", "uid", "uirevision", "visible", "z", "zauto",
-		"zmax", "zmid", "zmin", "zsrc",
-	]),
 	"scattermap" => Set{String}([
 		"below", "cluster", "connectgaps", "customdata", "customdatasrc", "fill",
 		"fillcolor", "hoverinfo", "hoverinfosrc", "hoverlabel", "hovertemplate",
@@ -27479,7 +27244,7 @@ function _geo_layout(
 end
 
 # Figure-level keywords shared by every geographic constructor and mutator
-# (geo, mapbox and MapLibre families). `0` means automatic. The minimums are
+# (geo and tile maps). `0` means automatic. The minimums are
 # the plotly.js schema minimums (`layout.width`/`height` >= 10 px,
 # `font.size` >= 1); pixel sizes are rounded to whole pixels because the
 # Electron window and raster exports are integer-sized. `title` is the plain
@@ -27543,7 +27308,7 @@ function _apply_geo_figure_options!(
 	return nothing
 end
 
-const _GEO_SINGLE_TRACE_TYPES = ("scattergeo", "choropleth", "scattermapbox", "choroplethmapbox", "densitymapbox",
+const _GEO_SINGLE_TRACE_TYPES = ("scattergeo", "choropleth",
 	"scattermap", "choroplethmap", "densitymap")
 
 # Whether `p` draws a vertical colorbar (plotly puts it right of the plot
@@ -27598,7 +27363,7 @@ function _geo_legend_clear_of_colorbar!(fig)
 	return nothing
 end
 
-# Shared trace builder of scattergeo / scattermapbox / scattermap (`kind`).
+# Shared trace builder of scattergeo and scattermap (`kind`).
 # `color`: "" / nothing = Plotly default; a String or Symbol is one colour; a
 # vector is per point (colour names, or numbers coloured through
 # `colorscale`, which needs such numbers). `marker_size`: nothing = default;
@@ -27745,99 +27510,6 @@ function _choropleth_trace(
 	return built
 end
 
-function _require_valid_mapbox_view(
-	zoom,
-	center_lon,
-	center_lat,
-	bearing = nothing,
-	pitch = nothing;
-	who::AbstractString = "mapbox",
-)
-	for (name, value) in (
-		(:zoom, zoom),
-		(:center_lon, center_lon),
-		(:center_lat, center_lat),
-		(:bearing, bearing),
-		(:pitch, pitch),
-	)
-		value === nothing && continue
-		valid = _is_finite_plotly_number(value)
-		valid || throw(ArgumentError(
-			"$who: $name must be a finite JavaScript-representable " *
-			"real number, not $(repr(value)).",
-		))
-	end
-	return nothing
-end
-
-function _require_mapbox_mapping(
-	value,
-	path::AbstractString,
-)
-	(
-		value isa PlotlyBase.PlotlyAttribute ||
-		value isa AbstractDict ||
-		value isa NamedTuple
-	) || throw(ArgumentError(
-		"mapbox: $path must be an attribute object.",
-	))
-	return nothing
-end
-
-function _require_valid_mapbox_options(
-	mapbox,
-	key,
-	finalized_mapping,
-)
-	# An empty style string never finishes loading in plotly.js (an export
-	# then blocks), so stored styles are validated like the keyword.
-	haskey(mapbox, :style) &&
-		_require_valid_map_style(mapbox[:style]; family = "mapbox")
-	center = Dict{Symbol,Any}()
-	if haskey(mapbox, :center) &&
-		mapbox[:center] !== nothing
-		center_value = mapbox[:center]
-		_require_mapbox_mapping(
-			center_value,
-			"layout.$key.center",
-		)
-		_require_unambiguous_layout_mapping(
-			center_value,
-			"layout.$key.center",
-		)
-		center = finalized_mapping(center_value)
-	end
-	_require_valid_mapbox_view(
-		get(mapbox, :zoom, nothing),
-		get(center, :lon, nothing),
-		get(center, :lat, nothing),
-		get(mapbox, :bearing, nothing),
-		get(mapbox, :pitch, nothing),
-	)
-	return nothing
-end
-
-function _require_valid_mapbox_layouts(layout::Layout)
-	for (key, value) in layout.fields
-		startswith(String(key), "mapbox") || continue
-		_require_mapbox_mapping(
-			value,
-			"layout.$key",
-		)
-		_require_unambiguous_layout_mapping(
-			value,
-			"layout.$key",
-		)
-		mapbox = _symbol_dict(value)
-		_require_valid_mapbox_options(
-			mapbox,
-			key,
-			_symbol_dict,
-		)
-	end
-	return nothing
-end
-
 function _finalized_layout_value(
 	mutations,
 	layout::Layout,
@@ -27883,172 +27555,6 @@ function _finalized_layout_attr(
 	return attr(contents)
 end
 
-function _require_valid_finalized_mapbox_layouts(
-	mutations,
-	layout::Layout,
-	targets,
-)
-	for key in targets
-		value = _finalized_layout_value(
-			mutations,
-			layout,
-			key,
-		)
-		_require_mapbox_mapping(
-			value,
-			"layout.$key",
-		)
-		_require_unambiguous_layout_mapping(
-			value,
-			"layout.$key",
-		)
-		mapbox = _finalized_layout_mapping_dict(
-			mutations,
-			value,
-		)
-		_require_valid_mapbox_options(
-			mapbox,
-			key,
-			value -> _finalized_layout_mapping_dict(
-				mutations,
-				value,
-			),
-		)
-	end
-	return nothing
-end
-
-function _update_mapboxes_preserving_aliases!(
-	layout::Layout,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	kwargs...,
-)
-	temporary = Layout()
-	PlotlyBase.update_mapboxes!(temporary, with; kwargs...)
-	update = get(temporary.fields, :mapbox, nothing)
-	update === nothing && return layout
-
-	targets = Symbol[
-		key for key in keys(layout.fields)
-		if startswith(String(key), "mapbox")
-	]
-	:mapbox in targets || pushfirst!(targets, :mapbox)
-	context = _new_layout_merge_context()
-	for key in targets
-		_prepare_layout_attr_merge!(
-			context,
-			layout,
-			key,
-			update;
-			deep_merge_paths =
-				_MAPBOX_LAYOUT_MERGE_PATHS,
-			mutate_builtin_target = true,
-		)
-	end
-	mutations = _finalize_layout_merge_context(context)
-	_require_valid_finalized_layout_merge(mutations, layout, targets)
-	_commit_layout_merge_context!(context, mutations)
-	return layout
-end
-
-function _mapbox_layout(
-	style,
-	zoom,
-	center_lon,
-	center_lat;
-	who::AbstractString = "mapbox",
-)
-	_require_valid_mapbox_view(zoom, center_lon, center_lat; who = who)
-	_require_valid_map_style(style; family = "mapbox", who = who)
-	m = Dict{Symbol, Any}()
-	style === nothing ||
-		(m[:style] = style isa AbstractString ? String(style) : style)
-	zoom === nothing || (m[:zoom] = zoom)
-	center = Dict{Symbol,Any}()
-	center_lon === nothing || (center[:lon] = center_lon)
-	center_lat === nothing || (center[:lat] = center_lat)
-	if !isempty(center)
-		m[:center] = attr(center)
-	end
-	layout = Layout()
-	isempty(m) || (layout.fields[:mapbox] = attr(m))
-	return layout
-end
-
-# plotly.js renders a mapbox subplot without `style` only with a Mapbox
-# access token (its default "basic" style is token-gated) and otherwise
-# refuses to draw or export. The mapbox constructors therefore default to
-# this token-free style, and the mutators apply it to a target that has none.
-const _DEFAULT_MAPBOX_STYLE = "open-street-map"
-
-# The style stored in a mapbox layout root, or `nothing` when the root, or
-# its style, is absent or `nothing`.
-function _mapbox_root_style(root)
-	_is_layout_mapping(root) || return nothing
-	return get(_symbol_dict(root), :style, nothing)
-end
-
-# The `style` to forward when a mapbox mutator runs for a SubplotFigure cell.
-# The delegate runs the Plot-level mutator against an empty staging Plot, so
-# the mutator cannot see the target cell: forward the caller's style, else
-# the cell's current one (an unchanged merge), else the token-free default.
-# `nothing` (non-mapbox or empty cell) leaves the error to the delegate.
-function _subplot_mapbox_cell_style(
-	sf::SubplotFigure,
-	row,
-	col,
-	style;
-	who::AbstractString = "SubplotFigure",
-)
-	style === nothing || return style
-	r, c = _resolve_subplot_cell(sf; row = row, col = col, who = who)
-	p = _plot_obj(getfield(sf, :fig))
-	grid_ref = p.layout.subplots.grid_ref
-	(isassigned(grid_ref, r, c) && !isempty(grid_ref[r, c])) ||
-		return nothing
-	ref = first(grid_ref[r, c])
-	(ref.subplot_kind == "mapbox" && length(ref.layout_keys) == 1) ||
-		return nothing
-	existing = _mapbox_root_style(
-		get(p.layout.fields, only(ref.layout_keys), nothing),
-	)
-	return existing === nothing ? _DEFAULT_MAPBOX_STYLE : existing
-end
-
-function _subplot_mapbox_delegate!(
-	sf::SubplotFigure,
-	mutator::Function,
-	args::Tuple;
-	row::Union{Nothing,Integer},
-	col::Union{Nothing,Integer},
-	style,
-	kwargs...,
-)
-	# Hold the (reentrant) metadata lock across the cell lookup and the
-	# delegated transaction so another task cannot restyle the cell between.
-	return lock(getfield(sf, :_lock)) do
-		_subplot_delegate_mutator!(
-			sf,
-			mutator,
-			args...;
-			row = row,
-			col = col,
-			style = _subplot_mapbox_cell_style(
-				sf,
-				row,
-				col,
-				style;
-				who = _subplot_delegate_who(
-					mutator,
-					get(kwargs, :delegate_who, nothing),
-					kwargs,
-				),
-			),
-			kwargs...,
-		)
-	end
-end
-
 function _apply_geo_layout_options!(
 	fig;
 	scope::AbstractString,
@@ -28061,36 +27567,6 @@ function _apply_geo_layout_options!(
 		:geo,
 		source.fields[:geo];
 		deep_merge_paths = _GEO_LAYOUT_MERGE_PATHS,
-		mutate_builtin_target = true,
-	)
-	return nothing
-end
-
-function _apply_mapbox_layout_options!(
-	fig;
-	style,
-	zoom,
-	center_lon,
-	center_lat,
-)
-	if style === nothing && _mapbox_root_style(
-		get(_plot_layout(fig).fields, :mapbox, nothing),
-	) === nothing
-		style = _DEFAULT_MAPBOX_STYLE
-	end
-	source = _mapbox_layout(
-		style,
-		zoom,
-		center_lon,
-		center_lat,
-	)
-	haskey(source.fields, :mapbox) || return nothing
-	_merge_layout_attr!(
-		_plot_layout(fig),
-		:mapbox,
-		source.fields[:mapbox];
-		deep_merge_paths =
-			_MAPBOX_LAYOUT_MERGE_PATHS,
 		mutate_builtin_target = true,
 	)
 	return nothing
@@ -28110,6 +27586,8 @@ include("sci/export.jl")
 include("sci/colorbar.jl")
 include("sci/axes.jl")
 include("sci/text.jl")
+include("sci/math_metrics.jl")
+include("sci/mathbox.jl")
 include("sci/reference.jl")
 include("sci/lines.jl")
 include("sci/mesh2d.jl")
@@ -28484,555 +27962,6 @@ function plot_scattergeo!(
 	return nothing
 end
 
-"""
-	plot_scattermapbox(lon, lat; mode="markers", color="", marker_size=nothing,
-		colorscale="", legend="", style="open-street-map", zoom=0,
-		center_lon=nothing, center_lat=nothing, title="", width=0, height=0,
-		fontsize=0, trace=nothing, show=false)
-
-Scatter points (or lines) on a legacy Mapbox tile map at `(lon, lat)`
-(degrees). The MapLibre-based [`plot_scattermap`](@ref) is the modern
-equivalent.
-
-# Arguments
-- `lon::AbstractVector`, `lat::AbstractVector`: coordinates (equal lengths).
-
-# Keywords
-- `mode`, `color`, `marker_size`, `colorscale`, `legend`: as for
-  [`plot_scattergeo`](@ref).
-- `style = "open-street-map"`: tile style: a nonempty style name/URL or a
-  nonempty Mapbox style object. The default needs no access token; Mapbox
-  styles (`"basic"`, `"streets"`, `mapbox://...`) need `layout.mapbox.accesstoken`.
-- `zoom = 0`: initial zoom level (finite number).
-- `center_lon = nothing`, `center_lat = nothing`: initial map centre in
-  degrees (`nothing` keeps plotly.js' automatic centre).
-- `title`, `width`, `height`, `fontsize`, `show`: as for [`plot_choropleth`](@ref).
-- `trace = nothing`: raw plotly.js `scattermapbox` trace attributes, the only
-  raw pass-through, with the restrictions of [`plot_scattergeo`](@ref).
-
-Throws `ArgumentError` for empty or mismatched coordinates, a `colorscale`
-without numeric `color`, an unknown colour-scale name, an empty or
-non-string, non-object `style`, non-finite view values, any other keyword
-argument or invalid sizes.
-
-Returns a `Plot`, or a `SyncPlot` when `show=true`.
-
-# Example
-```julia
-fig = plot_scattermapbox([2.35, 13.40], [48.86, 52.52]; zoom=3,
-	center_lon=8, center_lat=50)
-```
-"""
-function plot_scattermapbox(
-	lon::AbstractVector,
-	lat::AbstractVector;
-	mode::AbstractString = "markers",
-	color::Union{Nothing,AbstractString,Symbol,AbstractVector} = "",
-	marker_size::Union{Nothing,Real,AbstractVector} = nothing,
-	colorscale = "",
-	legend::AbstractString = "",
-	style = _DEFAULT_MAPBOX_STYLE,
-	zoom = 0,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	show::Bool = false,
-	kwargs...,
-)
-	who = "plot_scattermapbox"
-	_map_reject_keywords(who, kwargs; mutator = false)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	layout = _mapbox_layout(style, zoom, center_lon, center_lat; who = who)
-	built = _geo_scatter_trace(
-		"scattermapbox",
-		scattermapbox,
-		lon,
-		lat;
-		who = who,
-		mode = mode,
-		color = color,
-		marker_size = marker_size,
-		colorscale = colorscale,
-		legend = legend,
-		trace = trace,
-	)
-	fig = Plot(built, layout)
-	_apply_geo_figure_options!(fig, options; apply_template = true)
-	return _maybe_show(
-		fig,
-		show,
-		options.width,
-		options.height,
-		options.title,
-	)
-end
-
-"""
-	plot_scattermapbox!(fig, lon, lat; mode="markers", color="",
-		marker_size=nothing, colorscale="", legend="", style=nothing,
-		zoom=nothing, center_lon=nothing, center_lat=nothing, title="",
-		width=0, height=0, fontsize=0, trace=nothing)
-	plot_scattermapbox!(sf::SubplotFigure, lon, lat; row=nothing, col=nothing, kwargs...)
-
-Append a scattermapbox trace (see [`plot_scattermapbox`](@ref) for the
-arguments and keywords; `show` is not accepted). `fig` is a `Plot`, a
-`SyncPlot` or a `SubplotFigure`; on a `SubplotFigure` the trace goes to the
-`mapbox` cell given by `row`/`col` (pass both; default: the active cell) and
-`title`/`width`/`height` are ignored with a warning.
-
-The map-view keywords default to `nothing`, which keeps the target's current
-value. A target without a style (a bare `Plot()`, a new `subplots` mapbox
-cell) gets the token-free `"open-street-map"` style, because plotly.js cannot
-draw or export a mapbox subplot without a style or an access token.
-
-Throws `ArgumentError` (leaving `fig` unchanged) for invalid input.
-Returns `nothing` (`sf` for a `SubplotFigure`).
-
-# Example
-```julia
-fig = Plot()
-plot_scattermapbox!(fig, [2.35], [48.86]; zoom=4, center_lon=2, center_lat=48)
-```
-"""
-function plot_scattermapbox!(
-	fig,
-	lon::AbstractVector,
-	lat::AbstractVector;
-	mode::AbstractString = "markers",
-	color::Union{Nothing,AbstractString,Symbol,AbstractVector} = "",
-	marker_size::Union{Nothing,Real,AbstractVector} = nothing,
-	colorscale = "",
-	legend::AbstractString = "",
-	style = nothing,
-	zoom = nothing,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	kwargs...,
-)
-	who = "plot_scattermapbox!"
-	_map_reject_keywords(who, kwargs; mutator = true)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	_require_valid_mapbox_view(zoom, center_lon, center_lat; who = who)
-	_require_valid_map_style(style; family = "mapbox", who = who)
-	built = _geo_scatter_trace(
-		"scattermapbox",
-		scattermapbox,
-		lon,
-		lat;
-		who = who,
-		mode = mode,
-		color = color,
-		marker_size = marker_size,
-		colorscale = colorscale,
-		legend = legend,
-		trace = trace,
-	)
-	_check_plot_subplot_kind(fig, :mapbox, who)
-	push!(_plot_data(fig), built)
-	_apply_mapbox_layout_options!(
-		fig;
-		style = style,
-		zoom = zoom,
-		center_lon = center_lon,
-		center_lat = center_lat,
-	)
-	_apply_geo_figure_options!(fig, options; apply_template = false)
-	_refresh!(fig)
-	return nothing
-end
-
-"""
-	plot_choroplethmapbox(geojson, locations, z; featureidkey="",
-		colorscale="", marker_line_color=nothing, marker_line_width=nothing,
-		marker_opacity=nothing, legend="", style="open-street-map", zoom=0,
-		center_lon=nothing, center_lat=nothing, title="", width=0, height=0,
-		fontsize=0, trace=nothing, show=false)
-
-Shade GeoJSON features on a legacy Mapbox tile map. The MapLibre-based
-[`plot_choroplethmap`](@ref) is the modern equivalent.
-
-# Arguments
-- `geojson`: a GeoJSON `FeatureCollection` (`Dict`, `attr`, `NamedTuple`) or URL.
-- `locations::AbstractVector`: feature ids matched against `featureidkey`.
-- `z::AbstractVector`: one value per location (same length as `locations`).
-
-# Keywords
-- `featureidkey::AbstractString = ""`: feature property matched by
-  `locations` (`""` = plotly.js default `"id"`).
-- `colorscale = ""`: colormap name, colour vector, stops or `ColorScheme`, as
-  for [`plot_choropleth`](@ref).
-- `marker_line_color::Union{Nothing,AbstractString,Symbol,AbstractVector} = nothing`:
-  boundary colour, scalar or one per location.
-- `marker_line_width::Union{Nothing,Real,AbstractVector} = nothing`: boundary
-  width in pixels (≥ 0), scalar or one per location.
-- `marker_opacity::Union{Nothing,Real,AbstractVector} = nothing`: fill opacity
-  in [0, 1], scalar or one per location.
-- `legend::AbstractString = ""`: legend name of the trace (mathtext); a
-  name also shows the trace in the legend (off by default in plotly.js).
-- `style`, `zoom`, `center_lon`, `center_lat`: map view, as for
-  [`plot_scattermapbox`](@ref).
-- `title`, `width`, `height`, `fontsize`, `show`: as for [`plot_choropleth`](@ref).
-- `trace = nothing`: raw plotly.js `choroplethmapbox` trace attributes, the
-  only raw pass-through, with the restrictions of
-  [`plot_choroplethmap`](@ref).
-
-Per-location vectors must have the `locations` length; empty `locations`,
-mismatches, out-of-range values, an unknown colour-scale name and any other
-keyword argument throw `ArgumentError`.
-
-Returns a `Plot`, or a `SyncPlot` when `show=true`.
-
-# Example
-```julia
-square = Dict("type" => "FeatureCollection", "features" => [Dict(
-	"type" => "Feature", "id" => "A", "properties" => Dict(),
-	"geometry" => Dict("type" => "Polygon",
-		"coordinates" => [[[0, 0], [0, 5], [5, 5], [5, 0], [0, 0]]]))])
-fig = plot_choroplethmapbox(square, ["A"], [1.0]; zoom=3, center_lon=2.5, center_lat=2.5)
-```
-"""
-function plot_choroplethmapbox(
-	geojson,
-	locations::AbstractVector,
-	z::AbstractVector;
-	featureidkey::AbstractString = "",
-	colorscale = "",
-	marker_line_color::Union{Nothing,AbstractString,Symbol,AbstractVector} = nothing,
-	marker_line_width::Union{Nothing,Real,AbstractVector} = nothing,
-	marker_opacity::Union{Nothing,Real,AbstractVector} = nothing,
-	legend::AbstractString = "",
-	style = _DEFAULT_MAPBOX_STYLE,
-	zoom = 0,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	show::Bool = false,
-	kwargs...,
-)
-	who = "plot_choroplethmapbox"
-	_map_reject_keywords(who, kwargs; mutator = false)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	layout = _mapbox_layout(style, zoom, center_lon, center_lat; who = who)
-	built = _choroplethmap_trace(
-		geojson,
-		locations,
-		z;
-		who = who,
-		kind = "choroplethmapbox",
-		constructor = choroplethmapbox,
-		featureidkey = featureidkey,
-		colorscale = colorscale,
-		marker_line_color = marker_line_color,
-		marker_line_width = marker_line_width,
-		marker_opacity = marker_opacity,
-		legend = legend,
-		trace = trace,
-	)
-	fig = Plot(built, layout)
-	_apply_geo_figure_options!(fig, options; apply_template = true)
-	return _maybe_show(
-		fig,
-		show,
-		options.width,
-		options.height,
-		options.title,
-	)
-end
-
-"""
-	plot_choroplethmapbox!(fig, geojson, locations, z; featureidkey="",
-		colorscale="", marker_line_color=nothing, marker_line_width=nothing,
-		marker_opacity=nothing, legend="", style=nothing, zoom=nothing,
-		center_lon=nothing, center_lat=nothing, title="", width=0, height=0,
-		fontsize=0, trace=nothing)
-	plot_choroplethmapbox!(sf::SubplotFigure, geojson, locations, z; row=nothing, col=nothing, kwargs...)
-
-Append a GeoJSON choroplethmapbox trace (see
-[`plot_choroplethmapbox`](@ref) for the arguments and keywords; `show` is not
-accepted). `fig` is a `Plot`, a `SyncPlot` or a `SubplotFigure`; on a
-`SubplotFigure` the trace goes to the `mapbox` cell given by `row`/`col`
-(pass both; default: the active cell) and `title`/`width`/`height` are
-ignored with a warning.
-
-The map-view keywords default to `nothing`, which keeps the target's current
-value; a target without a style gets the token-free `"open-street-map"`
-style (see [`plot_scattermapbox!`](@ref)).
-
-Throws `ArgumentError` (leaving `fig` unchanged) for invalid input.
-Returns `nothing` (`sf` for a `SubplotFigure`).
-
-# Example
-```julia
-square = Dict("type" => "FeatureCollection", "features" => [Dict(
-	"type" => "Feature", "id" => "A", "properties" => Dict(),
-	"geometry" => Dict("type" => "Polygon",
-		"coordinates" => [[[0, 0], [0, 5], [5, 5], [5, 0], [0, 0]]]))])
-fig = plot_scattermapbox([2.5], [2.5]; zoom=3)
-plot_choroplethmapbox!(fig, square, ["A"], [1.0]; marker_opacity=0.5)
-```
-"""
-function plot_choroplethmapbox!(
-	fig,
-	geojson,
-	locations::AbstractVector,
-	z::AbstractVector;
-	featureidkey::AbstractString = "",
-	colorscale = "",
-	marker_line_color::Union{Nothing,AbstractString,Symbol,AbstractVector} = nothing,
-	marker_line_width::Union{Nothing,Real,AbstractVector} = nothing,
-	marker_opacity::Union{Nothing,Real,AbstractVector} = nothing,
-	legend::AbstractString = "",
-	style = nothing,
-	zoom = nothing,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	kwargs...,
-)
-	who = "plot_choroplethmapbox!"
-	_map_reject_keywords(who, kwargs; mutator = true)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	_require_valid_mapbox_view(zoom, center_lon, center_lat; who = who)
-	_require_valid_map_style(style; family = "mapbox", who = who)
-	built = _choroplethmap_trace(
-		geojson,
-		locations,
-		z;
-		who = who,
-		kind = "choroplethmapbox",
-		constructor = choroplethmapbox,
-		featureidkey = featureidkey,
-		colorscale = colorscale,
-		marker_line_color = marker_line_color,
-		marker_line_width = marker_line_width,
-		marker_opacity = marker_opacity,
-		legend = legend,
-		trace = trace,
-	)
-	_check_plot_subplot_kind(fig, :mapbox, who)
-	push!(_plot_data(fig), built)
-	_apply_mapbox_layout_options!(
-		fig;
-		style = style,
-		zoom = zoom,
-		center_lon = center_lon,
-		center_lat = center_lat,
-	)
-	_apply_geo_figure_options!(fig, options; apply_template = false)
-	_refresh!(fig)
-	return nothing
-end
-
-"""
-	plot_densitymapbox(lon, lat, z; radius=0, colorscale="", legend="",
-		style="open-street-map", zoom=0, center_lon=nothing, center_lat=nothing,
-		title="", width=0, height=0, fontsize=0, trace=nothing, show=false)
-
-Density heatmap of weighted points `(lon, lat, z)` on a legacy Mapbox tile
-map. The MapLibre-based [`plot_densitymap`](@ref) is the modern equivalent.
-
-# Arguments
-- `lon::AbstractVector`, `lat::AbstractVector`: point coordinates in degrees.
-- `z::AbstractVector`: point weights (same length as `lon`/`lat`).
-
-# Keywords
-- `radius::Union{Real,AbstractVector} = 0`: influence radius of each point in
-  pixels, scalar or one per point, each ≥ 1. `0` keeps plotly.js' default.
-- `colorscale = ""`: colormap name, colour vector, stops or `ColorScheme`, as
-  for [`plot_choropleth`](@ref).
-- `legend::AbstractString = ""`: legend name of the trace (mathtext); a
-  name also shows the trace in the legend (off by default in plotly.js).
-- `style`, `zoom`, `center_lon`, `center_lat`: map view, as for
-  [`plot_scattermapbox`](@ref).
-- `title`, `width`, `height`, `fontsize`, `show`: as for [`plot_choropleth`](@ref).
-- `trace = nothing`: raw plotly.js `densitymapbox` trace attributes, the only
-  raw pass-through, with the restrictions of [`plot_densitymap`](@ref).
-
-Throws `ArgumentError` for empty or mismatched coordinates (including a
-per-point `radius`), radii below 1, an unknown colour-scale name, any other
-keyword argument and invalid map-view or size values.
-
-Returns a `Plot`, or a `SyncPlot` when `show=true`.
-
-# Example
-```julia
-fig = plot_densitymapbox(randn(200), randn(200), rand(200); radius=15, zoom=4)
-```
-"""
-function plot_densitymapbox(
-	lon::AbstractVector,
-	lat::AbstractVector,
-	z::AbstractVector;
-	radius::Union{Real,AbstractVector} = 0,
-	colorscale = "",
-	legend::AbstractString = "",
-	style = _DEFAULT_MAPBOX_STYLE,
-	zoom = 0,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	show::Bool = false,
-	kwargs...,
-)
-	who = "plot_densitymapbox"
-	_map_reject_keywords(who, kwargs; mutator = false)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	layout = _mapbox_layout(style, zoom, center_lon, center_lat; who = who)
-	built = _densitymap_trace(
-		lon,
-		lat,
-		z;
-		who = who,
-		kind = "densitymapbox",
-		constructor = densitymapbox,
-		radius = radius,
-		colorscale = colorscale,
-		legend = legend,
-		trace = trace,
-	)
-	fig = Plot(built, layout)
-	_apply_geo_figure_options!(fig, options; apply_template = true)
-	return _maybe_show(
-		fig,
-		show,
-		options.width,
-		options.height,
-		options.title,
-	)
-end
-
-"""
-	plot_densitymapbox!(fig, lon, lat, z; radius=0, colorscale="", legend="",
-		style=nothing, zoom=nothing, center_lon=nothing, center_lat=nothing,
-		title="", width=0, height=0, fontsize=0, trace=nothing)
-	plot_densitymapbox!(sf::SubplotFigure, lon, lat, z; row=nothing, col=nothing, kwargs...)
-
-Append a densitymapbox trace (see [`plot_densitymapbox`](@ref) for the
-arguments and keywords; `show` is not accepted). `fig` is a `Plot`, a
-`SyncPlot` or a `SubplotFigure`; on a `SubplotFigure` the trace goes to the
-`mapbox` cell given by `row`/`col` (pass both; default: the active cell) and
-`title`/`width`/`height` are ignored with a warning.
-
-The map-view keywords default to `nothing`, which keeps the target's current
-value; a target without a style gets the token-free `"open-street-map"`
-style (see [`plot_scattermapbox!`](@ref)).
-
-Throws `ArgumentError` (leaving `fig` unchanged) for invalid input.
-Returns `nothing` (`sf` for a `SubplotFigure`).
-
-# Example
-```julia
-fig = plot_scattermapbox([0.0], [0.0])
-plot_densitymapbox!(fig, randn(50), randn(50), rand(50); radius=20)
-```
-"""
-function plot_densitymapbox!(
-	fig,
-	lon::AbstractVector,
-	lat::AbstractVector,
-	z::AbstractVector;
-	radius::Union{Real,AbstractVector} = 0,
-	colorscale = "",
-	legend::AbstractString = "",
-	style = nothing,
-	zoom = nothing,
-	center_lon = nothing,
-	center_lat = nothing,
-	title::AbstractString = "",
-	width::Real = 0,
-	height::Real = 0,
-	fontsize::Real = 0,
-	trace = nothing,
-	kwargs...,
-)
-	who = "plot_densitymapbox!"
-	_map_reject_keywords(who, kwargs; mutator = true)
-	options = _geo_figure_options(
-		who;
-		title = title,
-		width = width,
-		height = height,
-		fontsize = fontsize,
-	)
-	_require_valid_mapbox_view(zoom, center_lon, center_lat; who = who)
-	_require_valid_map_style(style; family = "mapbox", who = who)
-	built = _densitymap_trace(
-		lon,
-		lat,
-		z;
-		who = who,
-		kind = "densitymapbox",
-		constructor = densitymapbox,
-		radius = radius,
-		colorscale = colorscale,
-		legend = legend,
-		trace = trace,
-	)
-	_check_plot_subplot_kind(fig, :mapbox, who)
-	push!(_plot_data(fig), built)
-	_apply_mapbox_layout_options!(
-		fig;
-		style = style,
-		zoom = zoom,
-		center_lon = center_lon,
-		center_lat = center_lat,
-	)
-	_apply_geo_figure_options!(fig, options; apply_template = false)
-	_refresh!(fig)
-	return nothing
-end
-
 # The public high-level mutators above intentionally accept several figure-like
 # targets through an untyped first argument. Install strictly-more-specific
 # Plot/SyncPlot methods with the same remaining positional signatures. Each
@@ -29078,9 +28007,6 @@ const _TRANSACTIONAL_HIGH_LEVEL_PLOT_MUTATORS = (
 	:plot_scattermap!,
 	:plot_choroplethmap!,
 	:plot_densitymap!,
-	:plot_scattermapbox!,
-	:plot_choroplethmapbox!,
-	:plot_densitymapbox!,
 	:set_template!,
 	_SCI_COMMON_MUTATORS...,
 	_SCI_COLOR_MUTATORS...,

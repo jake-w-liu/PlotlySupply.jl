@@ -98,16 +98,14 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # Text is measured without the renderer, from advance widths measured in it
-# (D19). In the export window (Electron's Chromium, plotly.js 2.35.2, MathJax
-# 2.7.9) every character of `_TEXT_ADVANCE_CHARS` was measured, for each
-# family below, with canvas `measureText` at 100 px, regular and bold (the
-# shaping SVG <text> gets), with the family's CSS x-height (the `ex` MathJax
-# sizes math by); and for the Latin-Modern and STIX-Web MathJax fonts, the
-# width (math em) of the SVG box MathJax draws for each math token, with the
-# spacing TeX puts around it between two ordinary letters; and the pair
+# (D19). In the export window (Electron's Chromium) every character of
+# `_TEXT_ADVANCE_CHARS` was measured, for each family below, with canvas
+# `measureText` at 100 px, regular and bold (the shaping SVG <text> gets),
+# with the family's CSS x-height (the `ex` MathJax sizes math by) and the pair
 # adjustment (kerning, ligatures) of every pair of printable ASCII characters
 # and typographic quotes and dashes, width("ab") - width("a") - width("b").
-# Values are rounded up to 1/1000 em to leave room for the drawn text.
+# Values are rounded up to 1/1000 em to leave room for the drawn text. Math is
+# set by mathbox.jl.
 
 # Metrics of one font family: its CSS x-height (em), the advance (em) of each
 # character of `_TEXT_ADVANCE_CHARS`, regular and bold, how far its ink
@@ -192,40 +190,6 @@ function _text_family_max(name::String, families)
 		elementwise(:ink_left), elementwise(:ink_right), elementwise(:ink_left_bold), elementwise(:ink_right_bold),
 		pairs(:kern), pairs(:kern_bold),
 		maximum(f.fallback for f in families), maximum(f.fallback_bold for f in families),
-	)
-end
-
-# Metrics of one MathJax SVG font, in math em: math-mode letters and digits
-# (`italic`), text-mode characters (`roman`, `\text{…}` without
-# `inherit_text_font`, and `\mathrm`), math-mode punctuation and operators
-# with their spacing between two letters (`ops`), named commands (`commands`,
-# symbols with their spacing), the text-mode space and the radical sign.
-struct _TextMathMetrics
-	name::String
-	italic::Dict{Char, Float64}
-	roman::Dict{Char, Float64}
-	ops::Dict{Char, Float64}
-	commands::Dict{String, Float64}
-	space::Float64
-	radical::Float64
-end
-
-function _text_math_metrics(name::String; italic, roman, ops, commands, space::Integer, radical::Integer)
-	table(chars, values) = (length(chars) == length(values) ||
-		error("math metrics of $(name): $(length(values)) values for $(length(chars)) entries");
-		Dict(zip(chars, values ./ 1000)))
-	return _TextMathMetrics(
-		name, table(collect(italic[1]), italic[2]), table(collect(roman[1]), roman[2]),
-		table(collect(ops[1]), ops[2]), table(String.(commands[1]), commands[2]),
-		space / 1000, radical / 1000,
-	)
-end
-
-function _text_math_max(name::String, a::_TextMathMetrics, b::_TextMathMetrics)
-	merged(x, y) = mergewith(max, x, y)
-	return _TextMathMetrics(
-		name, merged(a.italic, b.italic), merged(a.roman, b.roman), merged(a.ops, b.ops),
-		merged(a.commands, b.commands), max(a.space, b.space), max(a.radical, b.radical),
 	)
 end
 
@@ -645,102 +609,6 @@ const _TEXT_FAMILY_MONOSPACE = _text_family_metrics("monospace", 0.5468,
 		],
 	),
 )
-const _TEXT_MATH_LATIN_MODERN = _text_math_metrics("Latin-Modern";
-	italic = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", Int16[
-		530, 430, 434, 521, 467, 553, 478, 577, 346, 414, 522, 299, 879, 601, 486, 507, 453, 452, 470,
-		362, 573, 486, 717, 573, 491, 468, 751, 760, 761, 829, 764, 749, 787, 882, 498, 634, 890, 682,
-		1045, 882, 764, 755, 792, 760, 646, 705, 761, 770, 1049, 852, 763, 724, 501, 501, 501, 501, 501,
-		501, 501, 501, 501, 501,
-	]),
-	roman = ("!\"\$'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]`abcdefghijklmnopqrstuvwxyz{|}", Int16[
-		279, 375, 501, 279, 390, 390, 501, 779, 279, 334, 279, 501, 501, 501, 501, 501, 501, 501, 501,
-		501, 501, 501, 279, 279, 779, 779, 779, 473, 779, 751, 709, 723, 765, 682, 654, 786, 751, 362,
-		515, 779, 626, 918, 751, 779, 682, 779, 737, 557, 723, 751, 751, 1029, 751, 751, 612, 279, 279,
-		501, 501, 557, 445, 557, 445, 312, 501, 557, 279, 311, 529, 279, 834, 557, 501, 557, 529, 393,
-		395, 390, 557, 529, 723, 529, 529, 445, 501, 279, 501,
-	]),
-	ops = ("+-=<>*/,.;:!?'()[]|", Int16[1223, 1223, 1334, 1334, 1334, 945, 501, 446, 446, 446, 834, 278, 473, 388, 390, 390, 278, 278, 278]),
-	commands = (
-		split("""
-		alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi
-		varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi
-		Pi Sigma Upsilon Phi Psi Omega infty partial nabla hbar ell imath jmath aleph emptyset varnothing
-		Re Im wp prime angle triangle cdot times pm mp div ast star circ bullet otimes oplus odot wedge
-		vee cup cap setminus leq geq le ge neq ne approx sim simeq equiv propto ll gg perp parallel mid in
-		notin ni subset supset subseteq supseteq cong doteq models to rightarrow leftarrow Rightarrow
-		Leftarrow leftrightarrow Leftrightarrow longrightarrow Longrightarrow longleftarrow Longleftarrow
-		longleftrightarrow Longleftrightarrow mapsto longmapsto uparrow downarrow Uparrow Downarrow
-		nearrow searrow hookrightarrow ldots cdots dots vdots ddots langle rangle lfloor rfloor lceil
-		rceil vert Vert backslash sum prod int iint oint coprod bigcup bigcap bigoplus bigotimes sin cos
-		tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp max min sup inf lim det arg dim
-		ker deg gcd Pr quad qquad enspace thinspace checkmark dagger ddagger S
-		"""),
-		Int16[
-			641, 575, 544, 453, 407, 467, 475, 498, 470, 592, 355, 577, 584, 604, 525, 447, 571, 829, 518,
-			518, 572, 410, 512, 541, 597, 655, 627, 652, 623, 626, 834, 779, 695, 668, 751, 723, 779, 723,
-			779, 723, 1001, 587, 834, 577, 418, 279, 347, 612, 501, 501, 829, 555, 637, 408, 779, 969, 723,
-			1223, 1223, 1223, 1223, 945, 945, 857, 945, 1223, 1223, 1223, 1112, 1112, 1112, 1112, 1013, 1334,
-			1334, 1334, 1334, 1334, 1334, 1329, 1329, 1334, 1334, 1334, 1556, 1556, 1334, 1056, 834, 1223,
-			1223, 1223, 1334, 1334, 1334, 1334, 1334, 1334, 1168, 1556, 1556, 1556, 1556, 1556, 1556, 1556,
-			2019, 2013, 2019, 2013, 1998, 2090, 1533, 1999, 1056, 1056, 1167, 1167, 1556, 1556, 1553, 1171,
-			1110, 1171, 219, 947, 390, 390, 445, 445, 445, 445, 279, 399, 569, 1390, 1278, 999, 1369, 999,
-			1278, 1167, 1167, 1445, 1445, 1563, 1673, 1780, 1668, 1617, 1617, 2900, 3010, 3117, 2119, 2229,
-			2336, 1613, 1168, 1112, 1863, 2196, 2002, 1841, 1475, 1724, 1724, 1727, 2002, 1699, 1835, 1835,
-			1407, 1001, 2000, 500, 167, 834, 889, 889, 445,
-		],
-	),
-	space = 332,
-	radical = 834,
-)
-const _TEXT_MATH_STIX = _text_math_metrics("STIX-Web";
-	italic = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", Int16[
-		503, 471, 416, 533, 446, 616, 493, 514, 312, 391, 543, 319, 711, 498, 459, 493, 464, 409, 441,
-		314, 475, 507, 776, 551, 497, 500, 718, 697, 712, 791, 735, 724, 735, 924, 531, 621, 803, 709,
-		1056, 902, 733, 705, 782, 741, 681, 671, 776, 761, 1102, 811, 696, 803, 501, 501, 501, 501, 501,
-		501, 501, 501, 501, 501,
-	]),
-	roman = ("!\"\$'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]`abcdefghijklmnopqrstuvwxyz{|}", Int16[
-		334, 409, 501, 181, 334, 334, 501, 686, 251, 334, 251, 281, 501, 501, 501, 501, 501, 501, 501,
-		501, 501, 501, 279, 279, 686, 686, 686, 445, 922, 723, 668, 668, 723, 612, 557, 723, 723, 334,
-		375, 723, 612, 890, 723, 723, 558, 723, 668, 557, 612, 723, 723, 945, 723, 723, 613, 334, 334,
-		334, 445, 501, 445, 501, 445, 339, 501, 501, 279, 286, 501, 279, 779, 501, 501, 501, 501, 334,
-		390, 279, 501, 501, 723, 501, 501, 445, 481, 321, 481,
-	]),
-	ops = ("+-=<>*/,.;:!?'()[]|", Int16[1131, 1131, 1242, 1242, 1242, 968, 279, 418, 418, 446, 834, 334, 445, 341, 334, 334, 334, 334, 321]),
-	commands = (
-		split("""
-		alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi
-		varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi
-		Pi Sigma Upsilon Phi Psi Omega infty partial nabla hbar ell imath jmath aleph emptyset varnothing
-		Re Im wp prime angle triangle cdot times pm mp div ast star circ bullet otimes oplus odot wedge
-		vee cup cap setminus leq geq le ge neq ne approx sim simeq equiv propto ll gg perp parallel mid in
-		notin ni subset supset subseteq supseteq cong doteq models to rightarrow leftarrow Rightarrow
-		Leftarrow leftrightarrow Leftrightarrow longrightarrow Longrightarrow longleftarrow Longleftarrow
-		longleftrightarrow Longleftrightarrow mapsto longmapsto uparrow downarrow Uparrow Downarrow
-		nearrow searrow hookrightarrow ldots cdots dots vdots ddots langle rangle lfloor rfloor lceil
-		rceil vert Vert backslash sum prod int iint oint coprod bigcup bigcap bigoplus bigotimes sin cos
-		tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp max min sup inf lim det arg dim
-		ker deg gcd Pr quad qquad enspace thinspace checkmark dagger ddagger S
-		"""),
-		Int16[
-			530, 519, 459, 464, 431, 485, 481, 461, 485, 555, 268, 550, 542, 580, 463, 444, 569, 867, 503,
-			510, 548, 465, 473, 461, 646, 667, 646, 712, 682, 588, 723, 723, 703, 644, 723, 625, 723, 764,
-			747, 745, 927, 472, 732, 580, 580, 279, 403, 683, 763, 524, 875, 763, 827, 341, 686, 1146, 731,
-			1085, 1131, 1131, 1010, 968, 1145, 796, 796, 1287, 1287, 1207, 1065, 1065, 1065, 1065, 968, 1242,
-			1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1490, 1490, 1242, 1079, 822, 1242,
-			1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1482, 1482, 1482, 1482, 1482, 1482, 1482,
-			2130, 2130, 2130, 2130, 2130, 2130, 1482, 2130, 1068, 1068, 1242, 1242, 1482, 1482, 1482, 1334,
-			1260, 1334, 512, 1260, 401, 401, 470, 470, 470, 470, 321, 524, 524, 1248, 1334, 973, 1215, 973,
-			1334, 1258, 1258, 1460, 1460, 1502, 1668, 1557, 1557, 1612, 1612, 2725, 2890, 2779, 2003, 2168,
-			2058, 1613, 1113, 1113, 1779, 2057, 1891, 1724, 1446, 1669, 1557, 1612, 1891, 1612, 1779, 1779,
-			1225, 1001, 2000, 500, 167, 865, 945, 945, 501,
-		],
-	),
-	space = 250,
-	radical = 929,
-)
-const _TEXT_MATH_DEFAULT = _text_math_max("default", _TEXT_MATH_LATIN_MODERN, _TEXT_MATH_STIX)
-
 # Family names (lower case) with a table. Liberation, Tinos/Arimo/Cousine
 # and the URW Nimbus faces are the metric-compatible substitutes Linux
 # systems draw for Times New Roman, Arial, Courier New, Times and Helvetica
@@ -1031,604 +899,16 @@ _text_plain_em(s::AbstractString) =
 	maximum(m -> _text_plain_em(s, m), _text_family_candidates(_text_scope_family()))
 
 # plotly.js lays plain text out at 1.3 em per line (svg_text_utils
-# LINE_SPACING). A MathJax row with scripts or parentheses is ~1.2 em tall
-# (array rows are spaced 1.2 em apart), one with a fraction, root or stacked
-# operator up to ~1.9 em.
+# LINE_SPACING). A math label is drawn on the baseline of a plain one and is as
+# tall, unless its formula reaches higher or lower (`_TYPESET_MATH_JS`): a line
+# is drawn 0.89 to 1.0 em above and 0.21 to 0.24 em below its baseline.
 const _TEXT_PLAIN_LINE_EM = 1.3
-const _TEXT_MATH_ROW_EM = 1.3
-const _TEXT_MATH_TALL_ROW_EM = 1.9
-# Rows taller than that (tm-extent-under, drawn at 12 px under :default and
-# :ieee): a display-style big operator with limits (\int_0^1 2.58 em,
-# \sum_{i=1}^{n} 2.67 em, \prod_{k=1}^{N} 2.87 em, \oint_C 2.37 em), a
-# display integral without limits (2.32 em), and a brace with its label
-# (\underbrace{abcdefgh}_{n} 2.15 em; the brace deepens with its width),
-# a display-style fraction ($$\frac{a}{b}$$ 1.94 em).
-const _TEXT_DISPLAY_LIMITS_ROW_EM = 2.9
-const _TEXT_DISPLAY_FRACTION_ROW_EM = 2.0
-const _TEXT_DISPLAY_INTEGRAL_ROW_EM = 2.35
-const _TEXT_BRACE_LABEL_ROW_EM = 2.2
-# A brace is at least 1.03 em wide (\underbrace{x}_{n} drew 12.4 px at
-# 12 px) and reaches past its content (\underbrace{abc}_{n} drew 18.7 px
-# around an estimated 17.4 px: 0.11 em, rounded up so the estimate errs
-# large).
-const _TEXT_BRACE_MIN_EM = 1.05
-const _TEXT_BRACE_EXTRA_EM = 0.15
+const _TEXT_LINE_ABOVE_EM = 1.0
+const _TEXT_LINE_BELOW_EM = 0.25
 # Script size relative to its base: plotly.js <sub>/<sup> (70 %).
 const _TEXT_SCRIPT_SCALE = 0.7
 # plotly.js line break (svg_text_utils BR_TAG_ALL, applied to `<…>` tokens).
 const _TEXT_BR_TAG = r"<br(\s+[^<>]*)?>"i
-
-# ── MathJax ──────────────────────────────────────────────────────────────────
-# MathJax 2 sizes math so that its x-height (TeX x_height, 0.430554 em) is the
-# ex of the <div> plotly.js typesets in: the label's family under
-# `inherit_text_font` (the page sets it, `_MATHJAX_PAGE_EXTENSIONS_JS`), else
-# the page's default font (Chromium: Times, `_TEXT_FAMILY_TIMES`).
-const _TEXT_MATH_X_HEIGHT = 0.430554
-# Style levels: display, text, script, scriptscript (MathJax 2
-# scriptsizemultiplier 0.71, scriptminsize lifted by the page).
-const _TEXT_LEVEL_SCALE = (1.0, 1.0, 0.7071, 0.5)
-# Space after a script (scriptspace 0.05 em) and the italic correction
-# MathJax adds before it (measured: x^2, x_2, x_{aa}^{aa}).
-const _TEXT_SCRIPT_EXTRA_EM = 0.1
-# A fraction or binomial: the null delimiters and the rule overhang
-# (measured: \frac{a}{a} 0.734 em at text size, 0.889 em in display).
-const _TEXT_FRACTION_EXTRA_EM = 0.36
-# A \left/\right or \big delimiter (measured 0.39 to 0.42 em around rows of
-# one line).
-const _TEXT_DELIMITER_EM = 0.45
-const _TEXT_BIG_DELIMITER_EM = 0.6
-const _TEXT_NULL_DELIMITER_EM = 0.12
-# \mathbf over \mathrm (measured 5.594 / 5.004).
-const _TEXT_MATH_BOLD = 1.12
-# A large operator in display style over text style (\sum 1.444 / 1.056).
-const _TEXT_DISPLAY_OPERATOR = 1.4
-# A character the math font has no glyph for (CJK, most symbols): MathJax
-# draws it as text at the label's size (CJK measured 1.1 em of the label).
-const _TEXT_MATH_FOREIGN_EM = 1.1
-# A math-mode character or command without a measured width; arrows named by
-# a command the table does not list (`\Longleftrightarrow`-like when "long").
-const _TEXT_MATH_UNKNOWN_EM = 1.0
-const _TEXT_MATH_ARROW_EM = 1.56
-const _TEXT_MATH_LONG_ARROW_EM = 2.13
-# A literal that MathJax prints from its text font (`\%`, `\#`, `\&`, `\_`):
-# the widest of them, 0.834 em.
-const _TEXT_MATH_ESCAPED_EM = 0.834
-# Spacing on both sides of a binary/relation command, an operator name
-# (`\sin`) beside a letter, the gap between array columns.
-const _TEXT_MATH_OPERATOR_SPACE_EM = 0.333
-const _TEXT_ARRAY_COLUMN_GAP_EM = 1.0
-# The brace of `cases`, two delimiters of a matrix environment.
-const _TEXT_CASES_BRACE_EM = 0.9
-
-# MathJax 2 size switches (relative to \normalsize; MathJax 2 has no
-# \footnotesize, kept at LaTeX's 0.8 for labels written by hand).
-const _TEXT_TEX_SIZES = Dict(
-	"tiny" => 0.5, "Tiny" => 0.6, "scriptsize" => 0.7, "footnotesize" => 0.8, "small" => 0.85,
-	"normalsize" => 1.0, "large" => 1.2, "Large" => 1.44, "LARGE" => 1.73,
-	"huge" => 2.07, "Huge" => 2.49,
-)
-# Style switches: the level the rest of the group is set at.
-const _TEXT_TEX_STYLES = Dict("displaystyle" => 0, "textstyle" => 1, "scriptstyle" => 2, "scriptscriptstyle" => 3)
-# Commands whose single argument is set in text mode (literal characters).
-const _TEXT_TEX_TEXT_MODE = Set([
-	"text", "textbf", "textit", "textrm", "textsf", "texttt", "textup", "textnormal", "emph", "mbox", "hbox",
-])
-const _TEXT_TEX_TEXT_BOLD = Set(["textbf"])
-# Commands whose argument is set in a math alphabet.
-const _TEXT_TEX_ALPHABETS = Dict(
-	"mathrm" => :mathrm, "mathsf" => :mathrm, "mathtt" => :mathrm, "mathup" => :mathrm,
-	"operatorname" => :mathrm, "mathbf" => :mathbf, "boldsymbol" => :mathbf, "bm" => :mathbf,
-	"pmb" => :mathbf, "mathcal" => :mathbf, "mathscr" => :mathbf, "mathfrak" => :mathbf,
-	"mathbb" => :mathbf, "mathit" => :math, "mathnormal" => :math,
-)
-# Commands whose argument keeps its width (accents, over/underlines, class
-# changes, colour boxes).
-const _TEXT_TEX_WRAPPERS = Set([
-	"hat", "bar", "vec", "tilde", "dot", "ddot", "dddot", "check", "breve", "acute", "grave",
-	"widehat", "widetilde", "overline", "underline", "mathring", "overrightarrow",
-	"overleftarrow", "mathord", "mathopen", "mathclose", "mathpunct", "mathinner", "boxed",
-	"phantom", "hphantom", "smash", "cancel", "bcancel", "xcancel",
-])
-# Two-argument constructs drawn one above the other.
-const _TEXT_TEX_FRACTIONS = Dict(
-	"frac" => :auto, "cfrac" => :auto, "binom" => :auto, "genfrac" => :auto,
-	"dfrac" => :display, "dbinom" => :display, "tfrac" => :text, "tbinom" => :text,
-)
-const _TEXT_TEX_STACKED = Set(["overset", "underset", "stackrel"])
-const _TEXT_TEX_BIG_OPERATORS = Set([
-	"sum", "prod", "int", "iint", "iiint", "oint", "coprod", "bigcup", "bigcap", "bigoplus",
-	"bigotimes", "bigodot", "biguplus", "bigvee", "bigwedge", "bigsqcup",
-])
-const _TEXT_TEX_DELIMITER_SIZES = Set([
-	"big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
-	"bigm", "Bigm", "biggm", "Biggm",
-])
-# Explicit spaces (em).
-const _TEXT_TEX_SPACES = Dict(
-	"quad" => 1.0, "qquad" => 2.0, "enspace" => 0.5, "thinspace" => 0.17, "enskip" => 0.5,
-	"," => 0.17, ":" => 0.22, ">" => 0.22, ";" => 0.28, "!" => -0.17, " " => 0.333,
-	"negthinspace" => -0.17, "medspace" => 0.22, "thickspace" => 0.28,
-)
-# Commands drawn as nothing.
-const _TEXT_TEX_INVISIBLE = Set(["limits", "nolimits", "displaylimits", "label", "nonumber", "notag", "hline", "vphantom", "strut", "relax"])
-
-# TeX parser state: the characters and read position, the math font, the
-# label's text family when text runs are drawn in it (`inherit_text_font`),
-# the math em per px of font size `k`, and the style level (0 display,
-# 1 text, 2 script, 3 scriptscript).
-mutable struct _TextTeX
-	chars::Vector{Char}
-	pos::Int
-	math::_TextMathMetrics
-	text::Union{Nothing, _TextFamilyMetrics}
-	k::Float64
-	level::Int
-	# The tallest row height (em) a token of the current row asked for beyond
-	# the tall/plain rows (_TEXT_DISPLAY_LIMITS_ROW_EM and the like); 0 if none.
-	height::Float64
-end
-
-_TextTeX(chars::Vector{Char}, pos::Int, math::_TextMathMetrics, text::Union{Nothing, _TextFamilyMetrics}, k::Float64, level::Int) =
-	_TextTeX(chars, pos, math, text, k, level, 0.0)
-_TextTeX(chars::Vector{Char}, pos::Int) = _TextTeX(chars, pos, _TEXT_MATH_LATIN_MODERN, nothing, 1.0, 1)
-
-_text_tex_peek(t::_TextTeX) = t.pos <= length(t.chars) ? t.chars[t.pos] : nothing
-_text_tex_scale(t::_TextTeX) = _TEXT_LEVEL_SCALE[t.level + 1]
-
-function _text_tex_skip_spaces!(t::_TextTeX)
-	while (c = _text_tex_peek(t)) !== nothing && isspace(c)
-		t.pos += 1
-	end
-	return nothing
-end
-
-# Read a command name after a backslash (letters, or one non-letter).
-function _text_tex_command!(t::_TextTeX)
-	t.pos += 1  # the backslash
-	start = t.pos
-	while t.pos <= length(t.chars) && isletter(t.chars[t.pos])
-		t.pos += 1
-	end
-	if t.pos == start
-		t.pos > length(t.chars) && return ""
-		t.pos += 1
-		return string(t.chars[start])
-	end
-	return String(t.chars[start:(t.pos - 1)])
-end
-
-# A `{…}` group read and thrown away (colour names, column specs); returns
-# its content.
-function _text_tex_skip_group!(t::_TextTeX)
-	_text_tex_skip_spaces!(t)
-	_text_tex_peek(t) == '{' || return ""
-	start = t.pos + 1
-	depth = 0
-	while (c = _text_tex_peek(t)) !== nothing
-		t.pos += 1
-		if c == '\\'
-			t.pos += 1
-		elseif c == '{'
-			depth += 1
-		elseif c == '}'
-			depth -= 1
-			depth == 0 && return String(t.chars[start:(t.pos - 2)])
-		end
-	end
-	return String(t.chars[start:end])
-end
-
-# Width (math em, at the base size) of one text-mode character.
-function _text_tex_text_char(t::_TextTeX, c::Char, bold::Bool)
-	if t.text !== nothing
-		# Drawn in the label's family at the label's size: em of the label.
-		return _text_family_advance(t.text, c, bold) / t.k
-	end
-	c == ' ' && return t.math.space
-	w = get(t.math.roman, c, nothing)
-	w !== nothing && return bold ? _TEXT_MATH_BOLD * w : w
-	c in "#%&_^~\\" && return _TEXT_MATH_ESCAPED_EM
-	return _text_tex_foreign_char(t, c)
-end
-
-function _text_tex_foreign_char(t::_TextTeX, c::Char)
-	textwidth(c) == 0 && !isspace(c) && return 0.0
-	return _TEXT_MATH_FOREIGN_EM / t.k
-end
-
-# Width of one math-mode character in alphabet `mode`.
-function _text_tex_math_char(t::_TextTeX, c::Char, mode::Symbol)
-	isspace(c) && return 0.0  # TeX ignores spaces in math mode
-	m = t.math
-	if mode !== :math && (isletter(c) || isdigit(c))
-		w = get(m.roman, c, nothing)
-		w !== nothing && return mode === :mathbf ? _TEXT_MATH_BOLD * w : w
-	end
-	w = get(m.italic, c, nothing)
-	w === nothing || return w
-	w = get(m.ops, c, nothing)
-	w === nothing || return w
-	w = get(m.roman, c, nothing)
-	w === nothing || return w
-	c in "#%&_^~\\" && return _TEXT_MATH_ESCAPED_EM
-	return _text_tex_foreign_char(t, c)
-end
-
-# The argument of a text-mode command: MathJax prints it literally (`\$`,
-# `\{`, `\}` and `\\` stand for the character; inner braces are printed).
-function _text_tex_text_argument!(t::_TextTeX, bold::Bool)
-	s = _text_tex_scale(t)
-	_text_tex_skip_spaces!(t)
-	c = _text_tex_peek(t)
-	c === nothing && return 0.0
-	if c != '{'
-		t.pos += 1
-		return s * _text_tex_text_char(t, c, bold)
-	end
-	t.pos += 1
-	depth = 1
-	run = Char[]
-	while (c = _text_tex_peek(t)) !== nothing
-		t.pos += 1
-		if c == '}'
-			depth -= 1
-			depth == 0 && break
-		elseif c == '{'
-			depth += 1
-		elseif c == '\\' && (n = _text_tex_peek(t)) !== nothing && n in "\${}\\"
-			t.pos += 1
-			c = n
-		end
-		push!(run, c)
-	end
-	if t.text !== nothing
-		# One <text> in the label's family: MathJax sizes it by its bounding box.
-		box = _TextRunBox()
-		foreach(c -> _text_run_add!(box, t.text, c, bold, 1.0), run)
-		return s * _text_run_width(box) / t.k
-	end
-	return s * sum((_text_tex_text_char(t, c, bold) for c in run); init = 0.0)
-end
-
-# One argument at `level`: a `{…}` group, a command, or one character.
-# Returns (width, tall).
-function _text_tex_argument!(t::_TextTeX, mode::Symbol; level::Int = t.level)
-	outer = t.level
-	t.level = level
-	try
-		_text_tex_skip_spaces!(t)
-		c = _text_tex_peek(t)
-		c === nothing && return (0.0, false)
-		if c == '{'
-			t.pos += 1
-			return _text_tex_sequence!(t, mode; stop = '}')
-		end
-		return _text_tex_token!(t, mode)
-	finally
-		t.level = outer
-	end
-end
-
-_text_tex_script_level(level::Int) = level <= 1 ? 2 : 3
-_text_tex_fraction_level(level::Int, kind::Symbol) =
-	kind === :display ? 1 : kind === :text ? 2 : level == 0 ? 1 : level == 1 ? 2 : 3
-
-# One token at the current position (a command with its arguments, a group, a
-# script with no base, a character). Returns (width, tall).
-function _text_tex_token!(t::_TextTeX, mode::Symbol)
-	s = _text_tex_scale(t)
-	c = _text_tex_peek(t)
-	c === nothing && return (0.0, false)
-	if c == '{'
-		t.pos += 1
-		return _text_tex_sequence!(t, mode; stop = '}')
-	elseif c == '}'
-		# A closing brace with no group open here (literal braces are \{ \}).
-		t.pos += 1
-		return (0.0, false)
-	elseif c == '^' || c == '_'
-		t.pos += 1
-		w, tall = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-		return (w + s * _TEXT_SCRIPT_EXTRA_EM, tall)
-	elseif c == '&'
-		# A raw `&` outside an array: MathJax reports "Misplaced &".
-		t.pos += 1
-		return (s * _TEXT_MATH_ESCAPED_EM, false)
-	elseif c != '\\'
-		t.pos += 1
-		return (s * _text_tex_math_char(t, c, mode), false)
-	end
-	name = _text_tex_command!(t)
-	isempty(name) && return (0.0, false)
-	haskey(_TEXT_TEX_SPACES, name) && return (s * _TEXT_TEX_SPACES[name], false)
-	name in ("{", "}") && return (s * 0.5, false)
-	name == "\$" && return (s * 0.5, false)
-	name in ("%", "#", "&", "_") && return (s * _TEXT_MATH_ESCAPED_EM, false)
-	name == "|" && return (s * get(t.math.commands, "Vert", 0.4), false)
-	name in ("\\", "cr", "newline") && return (0.0, false)
-	name in _TEXT_TEX_INVISIBLE && (name == "vphantom" && _text_tex_skip_group!(t); return (0.0, false))
-	name in _TEXT_TEX_TEXT_MODE && return (_text_tex_text_argument!(t, name in _TEXT_TEX_TEXT_BOLD), false)
-	if haskey(_TEXT_TEX_ALPHABETS, name)
-		w, tall = _text_tex_argument!(t, _TEXT_TEX_ALPHABETS[name])
-		name == "operatorname" && (w += s * _TEXT_MATH_OPERATOR_SPACE_EM)
-		return (w, tall)
-	end
-	name in _TEXT_TEX_WRAPPERS && return _text_tex_argument!(t, mode)
-	if name in ("underbrace", "overbrace")
-		w, _ = _text_tex_argument!(t, mode)
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) in ('_', '^')
-			t.pos += 1
-			label, _ = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-			w = max(w, label)
-			t.height = max(t.height, _TEXT_BRACE_LABEL_ROW_EM)
-		end
-		return (max(w, s * _TEXT_BRACE_MIN_EM) + s * _TEXT_BRACE_EXTRA_EM, true)
-	elseif haskey(_TEXT_TEX_FRACTIONS, name)
-		kind = _TEXT_TEX_FRACTIONS[name]
-		name == "genfrac" && foreach(_ -> _text_tex_skip_group!(t), 1:4)
-		level = _text_tex_fraction_level(t.level, kind)
-		w1, _ = _text_tex_argument!(t, mode; level = level)
-		w2, _ = _text_tex_argument!(t, mode; level = level)
-		extra = startswith(name, "binom") || endswith(name, "binom") ? 2 * _TEXT_DELIMITER_EM : 0.0
-		# A display-style fraction (its parts in text style) is taller than a tall row.
-		level == 1 && (t.height = max(t.height, s * _TEXT_DISPLAY_FRACTION_ROW_EM))
-		return (max(w1, w2) + s * (_TEXT_FRACTION_EXTRA_EM + extra), true)
-	elseif name in _TEXT_TEX_STACKED
-		w1, _ = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-		w2, _ = _text_tex_argument!(t, mode)
-		return (max(w1, w2) + s * _TEXT_MATH_OPERATOR_SPACE_EM, true)
-	elseif name == "sqrt"
-		index = 0.0
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) == '['
-			close = findnext(==(']'), t.chars, t.pos)
-			if close !== nothing
-				inner = _TextTeX(t.chars[(t.pos + 1):(close - 1)], 1, t.math, t.text, t.k, 3)
-				index, _ = _text_tex_sequence!(inner, mode)
-				t.pos = close + 1
-			end
-		end
-		w, _ = _text_tex_argument!(t, mode)
-		return (w + index + s * t.math.radical, true)
-	elseif name in ("left", "right", "middle")
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) == '.'
-			t.pos += 1
-			return (s * _TEXT_NULL_DELIMITER_EM, false)
-		end
-		w, _ = _text_tex_argument!(t, mode)
-		return (max(w, s * _TEXT_DELIMITER_EM), false)
-	elseif name in _TEXT_TEX_DELIMITER_SIZES
-		w, _ = _text_tex_argument!(t, mode)
-		return (max(w, s * _TEXT_BIG_DELIMITER_EM), name[1] == 'B' || startswith(name, "bigg"))
-	elseif name in ("color", "hspace", "kern", "mkern", "hskip", "mskip")
-		spec = _text_tex_skip_group!(t)
-		name == "color" && return (0.0, false)
-		return (s * _text_tex_length_em(spec), false)
-	elseif name in ("textcolor", "colorbox")
-		_text_tex_skip_group!(t)
-		return _text_tex_argument!(t, mode)
-	elseif name == "unicode"
-		code = tryparse(Int, strip(_text_tex_skip_group!(t)))
-		return (s * (code == 36 ? 0.5 : _TEXT_MATH_FOREIGN_EM / t.k), false)
-	elseif name in ("mathbin", "mathrel", "mathop")
-		w, tall = _text_tex_argument!(t, mode)
-		return (w + s * 2 * _TEXT_MATH_OPERATOR_SPACE_EM, tall)
-	elseif name == "not"
-		return _text_tex_token!(t, mode)
-	elseif name == "begin"
-		return _text_tex_environment!(t, mode)
-	elseif name == "end"
-		_text_tex_skip_group!(t)
-		return (0.0, false)
-	elseif haskey(_TEXT_TEX_SIZES, name) || haskey(_TEXT_TEX_STYLES, name)
-		return (0.0, false)  # switches: handled by the enclosing sequence
-	end
-	w = get(t.math.commands, name, nothing)
-	if w !== nothing
-		big = name in _TEXT_TEX_BIG_OPERATORS
-		if big && t.level == 0
-			# Display style: limits above and below (scripts, past any
-			# \limits), integrals drawn large.
-			save = t.pos
-			while true
-				_text_tex_skip_spaces!(t)
-				_text_tex_peek(t) == '\\' || break
-				command = t.pos
-				_text_tex_command!(t) in ("limits", "nolimits", "displaylimits") && continue
-				t.pos = command
-				break
-			end
-			limits = _text_tex_peek(t) in ('_', '^')
-			t.pos = save
-			row = limits ? _TEXT_DISPLAY_LIMITS_ROW_EM : endswith(name, "int") ? _TEXT_DISPLAY_INTEGRAL_ROW_EM : 0.0
-			t.height = max(t.height, row)
-		end
-		return (s * w * (big && t.level == 0 ? _TEXT_DISPLAY_OPERATOR : 1.0), big)
-	end
-	occursin("arrow", lowercase(name)) &&
-		return (s * (startswith(lowercase(name), "long") ? _TEXT_MATH_LONG_ARROW_EM : _TEXT_MATH_ARROW_EM), false)
-	return (s * _TEXT_MATH_UNKNOWN_EM, false)
-end
-
-# Length (em) of a TeX dimension (`1em`, `0.5ex`, `3pt`, `2mu`); an unknown
-# one counts as 1 em.
-function _text_tex_length_em(spec::AbstractString)
-	m = match(r"^\s*(-?[0-9]*\.?[0-9]+)\s*(em|ex|pt|mu|px)?\s*$", spec)
-	m === nothing && return 1.0
-	value = parse(Float64, m.captures[1])
-	unit = something(m.captures[2], "em")
-	unit == "ex" && return value * _TEXT_MATH_X_HEIGHT
-	unit == "pt" && return value / 10
-	unit == "mu" && return value / 18
-	unit == "px" && return value / 12
-	return value
-end
-
-# A token sequence up to `stop` (consumed) or the end; with `cells`, up to an
-# unconsumed `&`, `\\` or `\end` (an array cell). Size and style switches
-# apply to the rest of the sequence; a token's scripts follow it (both share
-# one column). Returns (width, tall).
-function _text_tex_sequence!(t::_TextTeX, mode::Symbol; stop = nothing, cells::Bool = false)
-	width = 0.0
-	tall = false
-	scale = 1.0
-	outer = t.level
-	try
-		while (c = _text_tex_peek(t)) !== nothing
-			if stop !== nothing && c == stop
-				t.pos += 1
-				break
-			end
-			cells && c == '&' && break
-			if c == '\\'
-				save = t.pos
-				name = _text_tex_command!(t)
-				if haskey(_TEXT_TEX_SIZES, name)
-					scale = _TEXT_TEX_SIZES[name]
-					continue
-				elseif haskey(_TEXT_TEX_STYLES, name)
-					t.level = _TEXT_TEX_STYLES[name]
-					continue
-				elseif cells && name in ("\\", "cr", "end")
-					t.pos = save
-					break
-				end
-				t.pos = save
-			end
-			w, h = _text_tex_token!(t, mode)
-			# Scripts of this token: a superscript and a subscript share a column.
-			sup = -1.0
-			sub = -1.0
-			while true
-				_text_tex_skip_spaces!(t)
-				n = _text_tex_peek(t)
-				if n == '^' && sup < 0
-					t.pos += 1
-					sup, sh = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-					h |= sh
-				elseif n == '_' && sub < 0
-					t.pos += 1
-					sub, sh = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-					h |= sh
-				elseif n == '\'' && sup < 0
-					# A prime is a superscript.
-					t.pos += 1
-					sup = _TEXT_LEVEL_SCALE[_text_tex_script_level(t.level) + 1] * get(t.math.commands, "prime", 0.41)
-				else
-					break
-				end
-			end
-			(sup >= 0 || sub >= 0) && (w += max(sup, sub) + _text_tex_scale(t) * _TEXT_SCRIPT_EXTRA_EM)
-			width += scale * w
-			tall |= h
-		end
-	finally
-		t.level = outer
-	end
-	return (width, tall)
-end
-
-# An environment after `\begin`: its rows, each the sum of its `&`-separated
-# cells and the column gaps, plus a matrix's delimiters or the brace of
-# `cases`. Returns (width, tall).
-function _text_tex_environment!(t::_TextTeX, mode::Symbol)
-	name = strip(_text_tex_skip_group!(t))
-	name == "array" && _text_tex_skip_group!(t)   # column spec
-	gap = name in ("aligned", "align", "align*", "alignedat", "eqnarray", "split", "gathered") ? 0.0 :
-		_TEXT_ARRAY_COLUMN_GAP_EM
-	rows = _text_tex_rows!(t, mode, gap)
-	width = isempty(rows) ? 0.0 : maximum(first, rows)
-	s = _text_tex_scale(t)
-	name in ("pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix") && (width += s * 2 * _TEXT_DELIMITER_EM)
-	name in ("cases", "rcases") && (width += s * _TEXT_CASES_BRACE_EM)
-	return (width, length(rows) > 1 || any(row -> row[2], rows))
-end
-
-# Rows of an environment body up to `\end{…}` (consumed): each row is the sum
-# of its `&`-separated cells, `gap` em between cells. Returns
-# [(width, tall, height), …] with each row's own `t.height`; `t.height` keeps
-# the tallest of what it held and the rows.
-function _text_tex_rows!(t::_TextTeX, mode::Symbol, gap::Float64 = _TEXT_ARRAY_COLUMN_GAP_EM)
-	rows = Tuple{Float64, Bool, Float64}[]
-	row_width = 0.0
-	row_tall = false
-	cells = 0
-	outer = t.height
-	t.height = 0.0
-	while true
-		w, tall = _text_tex_sequence!(t, mode; cells = true)
-		row_width += w + (cells > 0 ? _text_tex_scale(t) * gap : 0.0)
-		row_tall |= tall
-		cells += 1
-		c = _text_tex_peek(t)
-		if c == '&'
-			t.pos += 1
-			continue
-		end
-		push!(rows, (row_width, row_tall, t.height))
-		outer = max(outer, t.height)
-		t.height = 0.0
-		row_width, row_tall, cells = 0.0, false, 0
-		c === nothing && break
-		save = t.pos
-		name = _text_tex_command!(t)
-		if name in ("\\", "cr")
-			continue
-		elseif name == "end"
-			_text_tex_skip_group!(t)
-			break
-		end
-		t.pos = save + 1  # not a row end: skip the backslash and go on
-	end
-	t.height = outer
-	return rows
-end
-
-# Rows (width, size scale, tall, height) of one math expression (math em at
-# the base size; height is a row height in em beyond the tall/plain rows, 0 if
-# none). A top-level environment (as `mathtext` writes multi-line labels)
-# gives one row per environment row.
-function _text_tex_box(math::AbstractString, metrics::_TextMathMetrics,
-	text::Union{Nothing, _TextFamilyMetrics}, k::Float64, display::Bool)
-	t = _TextTeX(collect(math), 1, metrics, text, k, display ? 0 : 1)
-	scale = 1.0
-	# Leading size and style switches and braces around the whole expression.
-	while true
-		while (c = _text_tex_peek(t)) !== nothing && (isspace(c) || c == '{')
-			t.pos += 1
-		end
-		_text_tex_peek(t) == '\\' || break
-		save = t.pos
-		name = _text_tex_command!(t)
-		if haskey(_TEXT_TEX_SIZES, name)
-			scale = _TEXT_TEX_SIZES[name]
-			continue
-		elseif haskey(_TEXT_TEX_STYLES, name)
-			t.level = _TEXT_TEX_STYLES[name]
-			continue
-		elseif name == "begin"
-			name_env = strip(_text_tex_skip_group!(t))
-			name_env == "array" && _text_tex_skip_group!(t)
-			rows = _text_tex_rows!(t, :math)
-			# Anything after the environment (rare) extends the last row.
-			t.height = 0.0
-			rest, rest_tall = _text_tex_sequence!(t, :math)
-			isempty(rows) && push!(rows, (0.0, false, 0.0))
-			rows[end] = (rows[end][1] + rest, rows[end][2] || rest_tall, max(rows[end][3], t.height))
-			return [(scale * w, scale, tall, height) for (w, tall, height) in rows]
-		end
-		t.pos = save
-		break
-	end
-	# The sequence applies the leading switches itself.
-	t.pos = 1
-	t.level = display ? 0 : 1
-	t.height = 0.0
-	w, tall = _text_tex_sequence!(t, :math)
-	return [(w, scale, tall, t.height)]
-end
 
 # Split `s` at unescaped `$` signs into (is_math, segment, display) triples;
 # `$$…$$` is display math.
@@ -1669,18 +949,16 @@ function _text_math_segments(s::AbstractString)
 	return [x for x in segments if !isempty(x[2])]
 end
 
-# Mathjax font metrics of the SVG font in effect (`set_default_mathtext!(;
-# font)`); a font that was not measured gets the larger of the two.
-function _text_math_font_metrics()
+# Metrics of the math font in effect (`set_default_mathtext!(; font)`). An
+# invalid name in the environment variable is reported where the font is used.
+function _text_math_font()
 	name = try
-		_mathjax_svg_font()
+		_mathjax_font()
 	catch err
 		err isa ArgumentError || rethrow()
-		""
+		"Latin-Modern"
 	end
-	name == "Latin-Modern" && return _TEXT_MATH_LATIN_MODERN
-	name == "STIX-Web" && return _TEXT_MATH_STIX
-	return _TEXT_MATH_DEFAULT
+	return _math_font(name)
 end
 
 """
@@ -1690,7 +968,7 @@ Whether MathJax draws the text runs of a math label (`\\text{…}`) in the
 label's own font: `set_default_mathtext!(; inherit_text_font)` when set, else
 whether the style in scope sets a text font family (every journal preset and
 `:publication` do; `:default` does not). The page decides the same per figure
-from the style it records (`_MATHJAX_PAGE_EXTENSIONS_JS`).
+from the style it records (`_TYPESET_MATH_JS`).
 """
 function _text_inherits_text_font()
 	forced = _MATHTEXT_SETTINGS[].inherit_text_font
@@ -1706,13 +984,11 @@ legend entry at `fontsize` px, without any frame or padding: plain text with
 HTML markup as plotly.js reads it (`<br>`/newline line breaks; the tags it
 styles, `<b>` bold, `<i>` italic, `<em>` both, `<sub>`/`<sup>` at script size,
 `<s>`/`<u>`/`<a>`/`<span>` plain; the entities it decodes; any other `<…>` or
-`&…;` counted as written) at 1.3 em per line, and MathJax (`\$…\$`, as
-[`mathtext`](@ref) writes it) with TeX commands, braces, scripts, fractions
-and size switches interpreted: a top-level environment gives one row per
-`\\\\`. Widths come from advances measured in the renderer for the font family
-`family` (a CSS list; default: the scoped style's, `_text_scope_family`) and
-the MathJax font in effect; with several possible families, the widest. Never
-throws: an unknown character or command counts as a wide glyph.
+`&…;` counted as written) at 1.3 em per line, and math (`\$…\$`, as
+[`mathtext`](@ref) writes it) as MathJax sets it (`_math_box`). Widths come
+from advances measured in the renderer for the font family `family` (a CSS
+list; default: the scoped style's, `_text_scope_family`) and the math font in
+effect; with several possible families, the widest. Never throws.
 """
 function _text_extent(text::AbstractString, fontsize::Real; family::Union{Nothing, AbstractString} = nothing, bold::Bool = false)
 	return _text_extent_over(_text_family_candidates(family === nothing ? _text_scope_family() : family), text, fontsize, bold)
@@ -1753,7 +1029,7 @@ function _text_extent_over(candidates, text::AbstractString, fontsize::Real, bol
 	isempty(strip(s)) && return (0.0, 0.0)
 	segments = _text_math_segments(s)
 	inherit = any(first, segments) && _text_inherits_text_font()
-	math = any(first, segments) ? _text_math_font_metrics() : _TEXT_MATH_LATIN_MODERN
+	math = _text_math_font()
 	width = 0.0
 	height = 0.0
 	for m in candidates
@@ -1764,27 +1040,23 @@ function _text_extent_over(candidates, text::AbstractString, fontsize::Real, bol
 	return (width, height)
 end
 
-function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math::_TextMathMetrics, inherit::Bool, bold::Bool)
-	# Math em per px of font size: MathJax matches its x-height to the ex of
-	# the label's family (inherit) or of the page's default font.
-	k = (inherit ? m.ex : _TEXT_FAMILY_TIMES.ex) / _TEXT_MATH_X_HEIGHT
-	# Lines: plain text breaks at <br>/newline; a math segment contributes
-	# its rows (the first continues the current line, further rows add lines).
+# The box of a math segment in em of the label: MathJax matches the x-height
+# of its font to that of the label's family.
+function _text_math_box(math::AbstractString, m::_TextFamilyMetrics, font, inherit::Bool, display::Bool, bold::Bool = false)
+	k = m.ex / font.x_height
+	return _math_scaled(_math_box(math, font, inherit ? m : nothing, k, display; bold = bold), k)
+end
+
+function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math, inherit::Bool, bold::Bool)
 	# The current line is (lw px, lh em); the finished ones are kept as their
-	# widest width and summed height (em), in line order.
+	# widest width and summed height (em).
 	lw::Float64, lh::Float64 = 0.0, _TEXT_PLAIN_LINE_EM
 	widest::Float64, height_em::Float64 = -Inf, 0.0
 	for (is_math, segment, display) in segments
 		if is_math
-			rows = _text_tex_box(segment, math, inherit ? m : nothing, k, display)
-			for (index, (w, scale, tall, height)) in enumerate(rows)
-				if index > 1
-					widest, height_em = max(widest, lw), height_em + lh
-					lw, lh = 0.0, 0.0
-				end
-				row = max(tall ? _TEXT_MATH_TALL_ROW_EM : _TEXT_MATH_ROW_EM, height)
-				lw, lh = lw + w * k * fs, max(lh, scale * row)
-			end
+			box = _text_math_box(segment, m, math, inherit, display, bold)
+			lw += box.w * fs
+			lh = max(lh, max(box.h, _TEXT_LINE_ABOVE_EM) + max(box.d, _TEXT_LINE_BELOW_EM))
 		else
 			# (no `<`: no line break, and no regex split)
 			parts = occursin('<', segment) ? split(segment, _TEXT_BR_TAG) : (segment,)
@@ -1797,214 +1069,61 @@ function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math::_Te
 				end
 				run = _text_plain_run(part, m, bold; styles = styles)
 				lw = lw + _text_run_width(run) * fs + run.glyphs * _TEXT_GLYPH_ROUNDING_PX
-				lh = max(lh, _TEXT_PLAIN_LINE_EM)
 			end
 		end
 	end
 	return (max(widest, lw), (height_em + lh) * fs)
 end
 
+"""
+	_text_math_overhang(text, fontsize; family = nothing) -> (above, below)
+
+Px the math label `text` reaches above and below a plain line of its font:
+`(0.0, 0.0)` for plain text and for most formulas; a fraction, a matrix or the
+rows of a wrapped title reach further.
+"""
+function _text_math_overhang(text::AbstractString, fontsize::Real; family::Union{Nothing, AbstractString} = nothing)
+	above = below = 0.0
+	occursin('$', text) || return (above, below)
+	font, inherit = _text_math_font(), _text_inherits_text_font()
+	for m in _text_family_candidates(family === nothing ? _text_scope_family() : family), (is_math, math, display) in _text_math_segments(String(text))
+		is_math || continue
+		box = _text_math_box(math, m, font, inherit, display)
+		above, below = max(above, box.h - _TEXT_LINE_ABOVE_EM), max(below, box.d - _TEXT_LINE_BELOW_EM)
+	end
+	return (Float64(fontsize) * above, Float64(fontsize) * below)
+end
+
 # ── Baseline depth ──────────────────────────────────────────────────────────
-# plotly.js aligns annotations by their box: titles of one line placed at the
-# same `y` with `yanchor = "bottom"` share the bottom of their boxes, not their
-# baselines, and the baseline sits higher in a plain-text box (the font's
-# descent) than in a MathJax box (the depth of the expression). The depths
-# below (em; MathJax 2 TeX font metrics, rounded) estimate where it sits:
-# descenders (g, j, p, q, y, Q, comma, semicolon; also an italic f and the
-# Greek letters with a tail) 0.2, delimiters ((, ), [, ], \{, \}, |, /, a
-# radical) 0.25, large operators 0.36, a fraction 0.47; a subscript is lowered
-# 0.15 em (0.25 with a superscript on the same base) and set at script size.
-const _TEXT_DEPTH_DESCENDER_EM = 0.2
-const _TEXT_DEPTH_DELIMITER_EM = 0.25
-const _TEXT_DEPTH_BIG_OPERATOR_EM = 0.36
-const _TEXT_DEPTH_FRACTION_EM = 0.47
-const _TEXT_DEPTH_SUB_EM = 0.15
-const _TEXT_DEPTH_SUBSUP_EM = 0.25
-const _TEXT_DEPTH_DESCENDERS = Set("gjpqyQ,;")
-const _TEXT_DEPTH_DELIMITERS = Set("()[]|/")
-const _TEXT_DEPTH_GREEK = Set([
-	"beta", "gamma", "zeta", "eta", "mu", "xi", "rho", "varrho", "phi", "varphi", "chi", "psi",
-])
-const _TEXT_DEPTH_DELIMITER_COMMANDS = Set([
-	"{", "}", "|", "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil", "vert", "Vert",
-	"lvert", "rvert", "lVert", "rVert", "backslash",
-])
-# Upright fonts and text mode, where an f has no tail.
-const _TEXT_DEPTH_UPRIGHT = Set([
-	"text", "textbf", "textrm", "textsf", "texttt", "textup", "mbox", "hbox", "mathrm", "mathbf",
-	"mathsf", "mathtt", "operatorname", "boldsymbol", "bm", "pmb",
-])
-# Commands whose argument sets the depth as it is, and constructs drawn one
-# above the other (a fraction's depth, or the base's under \overset).
-const _TEXT_DEPTH_WRAPPERS = Set([
-	"text", "textbf", "textit", "textrm", "textsf", "texttt", "textup", "emph",
-	"mbox", "hbox", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal",
-	"mathbb", "mathfrak", "mathscr", "boldsymbol", "bm", "operatorname", "mathnormal",
-	"hat", "bar", "vec", "tilde", "dot", "ddot", "check", "breve", "acute", "grave",
-	"widehat", "widetilde", "overline", "underline", "mathring", "pmb", "displaystyle",
-	"textstyle", "underbrace", "overbrace",
-])
-const _TEXT_DEPTH_STACKED = Set(["frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom", "overset", "underset", "stackrel"])
-const _TEXT_DEPTH_SWITCHES = Dict("rm" => true, "bf" => true, "sf" => true, "tt" => true, "it" => false)
-# Box bottom to baseline, px, beyond the depth: half of `_TEXT_ANNOTATION_FRAME`
-# plus the font descent (0.2 em) for plain text, 0.25 px for MathJax.
-# Calibrated against the plotly.js 2.35.2 renderer (the bottom of the box
-# plotly anchors, to the baseline; titles at 12 and 13 px, sans and serif,
-# plain, scripts, delimiters, fractions and large operators): plain text
-# within 0.4 px, MathJax within 0.8 px. plotly.js rounds box sizes and
-# positions to whole px, so baselines meet within about 1 px; at 16 px it
-# draws MathJax up to 5 px below its box (measured), deeper than estimated.
-const _TEXT_PLAIN_DESCENT_EM = 0.2
-const _TEXT_MATH_BASELINE_PX = 0.25
-# With `inherit_text_font` (`set_default_mathtext!`), MathJax 2.7.9 draws the
-# text runs of a math label (`\text{…}`, `\textbf{…}`, `\mbox{…}`) in the
-# label's font, measured by the browser: their depth is the font's descent at
-# a size of MathJax's own (measured 2.45 to 3.48 px for 12 to 16 px labels,
-# sans and serif), whatever the glyphs.
-const _TEXT_INHERITED_TEXT_DEPTH_PX = 3.0
+# plotly.js aligns annotations by their box: titles placed at the same `y` with
+# `yanchor = "bottom"` share the bottom of their boxes. The baselines meet too
+# unless a formula reaches below its line.
 
-# A depth scan of a TeX fragment: the parser state, whether text runs are
-# drawn in the label's font (`inherit`; they are skipped and noted in `text`).
-mutable struct _TextDepthScan
-	t::_TextTeX
-	inherit::Bool
-	text::Bool
-end
-
-# Depth (em) of one TeX argument (group, command or character).
-function _text_tex_depth_argument!(scan::_TextDepthScan, upright::Bool)
-	t = scan.t
-	while (c = _text_tex_peek(t)) !== nothing && c == ' '
-		t.pos += 1
-	end
-	c = _text_tex_peek(t)
-	c === nothing && return 0.0
-	c == '{' && (t.pos += 1; return _text_tex_depth_sequence!(scan, upright; stop = '}'))
-	c == '\\' && return _text_tex_depth_command!(scan, upright)
-	t.pos += 1
-	return _text_tex_depth_char(c, upright)
-end
-
-function _text_tex_depth_char(c::Char, upright::Bool)
-	c in _TEXT_DEPTH_DELIMITERS && return _TEXT_DEPTH_DELIMITER_EM
-	(c in _TEXT_DEPTH_DESCENDERS || (!upright && c == 'f')) && return _TEXT_DEPTH_DESCENDER_EM
-	return 0.0
-end
-
-# Depth (em) of the command at the current position, with its arguments.
-function _text_tex_depth_command!(scan::_TextDepthScan, upright::Bool)
-	t = scan.t
-	name = _text_tex_command!(t)
-	isempty(name) && return 0.0
-	if scan.inherit && name in _TEXT_TEX_TEXT_MODE
-		# Drawn in the label's font: its depth is the font's (the caller).
-		_text_tex_depth_argument!(scan, true)
-		scan.text = true
-		return 0.0
-	end
-	name in _TEXT_DEPTH_DELIMITER_COMMANDS && return _TEXT_DEPTH_DELIMITER_EM
-	name in _TEXT_DEPTH_UPRIGHT && return _text_tex_depth_argument!(scan, true)
-	name in ("textit", "mathit", "emph") && return _text_tex_depth_argument!(scan, false)
-	name in _TEXT_DEPTH_WRAPPERS && return _text_tex_depth_argument!(scan, upright)
-	if name in _TEXT_DEPTH_STACKED
-		_text_tex_depth_argument!(scan, upright)
-		base = _text_tex_depth_argument!(scan, upright)
-		return name in ("overset", "stackrel") ? base : _TEXT_DEPTH_FRACTION_EM
-	elseif name == "sqrt"
-		if _text_tex_peek(t) == '['
-			close = findnext(==(']'), t.chars, t.pos)
-			close === nothing || (t.pos = close + 1)
-		end
-		return max(_TEXT_DEPTH_DELIMITER_EM, _text_tex_depth_argument!(scan, upright))
-	elseif name in ("left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr")
-		delimiter = _text_tex_depth_argument!(scan, upright)
-		return delimiter > 0 ? max(delimiter, _TEXT_DEPTH_DELIMITER_EM) : 0.0
-	elseif name in ("color", "label", "hspace", "vspace", "phantom", "hphantom", "vphantom", "unicode")
-		_text_tex_skip_group!(t)
-		return 0.0
-	elseif name == "textcolor"
-		_text_tex_skip_group!(t)
-		return _text_tex_depth_argument!(scan, upright)
-	elseif name in _TEXT_TEX_BIG_OPERATORS
-		return _TEXT_DEPTH_BIG_OPERATOR_EM
-	elseif name in _TEXT_DEPTH_GREEK
-		return _TEXT_DEPTH_DESCENDER_EM
-	end
-	return 0.0
-end
-
-# Depth (em) of a TeX sequence up to `stop` (consumed) or the end. A size
-# switch scales the rest of the sequence.
-function _text_tex_depth_sequence!(scan::_TextDepthScan, upright::Bool; stop::Union{Nothing, Char} = nothing)
-	t = scan.t
-	depth = 0.0
-	scale = 1.0
-	superscript = false     # the current base already has a superscript
-	while (c = _text_tex_peek(t)) !== nothing
-		if stop !== nothing && c == stop
-			t.pos += 1
-			break
-		elseif c == ' '
-			t.pos += 1
-		elseif c == '^'
-			t.pos += 1
-			_text_tex_depth_argument!(scan, upright)       # raised: no depth
-			superscript = true
-		elseif c == '_'
-			t.pos += 1
-			script = _text_tex_depth_argument!(scan, upright)
-			while (n = _text_tex_peek(t)) !== nothing && n == ' '
-				t.pos += 1
-			end
-			shift = (superscript || _text_tex_peek(t) == '^') ? _TEXT_DEPTH_SUBSUP_EM : _TEXT_DEPTH_SUB_EM
-			depth = max(depth, scale * (shift + _TEXT_SCRIPT_SCALE * script))
-		elseif c == '\\'
-			save = t.pos
-			name = _text_tex_command!(t)
-			if haskey(_TEXT_DEPTH_SWITCHES, name)
-				upright = _TEXT_DEPTH_SWITCHES[name]
-				continue
-			elseif haskey(_TEXT_TEX_SIZES, name)
-				scale = _TEXT_TEX_SIZES[name]
-				continue
-			end
-			t.pos = save
-			depth = max(depth, scale * _text_tex_depth_command!(scan, upright))
-			superscript = false
-		else
-			depth = max(depth, scale * _text_tex_depth_argument!(scan, upright))
-			superscript = false
-		end
-	end
-	return depth
-end
+# The descent of a line of text (em).
+const _TEXT_PLAIN_DESCENT_EM = 0.22
 
 """
-	_text_baseline_depth(text, fontsize) -> Union{Float64, Nothing}
+	_text_baseline_depth(text, fontsize) -> Float64
 
 Estimated px from the bottom of the box plotly.js draws around annotation
 `text` at `fontsize` px (its default 1 px padding and border included) up to
-the baseline of its last line: half the frame plus the font descent for plain
-text, the depth of the expression for MathJax (the first `\$…\$` segment, the
-part plotly.js typesets; its text runs as the label's font draws them under
-`inherit_text_font`). `nothing` when it is not estimated: a multi-row MathJax
-array or `<sub>` markup.
+the baseline of its last line: half the frame plus the descent of the line, or
+the depth of a formula that reaches lower.
 """
 function _text_baseline_depth(text::AbstractString, fontsize::Real)
 	fs = (fontsize isa Real && isfinite(fontsize) && fontsize > 0) ? Float64(fontsize) : 12.0
-	s = String(text)
-	isempty(strip(s)) && return nothing
-	segments = _text_math_segments(s)
+	depth = _TEXT_PLAIN_DESCENT_EM
+	segments = _text_math_segments(String(text))
 	index = findfirst(first, segments)
-	if index === nothing
-		occursin(r"<sub\b"i, s) && return nothing
-		return _TEXT_ANNOTATION_FRAME / 2 + _TEXT_PLAIN_DESCENT_EM * fs
+	if index !== nothing
+		_, math, display = segments[index]
+		font, inherit = _text_math_font(), _text_inherits_text_font()
+		for m in _text_family_candidates(_text_scope_family())
+			box = _text_math_box(math, m, font, inherit, display)
+			depth = max(depth, box.d - box.last)
+		end
 	end
-	math = segments[index][2]
-	(occursin("\\begin", math) || occursin("\\\\", math)) && return nothing
-	scan = _TextDepthScan(_TextTeX(collect(math), 1), _text_inherits_text_font(), false)
-	depth = _TEXT_MATH_BASELINE_PX + fs * _text_tex_depth_sequence!(scan, false)
-	return scan.text ? max(depth, _TEXT_INHERITED_TEXT_DEPTH_PX) : depth
+	return _TEXT_ANNOTATION_FRAME / 2 + depth * fs
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2481,7 +1600,7 @@ function _legend_band_interval(p::Plot, xdom, ydom)
 			cy = _layout_axis_domain(p.layout, _axis_layout_key(anchor, :y))
 			cy === nothing && continue
 			(cx, cy)
-		elseif occursin(r"^(scene|polar|geo|ternary|smith|map|mapbox)[0-9]*$", name)
+		elseif occursin(r"^(scene|polar|geo|ternary|smith|map)[0-9]*$", name)
 			_layout_subplot_domain(p.layout, key)
 		else
 			nothing
@@ -4092,9 +3211,9 @@ function _text_proxy_for_kind(proxy::GenericTrace, kind::Symbol, who::AbstractSt
 	elseif kind === :ternary
 		fields[:a] = gap(); fields[:b] = gap(); fields[:c] = gap()
 		"scatterternary"
-	elseif kind in (:geo, :map, :mapbox)
+	elseif kind in (:geo, :map)
 		fields[:lat] = gap(); fields[:lon] = gap()
-		kind === :geo ? "scattergeo" : kind === :map ? "scattermap" : "scattermapbox"
+		kind === :geo ? "scattergeo" : "scattermap"
 	else
 		throw(ArgumentError(
 			"$(who): a $(kind) cell (pie, sunburst, …) has no axes to hold a " *
@@ -4264,7 +3383,7 @@ function legend_entry!(
 		proxy.fields[:scene] = String(key)
 	elseif kind === :geo && key !== :geo
 		proxy.fields[:geo] = String(key)
-	elseif kind in (:polar, :ternary, :map, :mapbox) && key !== kind
+	elseif kind in (:polar, :ternary, :map) && key !== kind
 		proxy.fields[:subplot] = String(key)
 	end
 	push!(_plot_data(fig), proxy)
