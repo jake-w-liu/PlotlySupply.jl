@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `\mathit{...}` in labels is italic in every math font that has italic
+  letters, as in LaTeX. With Latin Modern (the default), STIX-Web, Asana-Math,
+  Gyre-Pagella and Gyre-Termes it was drawn upright, like `\mathrm`.
+
 ## 2.1.0 (2026-12-15)
 
 ### Fields and shared colour scales

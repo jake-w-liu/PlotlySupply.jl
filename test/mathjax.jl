@@ -96,6 +96,28 @@ end
 	@test occursin("MathJax_SVG_glyphs", String(savefig(plot_scatter(1:3, 1:3; xlabel = raw"$\alpha_1$"); format = "svg")))
 end
 
+# LaTeX sets \mathit in italics. The MathJax data of the Unicode math fonts lists the
+# roman letters for it, so \mathit{Width} came out upright, like \mathrm{Width}.
+@testset "\\mathit draws italic letters" begin
+	glyphs(label) = [m.captures[1] for m in eachmatch(r"href=\"#([A-Z]+-[0-9A-F]+)\"",
+		String(savefig(plot_scatter(1:3, 1:3; xlabel = label); format = "svg")))]
+	code(glyph) = parse(Int, last(split(glyph, '-')); base = 16)
+	try
+		for font in ("Latin-Modern", "STIX-Web", "Asana-Math", "Gyre-Pagella", "Gyre-Termes")
+			set_default_mathtext!(; font)
+			# W, i, d, t of the math italic alphabet; its h is the Planck constant
+			@test code.(glyphs(raw"$\mathit{Width}$")) == [0x1D44A, 0x1D456, 0x1D451, 0x1D461, 0x210E]
+			@test code.(glyphs(raw"$\mathit{\Gamma}$")) == [0x1D6E4]
+			@test code.(glyphs(raw"$\mathrm{Width}$")) == Int.(collect("Width"))   # stays upright
+		end
+		# The TeX font has a text italic of its own and keeps it.
+		set_default_mathtext!(; font = "TeX")
+		@test glyphs(raw"$\mathit{Width}$") == ["MJMAINI-" * string(Int(c); base = 16, pad = 2) |> uppercase for c in "Width"]
+	finally
+		set_default_mathtext!()
+	end
+end
+
 # An export whose MathJax cannot be loaded draws its math as TeX source and
 # warns once until an export typesets again; the next figure with math loads
 # MathJax again instead of reusing the failed load for the rest of the session.

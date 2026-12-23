@@ -11591,7 +11591,13 @@ end
 #    letter-like-symbol remaps). The patch runs when the font data has loaded,
 #    before anything is typeset. Other fonts have a calligraphic font
 #    (TeX: MathJax_Caligraphic) and are left alone.
-# 4. Script sizes. MathJax 2 never draws a script below `scriptminsize`
+# 4. Italic words. In the data of the Unicode math fonts (all but TeX and
+#    Neo-Euler) the variant of `\mathit` lists the roman fonts without the
+#    offset to the italic alphabet, so `\mathit{Frequency}` came out upright,
+#    like `\mathrm` (verified by export: glyph LATINMODERNMAIN-46). It gets the
+#    letters of the font's own `italic` variant and keeps `noIC`, MathJax's
+#    spacing for the letters of a word.
+# 5. Script sizes. MathJax 2 never draws a script below `scriptminsize`
 #    (8 px): at journal sizes (8 pt labels, 7.5 px subscripts) the scripts
 #    came out as large as their base. The minimum is lifted, so scripts are
 #    0.71 (and 0.5) of their base at every size, as in TeX.
@@ -11600,25 +11606,32 @@ const _MATHJAX_PAGE_EXTENSIONS_JS = raw"""
   var INHERIT = __INHERIT__;
   var FONT = __FONT__;
   var current = INHERIT === true;
-  if (FONT === "Latin-Modern") {
-    var patchCaligraphic = function () {
-      var data = MathJax.OutputJax.SVG.FONTDATA;
-      var variants = data && data.VARIANT;
-      if (!variants || !variants["script"] || !variants["bold-script"]) {
+  var patchVariants = function () {
+    var data = MathJax.OutputJax.SVG.FONTDATA;
+    var variants = (data && data.VARIANT) || {};
+    if (FONT === "Latin-Modern") {
+      if (!variants["script"] || !variants["bold-script"]) {
         throw new Error("PlotlySupply: the Latin-Modern font data has no script variant");
       }
       variants["-tex-caligraphic"] = variants["script"];
       variants["-tex-caligraphic-bold"] = variants["bold-script"];
-    };
-    MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
-      var SVG = MathJax.OutputJax.SVG;
-      if (SVG.FONTDATA && SVG.FONTDATA.VARIANT) {
-        patchCaligraphic();
-      } else {
-        MathJax.Hub.Register.LoadHook(SVG.fontDir + "/fontdata.js", patchCaligraphic);
-      }
-    });
-  }
+    }
+    var italic = variants["italic"], mathit = variants["-tex-mathit"];
+    if (italic && italic.offsetA && mathit && !mathit.offsetA) {
+      var letters = {};
+      for (var key in italic) letters[key] = italic[key];
+      letters.noIC = true;
+      variants["-tex-mathit"] = letters;
+    }
+  };
+  MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
+    var SVG = MathJax.OutputJax.SVG;
+    if (SVG.FONTDATA && SVG.FONTDATA.VARIANT) {
+      patchVariants();
+    } else {
+      MathJax.Hub.Register.LoadHook(SVG.fontDir + "/fontdata.js", patchVariants);
+    }
+  });
   var MATH = /([^$]*)([$]+[^$]*[$]+)([^$]*)/;
   var LT = /(<|&lt;|&#60;)/g, GT = /(>|&gt;|&#62;)/g;
   var sourceLabel = function (div) {
