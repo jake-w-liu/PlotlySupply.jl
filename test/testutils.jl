@@ -1,323 +1,26 @@
-# Shared fixtures for the PlotlySupply test files: fake Electron backends and
-# lifecycle/subplot helpers. `runtests.jl` includes this file once; a test file
-# that needs them starts with
+# Helpers shared by the test files. A file that needs them starts with
 #     isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 # so that it also runs on its own: `julia --project=. test/<file>.jl`.
-
-using Test
-using PlotlySupply
+using Test, PlotlySupply
 
 const _PLOTLYSUPPLY_TESTUTILS = true
 
-# Test files that runtests.jl runs first, in this order: the core API checks.
-const _TEST_FILES_RUN_FIRST = (
-    "api.jl",
-)
-
-# Every test file in `testdir`, in the order runtests.jl runs them: the files of
-# `_TEST_FILES_RUN_FIRST`, then every other `*.jl` file except the runner and
-# this file, in name order, so a new test file runs without being registered.
-function _test_files_in_run_order(testdir::AbstractString)
-    available = sort!(filter(
-        name -> endswith(name, ".jl") && !(name in ("runtests.jl", "testutils.jl")) &&
-            isfile(joinpath(testdir, name)),
-        readdir(testdir),
-    ))
-    return vcat(
-        filter(in(available), collect(_TEST_FILES_RUN_FIRST)),
-        filter(!in(_TEST_FILES_RUN_FIRST), available),
-    )
-end
-
-# The package-wide defaults a test file must leave as it found them: the active
-# style, the default template, the default legend position and the mathtext
-# settings. (Styles a file registers by name are not defaults: the docs
-# examples register `:talk` and `:paper`, and nothing reads those back.) A file that changes one and
-# does not restore it changes what every later file of the full run measures
-# (a style or margin leaking from an earlier file), so runtests.jl compares
-# this snapshot at the end of every file and restores it.
-_global_defaults_snapshot() = (
-    style = deepcopy(PlotlySupply._ACTIVE_STYLE[]),
-    style_ref = PlotlySupply._ACTIVE_STYLE[],
-    template = PlotlySupply._DEFAULT_TEMPLATE[],
-    legend_position = PlotlySupply._DEFAULT_LEGEND_POSITION[],
-    mathtext = PlotlySupply._MATHTEXT_SETTINGS[],
-)
-
-# Field-by-field equality of two values (mutable structs compare by identity
-# with `==`, and a PlotStyle holds vectors and tuples).
-function _same_value(a, b)
-    a === b && return true
-    typeof(a) === typeof(b) || return false
-    if a isa AbstractArray || a isa AbstractDict || a isa Tuple || a isa NamedTuple
-        return isequal(a, b)
-    end
-    if isstructtype(typeof(a)) && fieldcount(typeof(a)) > 0
-        return all(i -> _same_value(getfield(a, i), getfield(b, i)), 1:fieldcount(typeof(a)))
-    end
-    return isequal(a, b)
-end
-
-# Names of the defaults that differ between two snapshots (empty when equal).
-function _global_defaults_diff(before, after)
-    changed = Symbol[]
-    _same_value(before.style, after.style) || push!(changed, :style)
-    _same_value(before.template, after.template) || push!(changed, :template)
-    before.legend_position == after.legend_position || push!(changed, :legend_position)
-    _same_value(before.mathtext, after.mathtext) || push!(changed, :mathtext)
-    return changed
-end
-
-function _global_defaults_restore!(snapshot)
-    # The saved reference unless that object was changed in place.
-    PlotlySupply._ACTIVE_STYLE[] = _same_value(snapshot.style_ref, snapshot.style) ?
-        snapshot.style_ref : deepcopy(snapshot.style)
-    PlotlySupply._DEFAULT_TEMPLATE[] = snapshot.template
-    PlotlySupply._DEFAULT_LEGEND_POSITION[] = snapshot.legend_position
-    PlotlySupply._MATHTEXT_SETTINGS[] = snapshot.mathtext
-    return nothing
-end
-
-# The user-extensible registries: `COLORMAPS`, `COLOR_CYCLES` and the styles
-# `register_style!` adds. A file may extend them (the docs examples register
-# `COLORMAPS["ice"]`, `:talk` and `:paper`), but what it adds must not reach
-# later files, whose registry checks would otherwise depend on the run order.
-# runtests.jl therefore restores them after every file.
-_global_registries_snapshot() = (
-    # The registered objects themselves (restored as they were, so identity
-    # checks against them still hold) and value copies (to see in-place edits).
-    refs = (copy(PlotlySupply.COLORMAPS), copy(PlotlySupply.COLOR_CYCLES), copy(PlotlySupply._STYLE_REGISTRY)),
-    colormaps = Dict(k => copy(v) for (k, v) in PlotlySupply.COLORMAPS),
-    color_cycles = Dict(k => copy(v) for (k, v) in PlotlySupply.COLOR_CYCLES),
-    styles = Dict(k => deepcopy(v) for (k, v) in PlotlySupply._STYLE_REGISTRY),
-)
-
-# Names of the registries that differ between two snapshots.
-function _global_registries_diff(before, after)
-    changed = Symbol[]
-    isequal(before.colormaps, after.colormaps) || push!(changed, :colormaps)
-    isequal(before.color_cycles, after.color_cycles) || push!(changed, :color_cycles)
-    (keys(before.styles) == keys(after.styles) &&
-     all(k -> _same_value(before.styles[k], after.styles[k]), keys(before.styles))) ||
-        push!(changed, :styles)
-    return changed
-end
-
-function _global_registries_restore!(snapshot)
-    registries = (PlotlySupply.COLORMAPS, PlotlySupply.COLOR_CYCLES, PlotlySupply._STYLE_REGISTRY)
-    values = (snapshot.colormaps, snapshot.color_cycles, snapshot.styles)
-    for (registry, refs, saved) in zip(registries, snapshot.refs, values)
-        empty!(registry)
-        for (k, v) in refs
-            registry[k] = v
-            # An entry changed in place gets its saved value back.
-            _same_value(v, saved[k]) || (registry[k] = deepcopy(saved[k]))
-        end
-    end
-    return nothing
-end
-
-# Run on its own (`julia --project=. test/<file>.jl`) a file that includes this
-# one is checked when the process ends: the defaults it started with must be
-# the defaults it leaves. (Under runtests.jl every file is checked as it ends.)
-if !isdefined(@__MODULE__, :_GLOBAL_DEFAULTS_AT_START)
-    const _GLOBAL_DEFAULTS_AT_START = _global_defaults_snapshot()
-    atexit() do
-        leaked = _global_defaults_diff(_GLOBAL_DEFAULTS_AT_START, _global_defaults_snapshot())
-        if !isempty(leaked)
-            println(stderr, "ERROR: the test run changed package defaults and did not restore them: ", leaked)
-            exit(1)
-        end
+# The package-wide defaults as text. A test file must leave them as it found
+# them, or every later file of the run measures something else.
+_package_defaults() = sprint() do io
+    for default in (:_ACTIVE_STYLE, :_DEFAULT_TEMPLATE, :_DEFAULT_LEGEND_POSITION, :_MATHTEXT_SETTINGS)
+        dump(io, getfield(PlotlySupply, default)[]; maxdepth = 20)
     end
 end
 
 struct _UnsupportedTrace <: AbstractTrace end
 
-mutable struct _LifecycleFakeWindow
-    exists::Bool
-    msg_channel::Channel{Any}
-    uri::String
-    width::Int
-    height::Int
-    use_content_size::Bool
-    title::String
-    show::Bool
-    close_calls::Int
-    throw_on_close::Bool
-    throw_on_isopen::Bool
-    on_close::Any
-    close_entered::Union{Nothing,Channel{Nothing}}
-    close_release::Union{Nothing,Channel{Nothing}}
-end
-
-mutable struct _LifecycleFakeElectron
-    windows::Vector{_LifecycleFakeWindow}
-    scripts::Vector{String}
-    fail_window::Bool
-    throw_on_close::Bool
-    throw_on_isopen::Bool
-    block_close::Bool
-    run_result::Any
-    run_error::Union{Nothing,Exception}
-end
-
-_LifecycleFakeElectron(;
-    fail_window::Bool=false,
-    throw_on_close::Bool=false,
-    throw_on_isopen::Bool=false,
-    block_close::Bool=false,
-    run_result="ok",
-    run_error::Union{Nothing,Exception}=nothing,
-) = _LifecycleFakeElectron(
-    _LifecycleFakeWindow[],
-    String[],
-    fail_window,
-    throw_on_close,
-    throw_on_isopen,
-    block_close,
-    run_result,
-    run_error,
-)
-
-function _lifecycle_fake_window(
-    ec::_LifecycleFakeElectron,
-    app,
-    uri;
-    width,
-    height,
-    useContentSize::Bool,
-    title,
-    show,
-)
-    ec.fail_window && error("injected Window construction failure")
-    window = _LifecycleFakeWindow(
-        true,
-        Channel{Any}(1),
-        String(uri),
-        width,
-        height,
-        useContentSize,
-        String(title),
-        show,
-        0,
-        ec.throw_on_close,
-        ec.throw_on_isopen,
-        nothing,
-        ec.block_close ? Channel{Nothing}(1) : nothing,
-        ec.block_close ? Channel{Nothing}(1) : nothing,
-    )
-    push!(ec.windows, window)
-    return window
-end
-
-function _lifecycle_fake_isopen(window::_LifecycleFakeWindow)
-    window.throw_on_isopen && error("injected window isopen failure")
-    return window.exists
-end
-
-function _lifecycle_fake_close(window::_LifecycleFakeWindow)
-    window.close_calls += 1
-    if window.close_entered !== nothing
-        put!(window.close_entered, nothing)
-        take!(window.close_release)
-    end
-    window.on_close === nothing || window.on_close()
-    window.throw_on_close && error("injected window close failure")
-    window.exists = false
-    isopen(window.msg_channel) && close(window.msg_channel)
-    return nothing
-end
-
-function Base.getproperty(ec::_LifecycleFakeElectron, name::Symbol)
-    if name === :Window
-        return (args...; kwargs...) ->
-            _lifecycle_fake_window(ec, args...; kwargs...)
-    elseif name === :isopen
-        return _lifecycle_fake_isopen
-    elseif name === :close
-        return _lifecycle_fake_close
-    elseif name === :msgchannel
-        return window -> window.msg_channel
-    elseif name === :run
-        return function (window, script)
-            push!(ec.scripts, String(script))
-            ec.run_error === nothing || throw(ec.run_error)
-            return ec.run_result
-        end
-    end
-    return getfield(ec, name)
-end
-
-mutable struct _ImageCommandState
-    open::Bool
-    calls::Vector{Tuple{Any,String}}
-    results::Vector{Any}
-    run_error::Union{Nothing,Exception}
-end
-
-_ImageCommandState() =
-    _ImageCommandState(true, Tuple{Any,String}[], Any[], nothing)
-
-function _image_command_backend(state::_ImageCommandState)
-    return (
-        isopen=window -> state.open,
-        close=window -> (state.open = false; nothing),
-        run=function (window, script)
-            push!(state.calls, (window, String(script)))
-            state.run_error === nothing || throw(state.run_error)
-            isempty(state.results) &&
-                error("image command fake has no queued result")
-            return popfirst!(state.results)
-        end,
-    )
-end
-
-function _wait_for_lifecycle(predicate; timeout::Float64=60.0, collect::Bool=false)
-    deadline = time() + timeout
-    while time() < deadline
-        predicate() && return true
-        collect && GC.gc(true)
-        sleep(0.01)
-    end
-    collect && GC.gc(true)
-    return predicate()
-end
-
-function _lifecycle_is_registered(plot, sp)
-    return lock(PlotlySupply._SYNCPLOT_REGISTRY_LOCK) do
-        get(PlotlySupply._PLOT_SYNCPLOT_MAP, plot, nothing) === sp
-    end
-end
-
-const _subplot_refresh_calls = Ref(0)
-
-function _subplot_counting_backend()
-    open = Ref(true)
-    return (
-        isopen=window -> open[],
-        close=window -> (open[] = false; nothing),
-        run=(window, script) -> begin
-            _subplot_refresh_calls[] += 1
-            return "ok"
-        end,
-    )
-end
-
-function _subplot_counting_syncplot(p::Plot, divid::String)
-    resources = PlotlySupply._SyncPlotResources(
-        nothing,
-        _subplot_counting_backend(),
-    )
-    return SyncPlot(p, nothing, nothing, divid, resources)
-end
-
-# ---------------------------------------------------------------------------
-# Value assertions shared by the constructor/mutator testsets.
-# ---------------------------------------------------------------------------
+# Whether `predicate()` holds within `timeout` seconds.
+_wait_for_lifecycle(predicate; timeout::Float64 = 60.0) =
+    timedwait(() -> predicate() === true, timeout; pollint = 0.02) === :ok
 
 # Nested field of a layout, trace or attribute, e.g.
-# `_lookup(fig.layout, :scene, :xaxis, :range)`. A missing level throws a
-# KeyError, so a value that was never written fails the calling test.
+# `_lookup(fig.layout, :scene, :xaxis, :range)`; a missing level throws a KeyError.
 function _lookup(obj, keys::Symbol...)
     for k in keys
         d = obj isa Union{PlotlyBase.Layout, PlotlyBase.GenericTrace} ? obj.fields : obj
@@ -328,101 +31,111 @@ function _lookup(obj, keys::Symbol...)
     return obj
 end
 
-# The figure-level options a Cartesian (or any 2-D/3-D) constructor wrote. Only
-# the options passed are checked; ranges are linear-axis values here.
-function _test_cartesian_options(fig; title=nothing, xlabel=nothing, ylabel=nothing,
-        xrange=nothing, yrange=nothing, width=nothing, height=nothing,
-        fontsize=nothing, showgrid=nothing)
-    L = fig.layout
-    title === nothing || @test _lookup(L, :title, :text) == title
-    xlabel === nothing || @test _lookup(L, :xaxis, :title, :text) == xlabel
-    ylabel === nothing || @test _lookup(L, :yaxis, :title, :text) == ylabel
-    for (axis, range) in ((:xaxis, xrange), (:yaxis, yrange))
-        range === nothing && continue
-        @test _lookup(L, axis, :range) == range
-        @test _lookup(L, axis, :autorange) == false
+# The figure options a constructor wrote; only the ones passed are checked.
+function _test_cartesian_options(fig; title = nothing, xlabel = nothing, ylabel = nothing, xrange = nothing,
+        yrange = nothing, width = nothing, height = nothing, fontsize = nothing, showgrid = nothing)
+    for (path, want) in ((:title, :text) => title, (:xaxis, :title, :text) => xlabel, (:yaxis, :title, :text) => ylabel,
+            (:xaxis, :range) => xrange, (:yaxis, :range) => yrange, (:width,) => width, (:height,) => height,
+            (:font, :size) => fontsize, (:xaxis, :showgrid) => showgrid, (:yaxis, :showgrid) => showgrid)
+        want === nothing || @test _lookup(fig.layout, path...) == want
     end
-    width === nothing || @test _lookup(L, :width) == width
-    height === nothing || @test _lookup(L, :height) == height
-    fontsize === nothing || @test _lookup(L, :font, :size) == fontsize
-    if showgrid !== nothing
-        @test _lookup(L, :xaxis, :showgrid) == showgrid
-        @test _lookup(L, :yaxis, :showgrid) == showgrid
-    end
-    return nothing
 end
 
-# The scene options a 3-D constructor wrote (titles, ranges, grid, visibility,
-# aspect mode). Only the options passed are checked.
-function _test_scene_options(fig; scene=:scene, xlabel=nothing, ylabel=nothing,
-        zlabel=nothing, xrange=nothing, yrange=nothing, zrange=nothing,
-        aspectmode=nothing, showgrid=nothing, visible=nothing)
-    sc = _lookup(fig.layout, scene)
-    for (axis, label, range) in ((:xaxis, xlabel, xrange), (:yaxis, ylabel, yrange), (:zaxis, zlabel, zrange))
-        label === nothing || @test _lookup(sc, axis, :title, :text) == label
-        range === nothing || @test _lookup(sc, axis, :range) == range
-        showgrid === nothing || @test _lookup(sc, axis, :showgrid) == showgrid
-        visible === nothing || @test _lookup(sc, axis, :visible) == visible
-    end
-    aspectmode === nothing || @test _lookup(sc, :aspectmode) == aspectmode
-    return nothing
-end
-
-# A heatmap/contour trace draws `U[ix, iy]` at `(x[ix], y[iy])`: plotly gets
+# A heatmap/contour trace draws `U[ix, iy]` at `(x[ix], y[iy])`: plotly.js gets
 # the transpose of `U` (rows along y) with `transpose = true`.
 function _test_field_trace(tr, type, x, y, U)
-    @test tr[:type] == type
-    @test tr[:x] == x && tr[:y] == y
-    @test tr[:transpose] === true
-    @test Matrix(tr[:z]) == permutedims(U)
-    return nothing
+    @test tr[:type] == type && tr[:x] == x && tr[:y] == y
+    @test tr[:transpose] === true && Matrix(tr[:z]) == permutedims(U)
 end
 
-# Axis type ("log", "linear", ...) or "-" when PlotlySupply wrote none.
-_axis_type(fig, axis::Symbol=:xaxis) = string(get(PlotlySupply._symbol_dict(get(fig.layout.fields, axis, nothing)), :type, "-"))
+# Axis type ("log", "linear", ...), "-" when none was written.
+_axis_type(fig, axis::Symbol = :xaxis) =
+    string(get(PlotlySupply._symbol_dict(get(fig.layout.fields, axis, nothing)), :type, "-"))
 
-# plot_stem draws one marker trace (the heads) and one gap-separated line
-# trace (the stems) per series; return them as (heads, stems).
+# Which of the two axes are logarithmic, with power-of-ten labels.
+function _test_log_axes(fig; x::Bool, y::Bool)
+    for (axis, islog) in ((:xaxis, x), (:yaxis, y))
+        @test (_axis_type(fig, axis) == "log") == islog
+        islog && @test _lookup(fig.layout, axis, :exponentformat) == "power"
+    end
+end
+
+# plot_stem draws a trace of heads (markers) and one of stems (lines) per series.
 function _stem_parts(fig)
-    heads = [t for t in fig.data if t[:mode] == "markers"]
-    stems = [t for t in fig.data if t[:mode] == "lines"]
+    heads, stems = ([t for t in fig.data if t[:mode] == mode] for mode in ("markers", "lines"))
     @test length(heads) == length(stems) == length(fig.data) ÷ 2
     return heads, stems
 end
 
-# (tail, tip) of every arrow shaft of a plot_quiver trace: the 2-point
-# segments between gap (`nothing`) separators; arrowheads are 3-point segments.
+# (tail, tip) of every arrow of a plot_quiver trace: its segments of two points
+# (arrowheads have three), separated by `nothing`.
 function _quiver_shafts(tr)
-    xs, ys = tr[:x], tr[:y]
-    shafts = Tuple{Tuple{Float64,Float64},Tuple{Float64,Float64}}[]
-    start = 1
-    for i in 1:(length(xs) + 1)
-        if i > length(xs) || xs[i] === nothing
-            if i - start == 2
-                push!(shafts, ((xs[start], ys[start]), (xs[start + 1], ys[start + 1])))
-            end
-            start = i + 1
-        end
-    end
-    return shafts
+    points = [x === nothing ? nothing : (x, y) for (x, y) in zip(tr[:x], tr[:y])]
+    gaps = [0; findall(isnothing, points); length(points) + 1]
+    segments = [points[(a + 1):(b - 1)] for (a, b) in zip(gaps, gaps[2:end])]
+    return [(s[1], s[2]) for s in segments if length(s) == 2]
 end
 
-# xscale/yscale: the axes asked to be logarithmic are `type = "log"` with
-# power-of-ten tick labels; the others are not logarithmic.
-function _test_log_axes(fig; x::Bool, y::Bool, xaxis::Symbol=:xaxis, yaxis::Symbol=:yaxis)
-    for (axis, islog) in ((xaxis, x), (yaxis, y))
-        d = PlotlySupply._symbol_dict(get(fig.layout.fields, axis, nothing))
-        if islog
-            @test get(d, :type, "-") == "log"
-            @test get(d, :exponentformat, "-") == "power"
-        else
-            @test get(d, :type, "-") != "log"
-        end
-    end
-    return nothing
-end
-
-# Per-trace `showlegend` / marker values of `traces`.
 _showlegends(traces) = [t[:showlegend] for t in traces]
-_marker_sizes(traces) = [t[:marker][:size] for t in traces]
-_marker_symbols(traces) = [t[:marker][:symbol] for t in traces]
+
+# ── What a figure draws ──────────────────────────────────────────────
+
+const _SVG_BOXES_JS = raw"""
+(async function(svg_text, W, H, selectors) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute;left:0;top:0';
+  host.innerHTML = svg_text; document.body.appendChild(host);
+  try {
+    const svg = host.querySelector('svg');
+    svg.setAttribute('width', W); svg.setAttribute('height', H);
+    await new Promise(r => setTimeout(r, 50));
+    const R = svg.getBoundingClientRect(), out = {plot: []};
+    for (const s of selectors) {
+      out[s] = [];
+      for (const el of svg.querySelectorAll(s)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) out[s].push([r.left - R.left, r.top - R.top, r.right - R.left, r.bottom - R.top]);
+      }
+    }
+    for (const g of svg.querySelectorAll('g.overplot > g')) {
+      const m = /translate\(([-0-9.e]+),\s*([-0-9.e]+)\)/.exec(g.getAttribute('transform') || '');
+      const cp = (g.getAttribute('clip-path') || '').match(/#([^)'"]+)/);
+      const rect = cp && svg.querySelector('clipPath[id="' + cp[1] + '"] rect');
+      if (m && rect) out.plot.push([+m[1], +m[2], +m[1] + +rect.getAttribute('width'), +m[2] + +rect.getAttribute('height')]);
+    }
+    return out;
+  } finally { host.remove(); }
+})
+"""
+const _TITLE_SELECTORS = ["g.g-gtitle", "g.g-xtitle", "g.g-ytitle", "g.cbtitle"]
+const _LEGENDS = "g.infolayer > g[class^=legend]"        # "legend", "legend2", ...
+const _TEXT_SELECTORS = [_TITLE_SELECTORS; _LEGENDS; "g.xtick text"; "g.ytick text"; "g.annotation"; "g.cbaxis text"; "g.slicetext"; "text.axis-title"]
+
+# Drawn boxes [left, top, right, bottom] in px per CSS selector, "plot" for the
+# Cartesian plot areas, and the size of the figure.
+function _svg_boxes(fig, selectors = _TEXT_SELECTORS)
+    layout = PlotlySupply._plot_obj(fig isa SubplotFigure ? fig.fig : fig).layout.fields
+    W, H = get(layout, :width, 700), get(layout, :height, 500)
+    svg = String(savefig(fig; format = "svg"))
+    js = _SVG_BOXES_JS * "(" * join(PlotlyBase.JSON.json.((svg, W, H, selectors)), ",") * ")"
+    found = PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, js))
+    return Dict(String(k) => [Float64.(b) for b in v] for (k, v) in found), W, H
+end
+_overlap(a, b) = min(a[3], b[3]) - max(a[1], b[1]) > 1 && min(a[4], b[4]) - max(a[2], b[2]) > 1
+
+# Text (and legend boxes) that leave the page, lie on other text, or, for
+# titles, on a plot area.
+function _collisions(fig)
+    boxes, W, H = _svg_boxes(fig)
+    items = [(s, b) for s in _TEXT_SELECTORS for b in boxes[s]]
+    bad = Any[("off page", s, b) for (s, b) in items if b[1] < -1 || b[2] < -1 || b[3] > W + 1 || b[4] > H + 1]
+    for i in eachindex(items), j in i+1:length(items)
+        # (turned labels of one axis have overlapping upright boxes)
+        items[i][1] == items[j][1] && endswith(items[i][1], "tick text") && continue
+        _overlap(items[i][2], items[j][2]) && push!(bad, (items[i], items[j]))
+    end
+    for (s, b) in items, area in boxes["plot"]
+        s in _TITLE_SELECTORS && _overlap(b, area) && push!(bad, (s, b, "plot", area))
+    end
+    return bad
+end

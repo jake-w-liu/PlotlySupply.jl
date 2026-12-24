@@ -413,7 +413,7 @@ end
 
 # plotly.js built-in scales that have no matplotlib/ColorSchemes counterpart.
 # Plotly receives the names directly. Sampling and remapping in Julia use
-# the stops from plotly.js 2.35.2, src/components/colorscale/scales.js.
+# the stops from plotly.js, src/components/colorscale/scales.js.
 const _PLOTLYJS_PASSTHROUGH_SCALES = (
 	"Bluered" => [(0.0, "rgb(0,0,255)"), (1.0, "rgb(255,0,0)")],
 	"Picnic" => [
@@ -702,7 +702,7 @@ function _resolve_colorscale(cs; who::AbstractString)
 		isempty(name) && return (scale = "", reversescale = false)
 		if startswith(name, '[')
 			parsed = try
-				PlotlyBase.JSON.parse(name)
+				JSON.parse(name)
 			catch err
 				throw(ArgumentError(
 					"$(who): colorscale string $(repr(String(cs))) starts with '[' but is not valid JSON: " *
@@ -1087,7 +1087,7 @@ function _checked_real_vector(v, who::AbstractString, name::AbstractString)
 	return out
 end
 
-# plotly.js 2.35.2 `FP_SAFE` (constants/numerical.js, `1e-4*Number.MAX_VALUE`):
+# plotly.js `FP_SAFE` (constants/numerical.js, `1e-4*Number.MAX_VALUE`):
 # axis values beyond it are not drawn, so a colour bar whose limits pass it
 # draws its fill off the bar (errors-inputs-r2-01, measured at 1.8e304).
 const _PLOTLYJS_FP_SAFE = 1e-4 * floatmax(Float64)

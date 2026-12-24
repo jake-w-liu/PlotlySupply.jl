@@ -21,6 +21,10 @@ fig3 = plot_treemap(["2023", "2024", "Q1", "Q2", "Q1", "Q2"],
     values = [0, 0, 1, 2, 3, 4])
 ```
 
+The legend of a pie or funnel area stands beside or below the chart. A pie label
+that does not fit its slice is written outside the slice, and the figure makes
+room for it.
+
 Repeated labels need `ids` (plotly would merge them and drop a branch), so
 [`plot_sunburst`](@ref) and [`plot_treemap`](@ref) raise an `ArgumentError`
 without them.
@@ -70,6 +74,11 @@ on plotly's built-in outlines. Tile maps ([`plot_scattermap`](@ref),
 token-free `"open-street-map"` style by default. Tiles are downloaded when the
 map is drawn. plotly.js 4 no longer has Mapbox maps, so the `*mapbox` functions
 draw the same MapLibre maps as the functions without the suffix.
+
+A geographic map without `scope` is zoomed to its data. `scope = "europe"` shows
+the whole of Europe and `scope = "world"` the whole world, wherever the data lie.
+Countries can be given by name, and an export warns about names that plotly.js
+does not know.
 
 ```julia
 fig = plot_scattergeo([2.35, 13.40], [48.86, 52.52]; color = "red", marker_size = 10,

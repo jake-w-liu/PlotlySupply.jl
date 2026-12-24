@@ -24,8 +24,11 @@ Rules:
 - HTML tags other than `<br>` cannot be combined with math in one label: use
   TeX (`\textbf{...}`, `^{...}`) inside the math instead. Labels without math
   keep their HTML (`<b>`, `<sub>`, ...).
-- 3-D scene axis titles and tick labels cannot be typeset (WebGL): their
-  `$...$` is converted to Unicode and HTML.
+- Some labels are drawn without MathJax: titles and tick labels of 3-D axes,
+  and text in bars, heatmap cells, contour lines, shapes, slices and Sankey
+  nodes. Their `$...$` is converted to Unicode and HTML: variables
+  are italic, `$x_1$` has a subscript, `$\frac{a}{b}$` becomes a/b, and a macro
+  without such a form is shown as written, with a warning.
 - Math is typeset by MathJax 4.1.3, which is downloaded once, with the first
   math label. After that math labels work offline (geo maps need network for
   their topology, see [Export](export.md)).

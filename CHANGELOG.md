@@ -18,7 +18,11 @@
 - TeX that MathJax cannot read, an unknown macro included, is drawn as its
   source, and the export warns with the label and the reason. A window opens
   with the source, too, when MathJax itself cannot be loaded.
-- Colorbars and axes accept math tick labels, fractions included.
+- Colorbars and axes accept math tick labels, fractions included, and the point
+  labels of `plot_scatter(...; text = ...)` are typeset.
+- Labels that cannot be typeset (3-D axes, bars, heatmap cells, slices, Sankey
+  nodes, shapes) keep more of their meaning as Unicode: variables are italic,
+  `\frac{a+b}{c}` is (a+b)/c, and accents and bold letters are right.
 - Labels are typeset while plotly.js draws the figure, not afterwards. Math
   legends had moved the axes after the data was drawn.
 
@@ -27,16 +31,56 @@
 - The title of a shared colorbar has the size of the other titles. It was 1.2
   times too large in the journal styles. A math colorbar title matches a plain
   one in the default style as well, and `set_fonts!(fig; colorbar = ...)` sets it.
+- `title!(sf, text; row, col)` draws a panel title in the size of the
+  `subplot_titles`. It was smaller than the axis titles in the default style. A
+  title that replaces another keeps its font.
+- `column_titles` have a line of their own. They were printed over the panel
+  titles and legends of the top row.
+- Pies, Sankey diagrams, parallel coordinates and the other charts without axes
+  get the same care in a grid as axes do: room for their titles, their legends
+  and what they draw outside their area, such as the labels of small slices.
+- The legend of a pie, a funnel area or a map stands beside or below the chart. It
+  had covered part of the chart, and on a tile map in a journal style its markers
+  could be taken for data.
+- An `:outside_right` legend of a 3-D scene or a map no longer lies on the
+  colorbar.
+- An export warns about locations of a map that plotly.js does not know. They were
+  left out without a word.
+- The nodes of a `plot_sankey` diagram without names have the colours of the other
+  charts; they were black. Links to nodes beyond the names raise a warning: the
+  indices start at 0.
+- Images show every entry of a long legend. plotly.js cuts a legend at the
+  height of its plot and adds a scroll bar, which an image does not have.
+- A cell whose traces are hidden and shown again keeps its legend. The legend
+  had moved to a neighbouring cell.
+- Exports warn when the page is too small for the legends, titles and labels
+  around the plots, and say how much higher it must be.
+- The end labels of a colorbar are always drawn. Under the narrow margins of the
+  journal styles the "1" of a bar from 0 to 1 was missing.
+- Bars added beside overlaid histograms, and a further histogram in such a
+  subplot, are drawn; they were missing. Overlaid histograms in subplots with a
+  shared x axis stand on their bins, at full width.
+- Automatic text in heatmap cells keeps its size when it has superscripts or
+  bold parts.
+- Figures with a colorbar beside a legend use up to 10 px more of the page for
+  the plot.
+- `update_xaxes!`, `update_layout!` and the other layout updaters keep titles and
+  room settled when they act on a window.
+- A figure shown twice in a notebook is drawn twice.
+- `react!` and `purge!` on a window accept a `Layout` built from a `Dict`.
 
 ### Dependencies
 
 - plotly.js 4.4.0 instead of 2.35.2, PlotlyBase 0.11, ColorSchemes 3.32,
-  Colors 0.13.4.
+  Colors 0.13.4, JSON 1.4 or later.
+- Smith charts (`scattersmith` traces, new in PlotlyBase 0.11) can be added to a
+  grid cell made with `Spec(kind = "smith")`.
 - plotly.js 4 has no Mapbox maps, `heatmapgl` or `pointcloud`. The `*mapbox`
   functions, `Spec(kind = "mapbox")` and `update_mapboxes!` still work and draw
   MapLibre maps; figures that hold the other two are drawn as `heatmap` and
-  `scattergl`. Titles written as plain strings (`Layout(title = "T")`) and the
-  old flat title attributes (`titlefont`, `titleside`) are still understood.
+  `scattergl`. Titles written as plain strings (`Layout(title = "T")`), the old
+  flat title attributes (`titlefont`, `titleside`) and country spellings that
+  plotly.js 4 dropped ("Korea, Rep.", "Czech Rep.") are still understood.
 
 ### Changed behaviour
 
@@ -50,6 +94,16 @@
   form plotly.js 4 reads. `fig.layout[:title_text]` returns the string.
 - TeX size switches have LaTeX's sizes: `\large` is 1.095 and `\Large` 1.2 times
   the normal size (1.2 and 1.44 before).
+- The second y axis of a grid cell (`Spec(secondary_y = true)`) draws no grid
+  lines, as in a single figure. They ran between the lines of the first axis;
+  `update_yaxes!(sf; row, col, secondary_y = true, showgrid = true)` shows them.
+- A legend placed beside the axes starts level with their top (it started 3 %
+  lower). Give an `inset` or a position to move it.
+- Geographic maps without `scope` are zoomed to their data, as plotly.js 4 does
+  it. Pass `scope = "world"` for the whole world. A map with a `scope` shows all
+  of it.
+- `trace = attr(...)` of the map functions refuses the attributes plotly.js 4
+  dropped (`transforms`, `stream` and the names ending in `src`).
 
 ## 2.1.0 (2026-12-15)
 

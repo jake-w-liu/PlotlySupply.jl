@@ -96,7 +96,7 @@ end
 
 # The settings for a page on this computer, or `null` when the artifacts cannot
 # be installed (first use without a network). The page then draws math as TeX
-# source, and the export or window reports it (`_note_mathjax_result`).
+# source, and the export reports it (`_note_export`).
 function _mathjax_local_settings_js(config = _mathjax_page_config())
 	try
 		return _mathjax_settings_js(config)

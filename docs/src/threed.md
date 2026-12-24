@@ -153,7 +153,7 @@ or are drawn at the full resolution.
 [`zlabel!`](@ref) and [`zrange!`](@ref) complete [`xlabel!`](@ref) and
 [`xrange!`](@ref) for scenes. Scene axis titles and tick labels are drawn by
 WebGL, which cannot typeset TeX: `$...$` in them is converted to Unicode and
-HTML (`$x_1$` becomes x with a subscript 1, `$\alpha$` becomes α). Figure
+HTML (`$x_1$` becomes an italic x with a subscript 1). Figure
 titles, legends and annotations are typeset normally.
 
 ```julia

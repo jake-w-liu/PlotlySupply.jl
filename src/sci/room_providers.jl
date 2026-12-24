@@ -7,7 +7,9 @@
 # - above: a top x axis (own or `secondary_xaxis!`, counted by the engine as
 #   the area's own labels), a cell legend anchored above the axes (20), then
 #   the title line: the panel title (`title!(…; row, col)`, `subplot_titles`)
-#   with an outside top panel label on its line (30);
+#   with an outside top panel label on its line (30), then the column titles
+#   (`subplots(…; column_titles)`) of a row that has panel titles (35; on the
+#   title line itself when it has none);
 # - below: the x axis, a cell legend below the axes (20), an outside bottom
 #   panel label (30);
 # - right / left: a cell legend outside the axes (20), after the colorbars;
@@ -36,11 +38,7 @@
 # title never meets the x axis of the row above) or from the figure margin
 # at the paper edge, which it raises (`margin_pushed = false`) for every
 # decoration placed here: plotly does not push the margin for annotations,
-# and when a legend outside the plot area pushes it, plotly.js 2.35.2 draws
-# the legends that do not push (one inside a plot area) at the position the
-# plot area had before the push (measured: 23 px off at 504 x 374 px when a
-# figure legend above the plot raised the top margin from 25 to 59 px; at
-# their place when the margin already held it).
+# and for a legend by up to 12 px more than it takes.
 #
 # Ownership: a title or label is ours when it carries our name and sits on
 # its side of the plot area it names, anchored at the area's x edges or
@@ -51,6 +49,7 @@
 const _LT_OWNER = :legend_titles
 const _LT_ORDER_LEGEND = 20
 const _LT_ORDER_LINE = 30
+const _LT_ORDER_COLUMNS = 35
 # A panel label below its axes (`panel_labels!(; position = :bottomleft)`)
 # sits right under them, nearer than a colorbar (10) or a legend below the
 # cell: it labels the plot area, and a bar shared by a row of cells reserves
@@ -77,12 +76,11 @@ const _LT_BOX_TOL = 3e-3
 # the plot height a placement was converted with moves with the margins).
 const _LT_ANCHOR_TOL = 2.0
 const _LT_ANCHOR_SHARE = 0.5
-# How far (tick font sizes) the box of a y tick label at the top of the
-# range reaches above the plot area (probe p31, plotly.js 2.35.2: 0.65 f for
-# Verdana 12 px, 0.53-0.56 f for Times and Arial at 8-20 px).
-const _LT_TICK_REACH = 0.65
+
 const _LT_TITLE_NAME = r"^plotlysupply:title:(\d+):(\d+)$"
 const _LT_LABEL_NAME = r"^plotlysupply:panel_label:(\d+):(\d+)$"
+# `:<k>`: the title of column k over a cell that spans columns.
+const _LT_COLUMN_TITLE_NAME = r"^plotlysupply:title!:(\d+):(\d+):column(:\d+)?$"
 
 _lt_real(value) = _fin_isfinite_real(value) ? Float64(value) : nothing
 _lt_mid(span) = (span[1] + span[2]) / 2
@@ -109,18 +107,7 @@ function _lt_cell_areas(plan)
 	out = Dict{Tuple{Int, Int}, Symbol}()
 	grid_ref = plan.layout.subplots.grid_ref
 	for r in axes(grid_ref, 1), c in axes(grid_ref, 2)
-		(isassigned(grid_ref, r, c) && !isempty(grid_ref[r, c])) || continue
-		entry = first(grid_ref[r, c])
-		fields = entry.trace_kwargs.fields
-		key = nothing
-		if String(entry.subplot_kind) == "xy"
-			key = _fin_axis_key(_fin_string(get(fields, :xaxis, nothing)))
-		else
-			for k in (:scene, :geo, :subplot)
-				name = _fin_string(get(fields, k, nothing))
-				name === nothing || (key = Symbol(name); break)
-			end
-		end
+		key = _room_cell_key(plan, r, c)
 		(key !== nothing && haskey(plan.areas, key)) && (out[(r, c)] = key)
 	end
 	return out
@@ -163,6 +150,7 @@ _lt_font(plan, item) = _fin_mapping_font_size(item, :font, plan.font)
 # beyond the `_TEXT_PANEL_GAP` gap that moves it farther out (a `title!`
 # `offset`). `outward` is +1 above the plot area, -1 below it.
 function _lt_annotation_px(plan, item, outward::Float64)
+	_cmn_mapping_get(item, :visible) === false && return 0.0
 	text = _cmn_mapping_get(item, :text)
 	(text isa AbstractString && !isempty(strip(text))) || return 0.0
 	shift = something(_lt_real(_cmn_mapping_get(item, :yshift, 0)), 0.0)
@@ -177,7 +165,9 @@ _lt_anchor_x(anchor, span) = anchor == "left" ? span[1] : anchor == "right" ? sp
 # Role of a panel title / panel label annotation of area `a` (`nothing`: not
 # ours). Titles: on the title line. Labels: `:line` (outside top), `:below`
 # (outside bottom), `:inside_top`, `:inside_bottom`; `left` is the corner.
-function _lt_annotation_role(item, kind::Symbol, boxes)
+# `part`: a column title over a cell that spans columns stands anywhere
+# above it.
+function _lt_annotation_role(item, kind::Symbol, boxes; part::Bool = false)
 	_fin_string(_cmn_mapping_get(item, :xref, "paper")) == "paper" || return nothing
 	_fin_string(_cmn_mapping_get(item, :yref, "paper")) == "paper" || return nothing
 	x = _lt_real(_cmn_mapping_get(item, :x))
@@ -189,7 +179,8 @@ function _lt_annotation_role(item, kind::Symbol, boxes)
 		xanchor = something(_fin_string(_cmn_mapping_get(item, :xanchor)), "auto")
 		for (box, tol) in boxes
 			y >= box[2][2] - tol || continue
-			abs(x - _lt_anchor_x(xanchor, box[1])) <= tol && return (role = :line, left = false)
+			(part ? _lt_within(x, box[1], tol) : abs(x - _lt_anchor_x(xanchor, box[1])) <= tol) &&
+				return (role = :line, left = false)
 		end
 		return nothing
 	end
@@ -209,6 +200,59 @@ function _lt_annotation_role(item, kind::Symbol, boxes)
 	end
 	return nothing
 end
+
+# A title above a plot area (`_lt_titles`): the area and its grid row, whether
+# it is a column title, whether it stands on the line above the title line,
+# and whether it heads one of several columns its cell spans (`part`).
+struct _LtTitle
+	area::Symbol
+	row::Int
+	column::Bool
+	above::Bool
+	part::Bool
+end
+
+# The titles above the plot areas of the plan's figure by annotation name,
+# once per plan: panel titles (`title!(…; row, col)`, `subplot_titles`) and
+# column titles (`subplots(…; column_titles)`). The column titles over a grid
+# row stand on one line: the title line when no cell of the row has a panel
+# title and each of them has a cell to itself, else a line above it.
+function _lt_titles(plan)
+	memo = _lt_plan_memo(plan)
+	cached = get(memo, :titles, nothing)
+	cached === nothing || return cached::Dict{String, _LtTitle}
+	titles = Dict{String, _LtTitle}()
+	memo[:titles] = titles
+	items = _lt_items(plan)
+	items isa AbstractVector || return titles
+	cells = _lt_cell_areas(plan)
+	found = Tuple{String, Symbol, Int, Bool, Bool}[]
+	taken = Set{Int}()    # rows whose title line the column titles leave to others
+	for item in items
+		name = _cmn_item_name(item)
+		name isa AbstractString || continue
+		m = match(_LT_TITLE_NAME, name)
+		column = m === nothing
+		column && (m = match(_LT_COLUMN_TITLE_NAME, name))
+		m === nothing && continue
+		row = parse(Int, m.captures[1])
+		key = get(cells, (row, parse(Int, m.captures[2])), nothing)
+		(key === nothing || _lt_annotation_px(plan, item, 1.0) == 0) && continue
+		part = column && m.captures[3] !== nothing
+		(part || !column) && push!(taken, row)
+		push!(found, (String(name), key, row, column, part))
+	end
+	for (name, key, row, column, part) in found
+		titles[name] = _LtTitle(key, row, column, column && row in taken, part)
+	end
+	return titles
+end
+
+# The paper x of title `item` (`t` of `_lt_titles`) above the x span `span`
+# of its plot area: its anchor there; the title of one of several columns
+# keeps the middle of its column, where `subplots` put it.
+_lt_title_x(item, t::_LtTitle, span) = t.part ? Float64(_cmn_mapping_get(item, :x)) :
+	_lt_anchor_x(something(_fin_string(_cmn_mapping_get(item, :xanchor)), "auto"), span)
 
 # Whether an annotation placed `offset` px (its own `yshift` excluded) from
 # the current edge `edge` (paper) of an area sits at `y`, converted with the
@@ -275,7 +319,7 @@ function _lt_listed_legends(plan)
 	ids = Set{String}()
 	for trace in plan.p.data
 		trace isa GenericTrace || continue
-		_trace_will_showlegend(trace) || continue
+		(_trace_will_showlegend(trace) && get(trace.fields, :visible, true) !== false) || continue
 		push!(ids, _legend_trace_legend_id(trace))
 	end
 	memo[:listed_legends] = ids
@@ -289,11 +333,12 @@ function _lt_legend_inset(plan)
 end
 
 # Plot-area key of a `_legend_subplot_assignment` key ("xy:x2|y2" -> :xaxis2,
-# "scene:scene2" -> :scene2), or `nothing`.
+# "scene:scene2" -> :scene2, "domain:1:2" as it is), or `nothing`.
 function _lt_legend_area(key::AbstractString)
 	if startswith(key, "xy:")
 		return _fin_axis_key(first(split(key[4:end], '|')))
 	end
+	_domain_cell(key) === nothing || return Symbol(key)
 	i = findfirst(':', key)
 	i === nothing && return nothing
 	name = key[(i + 1):end]
@@ -328,6 +373,7 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Unio
 		# (centred above/below, top-aligned beside); any other box outside an
 		# edge is the user's (a tuple position): it is only moved outward.
 		top_y = _legend_placement(:outside_right, xd, yd, inset; figure = false)[:y]
+		beside = _lt_within(y, yd, tol + _LEGEND_BESIDE_RAISE)
 		# Centred above or below the plot area, or kept on the paper there
 		# (`_lt_on_paper_x`): moved towards the middle of the paper by at most
 		# the box's width (twice what keeps it on at this plot width; a
@@ -340,9 +386,9 @@ function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Unio
 			return (side = :top, box = box, tol = tol, legacy = false, canonical = centred)
 		elseif yanchor == "top" && y <= yd[1] + tol && (_lt_within(x, xd, tol) || centred)
 			return (side = :bottom, box = box, tol = tol, legacy = false, canonical = centred)
-		elseif xanchor == "left" && x >= xd[2] - tol && _lt_within(y, yd, tol)
+		elseif xanchor == "left" && x >= xd[2] - tol && beside
 			return (side = :right, box = box, tol = tol, legacy = false, canonical = yanchor == "top" && abs(y - top_y) <= tol)
-		elseif xanchor == "right" && x <= xd[1] + tol && _lt_within(y, yd, tol)
+		elseif xanchor == "right" && x <= xd[1] + tol && beside
 			return (side = :left, box = box, tol = tol, legacy = false, canonical = yanchor == "top" && abs(y - top_y) <= tol)
 		end
 	end
@@ -478,36 +524,36 @@ function _lt_decorations(plan)
 	boxes(key) = get!(() -> _lt_ref_boxes(plan, plan.areas[key], single), boxes_of, key)
 
 	# Legends first: they sit nearer the axes than the title line.
-	if get(layout.fields, :showlegend, nothing) !== false
-		_lt_legend_decorations!(out, plan, cells, single, boxes)
-	end
+	_lt_legend_decorations!(out, plan, cells, single, boxes)
 
-	# Panel titles and labels, a title wider than its line broken into lines
-	# first (`_lt_wrap_panel_titles!`, in the plan's annotations).
+	# Panel titles, column titles and labels, a title wider than its line
+	# broken into lines first (`_lt_wrap_panel_titles!`, in the plan's
+	# annotations).
 	_lt_wrap_panel_titles!(plan)
 	items = _lt_items(plan)
-	# area => (name, left, px, baseline depth or `nothing`)
-	lines = Dict{Symbol, Vector{Tuple{String, Bool, Float64, Union{Nothing, Float64}}}}()
+	titles = _lt_titles(plan)
+	line, columns = _LtLines(), _LtLines()
 	if items isa AbstractVector
 		for item in items
 			name = _cmn_item_name(item)
 			name isa AbstractString || continue
-			m = match(_LT_TITLE_NAME, name)
-			kind = :title
-			if m === nothing
+			t = get(titles, name, nothing)
+			if t === nothing
 				m = match(_LT_LABEL_NAME, name)
 				m === nothing && continue
-				kind = :label
+				key = get(cells, (parse(Int, m.captures[1]), parse(Int, m.captures[2])), nothing)
+				key === nothing && continue
+				role = _lt_annotation_role(item, :label, boxes(key))
+			else
+				key = t.area
+				role = _lt_annotation_role(item, :title, boxes(key); part = t.part)
 			end
-			key = get(cells, (parse(Int, m.captures[1]), parse(Int, m.captures[2])), nothing)
-			key === nothing && continue
-			role = _lt_annotation_role(item, kind, boxes(key))
 			role === nothing && continue
 			px = _lt_annotation_px(plan, item, role.role === :below ? -1.0 : 1.0)
 			if role.role === :line
 				text = _cmn_mapping_get(item, :text)
 				depth = text isa AbstractString ? _text_baseline_depth(text, _lt_font(plan, item)) : nothing
-				push!(get!(Vector{Tuple{String, Bool, Float64, Union{Nothing, Float64}}}, lines, key),
+				push!(get!(Vector{_LtLineEntry}, t !== nothing && t.above ? columns : line, key),
 					(String(name), role.left, px, depth))
 			elseif role.role === :below
 				y = Float64(_cmn_mapping_get(item, :y))
@@ -521,6 +567,28 @@ function _lt_decorations(plan)
 			end
 		end
 	end
+	_lt_line_decorations!(out, plan, items, line, "line:", _LT_ORDER_LINE)
+	_lt_line_decorations!(out, plan, items, columns, "columns:", _LT_ORDER_COLUMNS)
+
+	# Row titles (`subplots(...; row_titles)`) beside their rows, outermost.
+	_lt_row_title_decorations!(out, plan, cells, items)
+	# The captions at the bottom of the figure, under everything else.
+	_lt_caption_decorations!(out, plan)
+	# The figure title above everything placed at the top of the figure.
+	_lt_title_decoration!(out, plan)
+	# What plotly.js pushes the figure margins for by itself.
+	_lt_pushed_decorations!(out, plan)
+	return out
+end
+
+# The titles and labels on one line above each plot area: area => (name,
+# at the left corner, px, baseline depth or `nothing`).
+const _LtLineEntry = Tuple{String, Bool, Float64, Union{Nothing, Float64}}
+const _LtLines = Dict{Symbol, Vector{_LtLineEntry}}
+
+# The decorations (role `:line`) of the lines `lines` at `order`, named
+# `prefix` and their area.
+function _lt_line_decorations!(out, plan, items, lines::_LtLines, prefix::String, order::Int)
 	# One baseline for the title lines of the areas sharing a top edge (a row
 	# of the grid): each title or label is raised by its baseline depth's
 	# shortfall to the deepest one there (`_text_baseline_depth`; plotly.js
@@ -543,7 +611,7 @@ function _lt_decorations(plan)
 	lift = Dict{Float64, Float64}()
 	for (key, entries) in raised
 		edge = round(plan.areas[key].current[2][2]; digits = 6)
-		expected = _lt_expected_offset(plan, out, key, :top, _LT_ORDER_LINE)
+		expected = _lt_expected_offset(plan, out, key, :top, order)
 		lift[edge] = max(get(lift, edge, 0.0), _lt_line_lift(plan, items, key, entries, expected))
 	end
 	# The lines of a row share one height too (topo_response, optical_bars:
@@ -558,7 +626,7 @@ function _lt_decorations(plan)
 		entries = [(name, left, raise + lift[edge]) for (name, left, raise) in raised[key]]
 		px = maximum(entry[3] + raise for (entry, (_, _, raise)) in zip(list, entries))
 		px > 0 || continue
-		expected = _lt_expected_offset(plan, out, key, :top, _LT_ORDER_LINE)
+		expected = _lt_expected_offset(plan, out, key, :top, order)
 		placed[key] = (entries, px, expected)
 		highest[edge] = max(get(highest, edge, -Inf), expected)
 	end
@@ -575,18 +643,9 @@ function _lt_decorations(plan)
 			item = _lt_find_annotation(items, name)
 			item !== nothing && _lt_anchored_at(plan, Float64(_cmn_mapping_get(item, :y)), top, expected - _ROOM_GAP + raise, 1.0)
 		end
-		push!(out, _LtDecor("line:" * String(key), key, :top, px, _LT_ORDER_LINE, anchored, false,
+		push!(out, _LtDecor(prefix * String(key), key, :top, px, order, anchored, false,
 			:line, String(key), entries))
 	end
-
-	# Row titles (`subplots(...; row_titles)`) beside their rows, outermost.
-	_lt_row_title_decorations!(out, plan, cells, items)
-	# The captions at the bottom of the figure, under everything else.
-	_lt_caption_decorations!(out, plan)
-	# The figure title above everything placed at the top of the figure.
-	_lt_title_decoration!(out, plan)
-	# What plotly.js pushes the figure margins for by itself.
-	_lt_pushed_decorations!(out, plan)
 	return out
 end
 
@@ -603,8 +662,8 @@ end
 # planned between two rows were drawn as 76, and a column legend below a
 # cell lay on the plot of the cell below. The title band is requested at the
 # top of the figure as pushed (`margin_pushed`: the engine raises no margin
-# for it, and `_lt_hold_pushed_margins!` holds none: plotly.js reserves and
-# gives back), so the top margin of the plan grows by it
+# for it: plotly.js reserves and gives back), so the top margin of the plan
+# grows by it
 # (`_room_edge_needs`). The engine grows a positive margin to the need plus
 # `_FIN_AUTOMARGIN_EXTRA`, which plotly.js does not add to a reserved band:
 # the plan holds up to that much more than is drawn (more room between the
@@ -801,9 +860,13 @@ _lt_box_size(plan, id::AbstractString) =
 	get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp), _lt_plan_memo(plan), (:box_size, String(id)))
 
 # Cell legends (per-subplot legends; a single figure's legend counts as the
-# legend of its plot area) and the figure legends of a grid.
+# legend of its plot area) and the figure legends of a grid. Hidden legends
+# (`showlegend = false`) take no room; those of the cells follow their cells,
+# so that they are in place when they are shown again.
 function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 	p = plan.p
+	hidden = get(plan.layout.fields, :showlegend, nothing) === false
+	hidden && single && return out
 	cell_mode = any(t -> t isa GenericTrace && haskey(t.fields, :legend) && !_trace_is_figure_legend_entry(t), p.data)
 	cell_ids = Tuple{String, Symbol}[]
 	if cell_mode
@@ -819,7 +882,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 		push!(cell_ids, ("legend", cells[(1, 1)]))
 	end
 	for (id, area) in cell_ids
-		d = _lt_legend_box(plan, id)
+		d = hidden ? nothing : _lt_legend_box(plan, id)
 		if d === nothing
 			# A cell legend of a grid that lists no entry yet (a heatmap's
 			# cell) draws nothing and takes no room, but while it sits at a
@@ -864,7 +927,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 		push!(out, _LtDecor("legend:" * id, area, role.side, px, _LT_ORDER_LEGEND, anchored, false,
 			:cell_legend, id, merge(role, (attached = attached, lift = lift))))
 	end
-	single && return out
+	(single || hidden) && return out
 	_lt_tier_cell_legends!(out, plan)
 	# Figure legends of a grid: "legend" without cell legends, and the
 	# reserved figure legend of `legend_entry!(…; legend_target = :figure)`.
@@ -1017,8 +1080,8 @@ function _lt_figure_legend_side(d::AbstractDict)
 		yref == "container" && yanchor == "top" && y > 0.5 && return :top
 		return nothing
 	end
-	(yref == "paper" && xanchor == "left" && x >= 1 - _LT_EDGE_TOL && -_LT_EDGE_TOL <= y <= 1 + _LT_EDGE_TOL) &&
-		return :right
+	(yref == "paper" && xanchor == "left" && x >= 1 - _LT_EDGE_TOL &&
+		_lt_within(y, (0.0, 1.0), _LT_EDGE_TOL + _LEGEND_BESIDE_RAISE)) && return :right
 	return nothing
 end
 
@@ -1249,7 +1312,7 @@ end
 
 # Px span (from the left of the plot width `plan.Wp`) of the page as plotly
 # draws it: the figure edges at the left and right margins the plan's
-# margins become. plotly.js 2.35.2 adds `pad = min(12, margin.l, margin.r,
+# margins become. plotly.js adds `pad = min(12, margin.l, margin.r,
 # margin.t, margin.b)` to what an axis pushes (plots.js `autoMargin`, the
 # layout margin), where the plan's estimate adds `_FIN_AUTOMARGIN_EXTRA`
 # (12): under a journal style's 4 px margins a pushed side is drawn 8 px
@@ -1381,8 +1444,8 @@ function _lt_item_family(plan, item)
 	return _text_scope_family()
 end
 
-# Breaks every panel title of the plan wider than its room
-# (`_lt_title_room`; the title measured in the family it is drawn in as far
+# Breaks every panel and column title of the plan wider than its room on its
+# line (`_lt_title_room`; the title measured in the family it is drawn in as far
 # as the tables tell, `_text_drawn_extent`: a conservative width would break
 # titles that fit) into lines, or joins one we broke that fits again, in
 # the plan's annotations (measured by the requests and placed by the place
@@ -1399,54 +1462,72 @@ function _lt_wrap_panel_titles!(plan)
 	items isa AbstractVector || return result
 	cells = _lt_cell_areas(plan)
 	single = plan.layout.subplots.rows * plan.layout.subplots.cols == 1
-	titles = Tuple{String, Any, Symbol}[]
+	found = _lt_titles(plan)
+	titles = Tuple{String, Any, _LtTitle}[]
 	labels = Dict{Symbol, Vector{Tuple{Bool, Float64}}}()
 	for item in items
 		name = _cmn_item_name(item)
 		name isa AbstractString || continue
-		m = match(_LT_TITLE_NAME, name)
-		kind = m === nothing ? :label : :title
-		m === nothing && (m = match(_LT_LABEL_NAME, name))
+		if haskey(found, name)
+			push!(titles, (String(name), item, found[name]))
+			continue
+		end
+		m = match(_LT_LABEL_NAME, name)
 		m === nothing && continue
 		key = get(cells, (parse(Int, m.captures[1]), parse(Int, m.captures[2])), nothing)
 		key === nothing && continue
-		if kind === :title
-			push!(titles, (String(name), item, key))
-		else
-			role = _lt_annotation_role(item, :label, _lt_ref_boxes(plan, plan.areas[key], single))
-			(role !== nothing && role.role === :line) || continue
-			push!(get!(Vector{Tuple{Bool, Float64}}, labels, key), (role.left, _lt_annotation_width(plan, item)))
-		end
+		role = _lt_annotation_role(item, :label, _lt_ref_boxes(plan, plan.areas[key], single))
+		(role !== nothing && role.role === :line) || continue
+		push!(get!(Vector{Tuple{Bool, Float64}}, labels, key), (role.left, _lt_annotation_width(plan, item)))
 	end
 	# The titles as written (`plain`; `text`: as the annotation shows it),
 	# measured in the family they are drawn in: `box` (left, right) px and
-	# width `w` of the box as written; `breakable`: plain text on the title
-	# line, ours to break.
+	# width `w` of the box as written; `breakable`: plain text on its line,
+	# ours to break; `span` (paper) the x span it is placed on.
 	written = NamedTuple[]
-	for (name, item, key) in titles
+	for (name, item, title) in titles
+		key = title.area
 		text = _cmn_mapping_get(item, :text)
 		text isa AbstractString || continue
 		rec = get(record, name, nothing)
 		plain = rec !== nothing && text == rec[2] ? rec[1] : String(text)
-		role = _lt_annotation_role(item, :title, _lt_ref_boxes(plan, plan.areas[key], single))
+		role = _lt_annotation_role(item, :title, _lt_ref_boxes(plan, plan.areas[key], single); part = title.part)
 		breakable = role !== nothing && !occursin('$', plain) && !occursin(_LT_WRAP_MARKUP, plain)
 		font = _lt_font(plan, item)
 		family = _lt_item_family(plan, item)
 		xanchor = something(_fin_string(_cmn_mapping_get(item, :xanchor)), "auto")
 		xshift = something(_lt_real(_cmn_mapping_get(item, :xshift, 0)), 0.0)
 		bold = occursin(r"<b>"i, plain)
-		(lo, hi) = _lt_title_span(plan, plan.areas[key])
-		anchor = _lt_anchor_x(xanchor, (lo * plan.Wp, hi * plan.Wp)) + xshift
+		span = _lt_title_span(plan, plan.areas[key])
+		title.part && role !== nothing && (span = (_lt_title_x(item, title, span), _lt_title_x(item, title, span)))
+		anchor = _lt_anchor_x(xanchor, span .* plan.Wp) + xshift
 		w = _text_drawn_extent(plain, font; family = family, bold = bold)[1] + _TEXT_ANNOTATION_FRAME
 		box = xanchor == "left" ? (anchor, anchor + w) : xanchor == "right" ? (anchor - w, anchor) : (anchor - w / 2, anchor + w / 2)
-		push!(written, (; name, item, key, text, plain, breakable, font, family, xanchor, xshift, bold, box, w))
+		push!(written, (; name, key, text, plain, breakable, font, family, xanchor, xshift, bold, span, box, w,
+			above = title.above, part = title.part))
 	end
-	boxes = Dict(t.key => t.box for t in written)
+	# The titles on each of the two lines: area => (left, right) px of its
+	# title (of all of them over a cell that spans columns).
+	boxes = (Dict{Symbol, NTuple{2, Float64}}(), Dict{Symbol, NTuple{2, Float64}}())
+	for t in written
+		line = boxes[1 + t.above]
+		(lo, hi) = get(line, t.key, t.box)
+		line[t.key] = (min(lo, t.box[1]), max(hi, t.box[2]))
+	end
 	for t in written
 		wrapped = t.plain
 		if t.breakable
-			band = _lt_title_wrap_band(plan, t.key, cells, boxes, labels)
-			room = _lt_title_room(plan, t.xanchor, t.xshift, _lt_title_span(plan, plan.areas[t.key]), band, get(labels, t.key, ());
+			beside = t.above ? empty(labels) : labels    # the labels on its line
+			band = _lt_title_wrap_band(plan, t.key, cells, boxes[1 + t.above], beside)
+			if t.part
+				# half way to the titles of the columns next to it over the cell
+				for other in written
+					(other.part && other.key === t.key && other.name != t.name) || continue
+					half = (t.span[1] + other.span[1]) / 2 * plan.Wp
+					band = other.span[1] < t.span[1] ? (max(band[1], half), band[2]) : (band[1], min(band[2], half))
+				end
+			end
+			room = _lt_title_room(plan, t.xanchor, t.xshift, t.span, band, get(beside, t.key, ());
 				label_band = _lt_title_band(plan, t.key, cells))
 			if t.w > room + 1e-9
 				wrapped = _lt_wrap_title_text(t.plain, t.font, room - _TEXT_ANNOTATION_FRAME, t.bold; family = t.family)
@@ -1631,7 +1712,7 @@ function _lt_tick_clearance(plan, a, lo::Float64, hi::Float64)
 	for (side, past) in ((:left, lo < span[1] - 0.5), (:right, hi > span[2] + 0.5))
 		(past && a.own[side] > 0) || continue
 		font = _lt_y_tick_font(plan, a, side)
-		font > 0 && (need = max(need, _LT_TICK_REACH * font + 1))
+		font > 0 && (need = max(need, _FIN_LABEL_ABOVE_EM * font + 1))
 	end
 	return need
 end
@@ -1660,16 +1741,16 @@ function _lt_line_lift(plan, items, key::Symbol, entries, expected::Float64)
 	a = plan.areas[key]
 	span = a.current[1]
 	lo, hi = span[1] * plan.Wp, span[2] * plan.Wp
-	t = findfirst(entry -> match(_LT_TITLE_NAME, entry[1]) !== nothing, entries)
-	title = t === nothing ? nothing : _lt_find_annotation(items, entries[t][1])
+	titles = _lt_titles(plan)
+	title = _lt_line_title(titles, items, entries)
 	lift = 0.0
 	for (name, left, raise) in entries
 		item = _lt_find_annotation(items, name)
 		item === nothing && continue
 		w = _lt_annotation_width(plan, item)
-		if item === title
+		if haskey(titles, name)
 			xanchor = something(_fin_string(_cmn_mapping_get(item, :xanchor)), "auto")
-			x = _lt_anchor_x(xanchor, (lo, hi)) + something(_lt_real(_cmn_mapping_get(item, :xshift, 0)), 0.0)
+			x = _lt_title_x(item, titles[name], span) * plan.Wp + something(_lt_real(_cmn_mapping_get(item, :xshift, 0)), 0.0)
 		else
 			xanchor, xshift = _lt_label_xplacement(plan, item, title, left, span; band = _lt_title_band(plan, key))
 			x = (left ? lo : hi) + xshift
@@ -1678,6 +1759,13 @@ function _lt_line_lift(plan, items, key::Symbol, entries, expected::Float64)
 		lift = max(lift, _lt_tick_clearance(plan, a, extent[1], extent[2]) - (expected + raise))
 	end
 	return lift
+end
+
+# The title on a line (`entries`: its name first in each) that the labels at
+# the corners of the line keep clear of; `nothing` when it has none.
+function _lt_line_title(titles, items, entries)
+	index = findfirst(entry -> haskey(titles, entry[1]), entries)
+	return index === nothing ? nothing : _lt_find_annotation(items, entries[index][1])
 end
 
 # Largest tick font (px) of the y axes of area `a` showing tick labels on
@@ -1697,6 +1785,30 @@ function _lt_y_tick_font(plan, a, side::Symbol)
 	return size
 end
 
+# The baseline of annotation `item` above the bottom of its box, in paper
+# fractions of the plot height.
+_lt_paper_depth(plan, item) = _text_baseline_depth(_cmn_mapping_get(item, :text), _lt_font(plan, item)) / plan.Hp
+
+# The baseline (paper y) the column titles over each grid row share: the
+# highest one their slots give (an equal-aspect cell is fitted lower than its
+# neighbours, and its column title stays in line with theirs).
+function _lt_column_baselines(plan, decorations, items, titles)
+	out = Dict{Int, Float64}()
+	for d in decorations
+		d.role === :line || continue
+		slot = _room_slot(plan, _LT_OWNER, d.key)
+		slot === nothing && continue
+		for (name, _, raise) in d.data
+			t = get(titles, name, nothing)
+			(t !== nothing && t.column) || continue
+			y = _lt_outside(plan, slot.edge, slot.offset - _ROOM_GAP + raise, :top) +
+				_lt_paper_depth(plan, _lt_find_annotation(items, name))
+			out[t.row] = max(get(out, t.row, -Inf), y)
+		end
+	end
+	return out
+end
+
 function _room_place!(plan, ::Val{:legend_titles})
 	single = plan.layout.subplots.rows * plan.layout.subplots.cols == 1
 	decorations = _lt_decorations(plan)
@@ -1709,31 +1821,26 @@ function _room_place!(plan, ::Val{:legend_titles})
 	# `_room_settle_margins!` (sm2-05).
 	_text_title_dict(plan.p) === nothing && _text_drop_title_shift!(plan.p) && (plan.wrote = true)
 	cells = _lt_cell_areas(plan)
-	# A grid holds them always: its cells' legends come and go with their
-	# entries, and a hold that followed them gave a grid of fields without
-	# entries its margins on some passes only (layout-fuzz-01), and a 6 x 6
-	# grid of heatmaps a quarter more allocations per finalize (Q27). Read
-	# from the layout's grid, not the SubplotFigure: the export copy of a
-	# grid (a Plot) must find it settled as the figure did.
-	(!single || any(d -> d.role in (:inside_legend, :cell_legend, :figure_legend), decorations)) &&
-		_lt_hold_pushed_margins!(plan)
+	titles = _lt_titles(plan)
+	baselines = _lt_column_baselines(plan, decorations, items, titles)
 	for d in decorations
 		if d.role === :line
 			slot = _room_slot(plan, _LT_OWNER, d.key)
 			slot === nothing && continue
-			fx, fy = slot.domain_x, slot.domain_y
+			fx = slot.domain_x
 			# Annotations keep their own `yshift` (the `_TEXT_PANEL_GAP` gap and
 			# any user offset): the slot offset beyond that gap, and the raise
 			# that puts them on the row's baseline, go into `y`.
-			title_name = findfirst(entry -> match(_LT_TITLE_NAME, entry[1]) !== nothing, d.data)
-			title = title_name === nothing ? nothing : _lt_find_annotation(items, d.data[title_name][1])
+			title = _lt_line_title(titles, items, d.data)
 			for (name, left, raise) in d.data
 				item = _lt_find_annotation(items, name)
 				item === nothing && continue
 				y = _lt_outside(plan, slot.edge, slot.offset - _ROOM_GAP + raise, :top)
-				if item === title
-					x = _lt_anchor_x(something(_fin_string(_cmn_mapping_get(item, :xanchor)), "auto"), fx)
-					_lt_update_annotation!(plan, name, Dict{Symbol, Any}(:x => round(x; digits = 9), :y => y))
+				if haskey(titles, name)
+					t = titles[name]
+					t.column && (y = round(baselines[t.row] - _lt_paper_depth(plan, item); digits = 6))
+					_lt_update_annotation!(plan, name,
+						Dict{Symbol, Any}(:x => round(_lt_title_x(item, t, fx); digits = 9), :y => y))
 				else
 					xanchor, xshift = _lt_label_xplacement(plan, item, title, left, fx;
 						band = _lt_title_band(plan, d.area, cells))
@@ -1777,7 +1884,7 @@ function _room_place!(plan, ::Val{:legend_titles})
 			_lt_pin_title!(plan) && (plan.wrote = true)
 		elseif d.role === :bottom_figure_legend
 			# Container-referenced: its bottom on the caption band, whatever
-			# the margins (plotly.js 2.35.2 reserves the legend's height plus
+			# the margins (plotly.js reserves the legend's height plus
 			# `y` x the figure height under the x axes' automargin push; the
 			# margin raised for the band holds that).
 			_room_relayout!(plan, Symbol(d.id, :_y), round(d.data / plan.H; digits = 6))
@@ -1798,7 +1905,7 @@ end
 
 # An `:outside_top` figure legend at its slot above the plot area: its
 # bottom `slot.offset` px above the paper (paper `y`, `yanchor = "bottom"`).
-# plotly.js 2.35.2 takes a paper `y` of a legend only within [-2, 3]
+# plotly.js takes a paper `y` of a legend only within [-2, 3]
 # (legend defaults: `min: -2, max: 3`) and draws one beyond at its default
 # (`y = -0.1`, under the plot area): an :elsevier 1 x 3 grid with a long
 # panel title wrapped in a narrow cell asked for y = 3.35, and the legend was
@@ -1829,7 +1936,7 @@ function _lt_place_top_figure_legend!(plan, d::_LtDecor, slot, box)
 	return nothing
 end
 
-# The largest paper `y` plotly.js 2.35.2 takes for a legend (legend
+# The largest paper `y` plotly.js takes for a legend (legend
 # defaults coerce `y` with `min: -2, max: 3` when `yref = "paper"`).
 const _LT_LEGEND_PAPER_Y_MAX = 3.0
 
@@ -1892,48 +1999,6 @@ function _lt_place_figure_annotations!(plan)
 	return nothing
 end
 
-# A legend that does not push the margin (inside a plot area, or at its slot
-# here) is drawn by plotly.js 2.35.2 at the plot area the figure had before
-# another component (a colorbar) pushed the margin: measured, a top-right
-# legend 40 px into the colorbar of a 700 x 500 px heatmap whose colorbar
-# pushed the right margin from 50 to 102 px. With a legend placed here, the
-# margin at each paper edge is raised to what plotly would push it to there
-# (the reach past the plot area plus `_FIN_AUTOMARGIN_EXTRA`), so plotly
-# finds nothing left to push and draws the legend where it belongs. It only
-# raises margins.
-function _lt_hold_pushed_margins!(plan)
-	base = _fin_margins_base(plan.layout)
-	need = Dict{Symbol, Float64}()
-	for request in plan.requests
-		request.margin_pushed || continue
-		# Pushed and given back by plotly.js as it draws (`_lt_pushed_decorations!`).
-		(request.owner === _LT_OWNER && startswith(request.key, _LT_PUSHED_PREFIX)) && continue
-		for slot in _room_slots(plan, request.owner, request.key)
-			(slot.area === request.area && slot.side === request.side) || continue
-			if slot.area !== :figure
-				_room_neighbour(plan, plan.areas[slot.area], slot.side) === nothing || continue
-			end
-			paper = slot.side in (:right, :top) ? 1.0 : 0.0
-			inside = abs(slot.edge - paper) * _room_px(plan, slot.side)
-			reach = slot.offset + slot.px - inside
-			reach > 0 || continue
-			need[slot.side] = max(get(need, slot.side, 0.0), reach + _FIN_AUTOMARGIN_EXTRA)
-		end
-	end
-	for (side, px) in need
-		letter = Symbol(String(side)[1])
-		key = Symbol(:margin_, letter)
-		# Kept by `_room_settle_margins!` (margin-01).
-		_room_note_margin!(plan, letter, px)
-		current = _cmn_mapping_get(get(plan.layout.fields, :margin, nothing), letter)
-		have = _fin_isfinite_real(current) ? Float64(current) : getfield(base, letter)
-		queued = get(plan.updates, key, nothing)
-		_fin_isfinite_real(queued) && (have = max(have, Float64(queued)))
-		px > have + 0.5 && _room_relayout!(plan, key, ceil(px))
-	end
-	return nothing
-end
-
 # A figure title at plotly's automatic height (the vertical centre of the top
 # margin, `y = "auto"`) would sit in the middle of what is stacked above the
 # top row: it is pinned to the top of the figure as `title!` places it
@@ -1975,7 +2040,7 @@ function _lt_meta_with_title_shift(layout, value)
 	return fields
 end
 
-# tm-title-top-clip: plotly.js 2.35.2 draws a container-anchored title with
+# tm-title-top-clip: plotly.js draws a container-anchored title with
 # `yanchor = "top"` and its `pad.t` below the top of the figure, but the
 # first line of a title of several lines (`<br>`) with its baseline on that
 # anchor (a one-line title sits 0.7 em, plotly's CAP_SHIFT, lower), and a
@@ -2177,6 +2242,12 @@ function _lt_place_cell_legend!(plan, d::_LtDecor, slot)
 		_room_relayout!(plan, Symbol(d.id, :_yanchor), role.side === :top ? "bottom" : "top")
 		# Centred on the final plot area, kept on the paper.
 		_room_relayout!(plan, Symbol(d.id, :_x), _lt_on_paper_x(plan, d.id, round(_lt_mid(to[1]); digits = 6), "center"; page = true))
+		return nothing
+	end
+	if role.canonical
+		# Level with the top of the final plot area.
+		want = _legend_placement(Symbol(:outside_, role.side), to[1], to[2], _lt_legend_inset(plan); figure = false)
+		_room_relayout!(plan, Symbol(d.id, :_y), round(Float64(want[:y]); digits = 6))
 		return nothing
 	end
 	exact = !vertical || (from == plan.areas[d.area].current && !plan.areas[d.area].aspect)

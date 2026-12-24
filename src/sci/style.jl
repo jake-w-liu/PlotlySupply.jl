@@ -1525,7 +1525,7 @@ _style_mathsize(style::PlotStyle = _active_style()) = style.mathsize
 
 # Trace types whose `line.dash`, `line.width`, `marker.symbol`, `marker.size`
 # and `mode` (flags lines/markers/text) have the scatter meaning (plotly.js
-# 2.35 schema). Map scatter types are excluded: they have no `line.dash`, and
+# schema). Map scatter types are excluded: they have no `line.dash`, and
 # their `marker.symbol` names map icons.
 const _STYLE_LINE_TRACE_TYPES = Set{String}([
 	"scatter",
@@ -1534,12 +1534,13 @@ const _STYLE_LINE_TRACE_TYPES = Set{String}([
 	"scatterpolargl",
 	"scatter3d",
 	"scatterternary",
+	"scatterternarygl",
 	"scattersmith",
 	"scattercarpet",
 	"scattergeo",
 ])
 
-# scatter3d accepts only these eight marker symbols (plotly.js 2.35 schema);
+# scatter3d accepts only these eight marker symbols (plotly.js schema);
 # the order keeps the first four of `_STYLE_MARKER_CYCLE`'s shapes where they
 # exist in 3-D.
 const _STYLE_MARKER_CYCLE_3D = (
@@ -1626,7 +1627,7 @@ function _style_cell_key(layout::Layout, kind::AbstractString, fields)
 			_style_overlay_root(layout, get(fields, :yaxis, "y"), 'y'),
 		)
 	elseif kind == "domain"
-		return ("domain", PlotlyBase.JSON.json(get(fields, :domain, nothing)))
+		return ("domain", JSON.json(get(fields, :domain, nothing)))
 	end
 	name = kind == "scene" ? :scene : kind == "geo" ? :geo : :subplot
 	value = get(fields, name, kind)
@@ -1679,7 +1680,7 @@ const _STYLE_CELL_COLOR_BAR_TYPES = Set(["bar", "histogram", "barpolar", "funnel
 const _STYLE_CELL_COLOR_BOX_TYPES = Set(["box", "violin"])
 
 # The updates that give `trace` the colour `color` where plotly.js would take
-# a colorway colour (D20), mirroring plotly.js 2.35 defaults: a scatter line
+# a colorway colour (D20), mirroring plotly.js defaults: a scatter line
 # takes the scalar `marker.color` when one is set, markers and error bars take
 # the line colour, a fill the line or marker colour at opacity 0.5; a box or
 # violin line takes `marker.color`. Values the trace sets are kept.
@@ -1700,7 +1701,7 @@ function _style_cell_color_updates(trace::GenericTrace, color::String)
 		has_lines = flags === nothing || "lines" in flags
 		has_markers = flags !== nothing && "markers" in flags
 		# Markers and a fill take `line.color` even without lines (plotly.js
-		# 2.35 scatter marker and fill defaults), so a trace that sets it
+		# scatter marker and fill defaults), so a trace that sets it
 		# (`color = "black"` with `mode = "markers"`) is left alone.
 		if has_lines && _style_value_unset(line_color) && !scalar_marker
 			updates[:line] = _style_update_path(get(fields, :line, nothing), (), Dict{Symbol, Any}(:color => color), "line", where)
@@ -1794,9 +1795,9 @@ them unset. Internal; for the trace constructors and their `!` mutators.
 # Which traces and attributes
 Only `GenericTrace`s whose `type` (absent means `"scatter"`) is one of the
 line-style types `scatter`, `scattergl`, `scatterpolar`, `scatterpolargl`,
-`scatter3d`, `scatterternary`, `scattersmith`, `scattercarpet` and
-`scattergeo` are styled; every one of them has `line.width`, `line.dash`,
-`marker.size`, `marker.symbol` and `mode` in the plotly.js 2.35 schema, and
+`scatter3d`, `scatterternary`, `scatterternarygl`, `scattersmith`,
+`scattercarpet` and `scattergeo` are styled; every one of them has `line.width`, `line.dash`,
+`marker.size`, `marker.symbol` and `mode` in the plotly.js schema, and
 the values written are in each type's allowed set. Three more roles are
 filled on these and other trace types:
 
@@ -1997,11 +1998,11 @@ function _style_colorbar_default_updates(trace, pending, defaults, who::Abstract
 	return updates
 end
 
-# Contour trace types (plotly.js 2.35) whose `line.width` draws the contour
+# Contour trace types (plotly.js) whose `line.width` draws the contour
 # lines; with `contours.coloring` "lines" or "none" those lines are the data.
 const _STYLE_CONTOUR_TRACE_TYPES = Set{String}(["contour", "histogram2dcontour", "contourcarpet"])
 
-# Trace types with error bars (plotly.js 2.35 schema: `error_x`/`error_y`,
+# Trace types with error bars (plotly.js schema: `error_x`/`error_y`,
 # plus `error_z` on scatter3d).
 const _STYLE_ERRORBAR_TRACE_TYPES = Dict{String, Tuple{Vararg{Symbol}}}(
 	"scatter" => (:error_x, :error_y),
@@ -2149,7 +2150,7 @@ function _apply_style_layout!(
 		colorbar_lines = _style_colorbar_line_defaults(style),
 	)
 	merge!(updates, role_layout)
-	# Line weights of 3-D, polar and ternary axes (Cartesian axes get theirs
+	# Line weights of 3-D, polar, ternary and Smith axes (Cartesian axes get theirs
 	# from `_style_axis_defaults`).
 	axis_lines = _style_axis_line_defaults(style)
 	if !isempty(axis_lines)
@@ -2157,7 +2158,8 @@ function _apply_style_layout!(
 			name = String(key)
 			subaxes = occursin(r"^scene\d*$", name) ? (:xaxis, :yaxis, :zaxis) :
 				occursin(r"^polar\d*$", name) ? (:radialaxis, :angularaxis) :
-				occursin(r"^ternary\d*$", name) ? (:aaxis, :baxis, :caxis) : ()
+				occursin(r"^ternary\d*$", name) ? (:aaxis, :baxis, :caxis) :
+				occursin(r"^smith\d*$", name) ? (:realaxis, :imaginaryaxis) : ()
 			isempty(subaxes) && continue
 			current = haskey(updates, key) ? updates[key] : get(fields, key, nothing)
 			filled, changed = _style_fill_nested(
@@ -2199,7 +2201,7 @@ function _apply_style_layout!(
 	return nothing
 end
 
-# Polar and ternary subplots draw their tick labels (the angular labels, the
+# Polar, ternary and Smith subplots draw their tick labels (the angular labels, the
 # ternary corner labels) outside the disc/triangle, in the margin, and plotly's
 # `automargin` only grows the margin for Cartesian axes: a style margin of a
 # few px clips the label at the bottom of a polar plot and lets the title
@@ -2210,7 +2212,7 @@ end
 function _style_domain_subplot_margin(p::Plot, updates::AbstractDict, style::PlotStyle, who::AbstractString)
 	fields = p.layout.fields
 	margin = updates[:margin]
-	any(key -> occursin(r"^(polar|ternary)\d*$", String(key)), keys(fields)) || return margin
+	any(key -> occursin(_FIN_LABELS_OUTSIDE, String(key)), keys(fields)) || return margin
 	lookup(key) = haskey(updates, key) ? updates[key] : get(fields, key, nothing)
 	root = _tight_root_font_size(lookup)
 	# sm-02: the size the finalizer sizes this margin by
@@ -2281,7 +2283,7 @@ function _style_colorbar_line_defaults(style::PlotStyle)
 	return defaults
 end
 
-# Line weights for one 3-D/polar/ternary axis: spine, tick and grid width and
+# Line weights for one 3-D/polar/ternary/Smith axis: spine, tick and grid width and
 # tick length. Tick direction and spine visibility stay with the code that
 # builds those axes.
 function _style_axis_line_defaults(style::PlotStyle)
@@ -2657,8 +2659,8 @@ end
 # A subplot reference value as a string; "" for anything that is not one.
 _style_ref_string(value) = value isa Union{AbstractString, Symbol} ? String(value) : ""
 
-# Trace types with a trace-level `colorbar` (plotly.js 2.35 schema, plus the
-# MapLibre `*map` types added in 2.35).
+# Trace types with a trace-level `colorbar` (plotly.js schema, and `heatmapgl`,
+# which is drawn as a heatmap).
 const _STYLE_TRACE_COLORBAR_TYPES = Set{String}([
 	"choropleth",
 	"choroplethmap",
@@ -2702,8 +2704,8 @@ function _style_trace_kind(fields)
 	return something(_subplot_kind_of_trace_type(Symbol(type_value)), "")
 end
 
-# Layout keys of the axes/scene/polar/ternary a trace draws into, including the
-# implicit `xaxis`/`yaxis`/`scene`/`polar`/`ternary` of a trace without refs.
+# Layout keys of the axes/scene/polar/ternary/smith a trace draws into, including the
+# implicit `xaxis`/`yaxis`/`scene`/`polar`/`ternary`/`smith` of a trace without refs.
 function _style_trace_axis_keys(trace::GenericTrace)
 	fields = trace.fields
 	if haskey(fields, :xaxis) || haskey(fields, :yaxis)
@@ -2721,14 +2723,14 @@ function _style_trace_axis_keys(trace::GenericTrace)
 	kind = _style_trace_kind(fields)
 	kind == "xy" && return Symbol[:xaxis, :yaxis]
 	kind == "scene" && return Symbol[:scene]
-	if kind in ("polar", "ternary")
+	if kind in ("polar", "ternary", "smith")
 		ref = _style_ref_string(get(fields, :subplot, kind))
 		return occursin(Regex("^$(kind)\\d*\$"), ref) ? Symbol[Symbol(ref)] : Symbol[]
 	end
 	return Symbol[]
 end
 
-const _STYLE_AXIS_KEY = r"^(?:[xy]axis\d*|scene\d*|polar\d*|ternary\d*)$"
+const _STYLE_AXIS_KEY = r"^(?:[xy]axis\d*|scene\d*|polar\d*|ternary\d*|smith\d*)$"
 
 function _style_figure_axis_keys(p::Plot)
 	found = Set{Symbol}()
@@ -2928,6 +2930,9 @@ function _font_role_updates(
 				update!(key, (axis, :title, :font), label_font)
 				update!(key, (axis, :tickfont), tick_font)
 			end
+		elseif occursin(r"^smith\d*$", name)
+			update!(key, (:realaxis, :tickfont), tick_font)
+			update!(key, (:imaginaryaxis, :tickfont), tick_font)
 		end
 	end
 
@@ -3325,7 +3330,7 @@ end
 # Figure size assumed when the layout has none: the size `savefig` exports it
 # at, the active style's figure size (`_style_default_figure_size`: the
 # style's width and aspect, else 700 x 500 px).
-# plotly.js 2.35 layout defaults: font.size 12, title.font.size =
+# plotly.js layout defaults: font.size 12, title.font.size =
 # round(1.4 * font.size), title.subtitle.font.size = round(0.7 * title size).
 const _TIGHT_DEFAULT_FONT_SIZE = 12.0
 const _TIGHT_TITLE_SIZE_FACTOR = 1.4

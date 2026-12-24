@@ -770,9 +770,7 @@ function _mesh2d_colour(
 			[_format_colorbar_number(Float64(norm_kind === :log ? exp10(constant) : constant))] : norm.ticktext))
 	end
 	ticktext = if colorbar_ticklabels !== nothing
-		# math as Unicode with <sup>/<sub>: plotly.js 2.35.2 never finishes
-		# MathJax colorbar tick labels
-		String[_label_plain(string(label)) for label in colorbar_ticklabels]
+		String[_label_or_plain(string(label)) for label in colorbar_ticklabels]
 	else
 		norm.ticktext
 	end

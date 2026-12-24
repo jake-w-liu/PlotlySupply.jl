@@ -280,7 +280,7 @@ savefig(fig_surf, "surfaces.pdf")
 ![Three surfaces with one colorbar at Nature double-column width](assets/papers_surfaces.png)
 
 Scene axis titles and tick labels are drawn by WebGL and cannot typeset TeX:
-`$x$` becomes the plain letter. The automatic camera distance keeps the box,
+`$x$` becomes an italic letter. The automatic camera distance keeps the box,
 its tick labels and its axis titles inside the cell and fills it; the three
 scenes get the same distance. A `distance` you give with `view!` is kept as
 given and moves only the camera (the label offsets of the automatic framing
@@ -365,8 +365,8 @@ Roman (no Type 3), and `fig1.tif` is 4296 x 1632 pixels at 600 dpi.
   the gap in em, `nothing` keeps plotly's placement, and a `title_standoff`
   you set wins.
 - Text and math share a label: `"time \$t\$ (s)"`. MathJax typesets the math in
-  Latin Modern by default; `set_default_mathtext!(; font = "STIX-Web")` and the
-  other MathJax fonts are listed under [`savefig`](@ref).
+  New Computer Modern by default; `set_default_mathtext!(; font = "STIX-Web")`
+  and the other fonts are listed under [Text and math](text.md).
 - Scene (3-D) axis titles cannot typeset TeX; their `$...$` is converted to
   Unicode.
 - Under `:nature` a log-axis exponent is drawn at 70 % of 7 pt, below

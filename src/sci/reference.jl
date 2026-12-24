@@ -68,11 +68,11 @@ const _REF_DASH_ALIASES = Dict{String, String}(
 # Plotly dash-length list, e.g. "5px,10px,2px,2px" or "5%,10%".
 const _REF_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
 
-# Shape layers of plotly.js 2.35.2: "between" draws above the grid lines and
+# Shape layers of plotly.js: "between" draws above the grid lines and
 # below the traces.
 const _REF_LAYERS = ("above", "below", "between")
 
-# layout.shapes[].label.textposition values of plotly.js 2.35.2.
+# layout.shapes[].label.textposition values of plotly.js.
 const _REF_LINE_LABEL_POSITIONS = ("start", "middle", "end")
 const _REF_AREA_LABEL_POSITIONS = (
 	"top left",
@@ -86,7 +86,7 @@ const _REF_AREA_LABEL_POSITIONS = (
 	"bottom right",
 )
 
-# Plotly annotation limits (plotly.js 2.35.2 annotation attributes):
+# Plotly annotation limits (plotly.js annotation attributes):
 # `arrowwidth >= 0.1` and `arrowsize >= 0.3`; smaller values are discarded by
 # plotly.js and replaced by its defaults.
 const _REF_MIN_ARROW_WIDTH = 0.1

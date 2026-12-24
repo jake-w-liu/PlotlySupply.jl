@@ -310,8 +310,8 @@ end
 # Idempotent: `_label(_label(s)) == _label(s)`, so a label that passes through
 # two writers is not mangled. Throws `ArgumentError` for labels that cannot be
 # rendered (see `mathtext`). Text plotly draws WITHOUT MathJax must use
-# `_label_plain` instead (SVG text: shape and bar labels, colorbar tick labels,
-# …), or `_label3d` (3-D scene axis titles and tick labels, drawn by WebGL).
+# `_label_plain` instead (SVG text: shape, bar and slice labels, …), or
+# `_label3d` (3-D scene axis titles and tick labels, drawn by WebGL).
 function _label(s::AbstractString; align::Symbol = :c)::String
 	settings = _MATHTEXT_SETTINGS[]
 	column = _mathtext_align_column(align, "mathtext")
@@ -894,15 +894,12 @@ end
 # 3-D scene axis titles and tick labels are drawn by WebGL: `$…$` is printed raw
 # there and HTML entities are not decoded, while `<br>` and `<b>` work
 # (verified in an export); `_label3d` (scene3d.jl) writes them. plotly also
-# never typesets math in SVG text it marks `data-notex` (hover labels, shape
-# labels, pie titles, slider/updatemenu labels), and colorbar tick labels are
-# kept free of math because plotly.js 2.35.2 never finishes typesetting them.
+# never typesets math in SVG text it marks `data-notex` (bar, slice, cell and
+# contour labels, shape labels, sankey nodes, slider and updatemenu labels).
 # `_label_plain` is the label hook for that SVG text: text segments are kept,
-# and math segments are approximated with Unicode symbols and `<sup>`/`<sub>`.
+# and math segments are approximated with Unicode symbols and tags (`_tex_to_plain`).
 # Every dollar sign it writes is the entity `&#36;`, which plotly decodes in
-# all SVG text: two raw `$` make plotly typeset text that is not `data-notex`
-# (colorbar tick labels "\$1k to \$2k" were sent to MathJax, and every export
-# of the figure waited for its timeout and failed).
+# all SVG text: two raw `$` make plotly typeset text that is not `data-notex`.
 
 # Internal label hook for SVG text plotly draws without MathJax (see above).
 # The `$` rules and errors match `mathtext`; when mathtext is disabled only
@@ -915,17 +912,34 @@ function _label_plain(s::AbstractString)::String
 	str = String(s)::String
 	_MATHTEXT_SETTINGS[].enabled || return _mathtext_newlines_to_br(str)
 	isvalid(str) || throw(_mathtext_invalid_utf8(str))
+	return _math_to_plain(str)
+end
+
+# `dollar`: how a dollar sign is written (WebGL text has no entities).
+function _math_to_plain(str::String; dollar::String = "&#36;")::String
 	segments = _mathtext_segments(collect(str), str)
 	out = IOBuffer()
 	for (kind, content) in segments
 		if kind === :text
-			print(out, _mathtext_plain(collect(content)))
+			print(out, _mathtext_plain(collect(content); dollar))
 		else
 			# The math may give a dollar sign too (`\unicode{36}`, `\text{\$}`).
-			print(out, replace(_tex_to_plain(content), '$' => "&#36;"))
+			print(out, replace(_tex_to_plain(content), '$' => dollar))
 		end
 	end
 	return _mathtext_newlines_to_br(String(take!(out)))
+end
+
+# Label hook for text among the data that plotly typesets (point labels,
+# colorbar tick labels): `_label`, but a label that mixes HTML tags with math,
+# which MathJax cannot draw, is approximated as a whole (`_label_plain`).
+function _label_or_plain(s::AbstractString)::String
+	try
+		return _label(s)
+	catch err
+		err isa ArgumentError || rethrow()
+		return _label_plain(s)
+	end
 end
 
 const _TEX_PLAIN_SYMBOLS = Dict{String, String}(
@@ -940,6 +954,7 @@ const _TEX_PLAIN_SYMBOLS = Dict{String, String}(
 	"Pi" => "Π", "Sigma" => "Σ", "Upsilon" => "Υ", "Phi" => "Φ", "Psi" => "Ψ", "Omega" => "Ω",
 	# letter-like symbols
 	"infty" => "∞", "partial" => "∂", "nabla" => "∇", "ell" => "ℓ", "hbar" => "ℏ",
+	"imath" => "ı", "jmath" => "ȷ",
 	"Re" => "ℜ", "Im" => "ℑ", "aleph" => "ℵ", "emptyset" => "∅", "varnothing" => "∅",
 	"degree" => "°", "AA" => "Å", "circ" => "∘", "prime" => "′", "dagger" => "†",
 	"ddagger" => "‡", "angle" => "∠", "triangle" => "△", "square" => "□", "Box" => "□",
@@ -982,17 +997,22 @@ const _TEX_PLAIN_CONTROL_SYMBOLS = Dict{Char, String}(
 	' ' => " ", '\\' => "\n", '|' => "‖",
 )
 
-# Macros whose (math) argument is shown without the styling plain text cannot express.
-const _TEX_PLAIN_FONT_MACROS = Set([
-	"mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal", "mathfrak", "mathscr",
-	"mathnormal", "boldsymbol", "bm", "pmb", "mathdefault", "mathregular", "operatorname",
-	"mathop", "mathbin", "mathrel", "mathord", "mathopen", "mathclose", "mathpunct",
-	"overbrace", "underbrace", "boxed",
-])
+# Macros and declarations that choose the font of their argument or of the rest
+# of the group (`_tex_plain_styled`). Script and Fraktur letters are shown as
+# the letters they are.
+const _TEX_PLAIN_FONT_MACROS = Dict{String, Symbol}(
+	"mathrm" => :up, "mathsf" => :up, "mathtt" => :up, "mathdefault" => :up, "mathregular" => :up,
+	"mathbf" => :bf, "mathit" => :it, "boldsymbol" => :bi, "bm" => :bi, "pmb" => :bi,
+	(name => :math for name in ("mathnormal", "mathcal", "mathfrak", "mathscr", "mathop", "mathbin",
+		"mathrel", "mathord", "mathopen", "mathclose", "mathpunct", "overbrace", "underbrace", "boxed"))...,
+)
+const _TEX_PLAIN_FONT_DECLARATIONS = Dict{String, Symbol}(
+	"rm" => :up, "sf" => :up, "tt" => :up, "it" => :it, "mit" => :math, "bf" => :bf, "bold" => :bf,
+)
 
 # Declarations and spacing/sizing commands with no plain-text equivalent.
 const _TEX_PLAIN_IGNORED = Set([
-	"rm", "it", "bf", "sf", "tt", "cal", "mit", "oldstyle", "scr", "frak", "bbFont", "bold",
+	keys(_TEX_PLAIN_FONT_DECLARATIONS)..., "cal", "oldstyle", "scr", "frak", "bbFont",
 	"displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", _MATHTEXT_SIZES...,
 	"limits", "nolimits", "displaylimits", "strut", "mathstrut", "relax", "nonumber", "notag",
 ])
@@ -1014,10 +1034,14 @@ const _TEX_PLAIN_BLACKBOARD = Dict{String, String}(
 	"R" => "ℝ", "N" => "ℕ", "Z" => "ℤ", "Q" => "ℚ", "C" => "ℂ", "P" => "ℙ", "H" => "ℍ",
 )
 
+# A position in the characters of a math segment and the font of the letters
+# there (`_tex_plain_styled`).
 mutable struct _TexPlainCursor
 	chars::Vector{Char}
 	pos::Int
+	font::Symbol
 end
+_TexPlainCursor(chars::Vector{Char}) = _TexPlainCursor(chars, 1, :math)
 
 _tex_plain_done(cur::_TexPlainCursor) = cur.pos > length(cur.chars)
 
@@ -1028,9 +1052,68 @@ function _tex_plain_skip_spaces!(cur::_TexPlainCursor)
 	return cur
 end
 
-function _tex_to_plain(tex::AbstractString)
-	cur = _TexPlainCursor(collect(tex), 1)
-	return _tex_plain_until!(cur, false)
+# TeX math as text with the tags plotly.js styles in SVG and in WebGL text:
+# `<sub>`, `<sup>`, `<i>` (TeX sets variables in italics) and `<b>`.
+_tex_to_plain(tex::AbstractString) = _tex_plain_tags(_tex_plain_until!(_TexPlainCursor(collect(tex)), false))
+
+# While a formula is converted, a mark before a character says that it is
+# italic or bold; `_tex_plain_tags` writes the tags at the end. The marks are
+# Unicode noncharacters, which a label never holds.
+const _TEX_PLAIN_ITALIC = '\ufdd0'
+const _TEX_PLAIN_BOLD = '\ufdd1'
+
+_tex_plain_is_mark(c::Char) = c == _TEX_PLAIN_ITALIC || c == _TEX_PLAIN_BOLD
+_tex_plain_is_combining(c::Char) = Base.Unicode.category_abbrev(c) == "Mn"
+
+# `text` in `font`: `:math` (italic letters, but upright capital Greek ones),
+# `:up` (upright), `:it` (italic letters and digits), `:bf` (bold) or `:bi`
+# (bold `:math`).
+function _tex_plain_styled(text::AbstractString, font::Symbol)
+	font === :up && return String(text)
+	out = IOBuffer()
+	for c in text
+		if !(isspace(c) || _tex_plain_is_combining(c))
+			(font === :bf || font === :bi) && print(out, _TEX_PLAIN_BOLD)
+			italic = font === :it ? (isletter(c) || isdigit(c)) :
+				font !== :bf && (c in 'a':'z' || c in 'A':'Z' || c in 'α':'ω' || c in "ϵϑϰϕϖϱıȷ")
+			italic && print(out, _TEX_PLAIN_ITALIC)
+		end
+		print(out, c)
+	end
+	return String(take!(out))
+end
+
+# `inner` used inside `outer`: bold type stays bold (`\bm{\mathrm{E}}`).
+_tex_plain_font(outer::Symbol, inner::Symbol) =
+	!(outer in (:bf, :bi)) ? inner : inner in (:up, :bf) ? :bf : :bi
+
+# The marks of `s` as tags around the runs of characters they style.
+function _tex_plain_tags(s::AbstractString)
+	out = IOBuffer()
+	bold = italic = false                    # the open tags, `<i>` inside `<b>`
+	next_bold = next_italic = false
+	for c in s
+		if c == _TEX_PLAIN_BOLD
+			next_bold = true
+			continue
+		elseif c == _TEX_PLAIN_ITALIC
+			next_italic = true
+			continue
+		elseif !_tex_plain_is_combining(c)       # an accent has the style of its letter
+			if (bold, italic) != (next_bold, next_italic)
+				italic && print(out, "</i>")
+				bold && !next_bold && print(out, "</b>")
+				!bold && next_bold && print(out, "<b>")
+				next_italic && print(out, "<i>")
+				bold, italic = next_bold, next_italic
+			end
+			next_bold = next_italic = false
+		end
+		print(out, c)
+	end
+	italic && print(out, "</i>")
+	bold && print(out, "</b>")
+	return String(take!(out))
 end
 
 function _tex_plain_char(c::Char)
@@ -1061,8 +1144,8 @@ const _TEX_PLAIN_SPACE_NAMES = Set(["quad", "qquad"])
 const _TEX_PLAIN_WHITESPACE = (' ', '\t', '\r', '\n')
 
 # Spacing class of the atom at the cursor: `:op` (operator, relation,
-# punctuation, named function), `:space` (a spacing command), `:none`
-# (nothing follows in this group), else `:ord`.
+# punctuation), `:name` (a named function), `:space` (a spacing command),
+# `:none` (nothing follows in this group), `:ignored` (prints nothing), else `:ord`.
 function _tex_plain_peek_class(cur::_TexPlainCursor)
 	_tex_plain_done(cur) && return :none
 	c = cur.chars[cur.pos]
@@ -1081,7 +1164,8 @@ function _tex_plain_peek_class(cur::_TexPlainCursor)
 		stop += 1
 	end
 	name = String(cur.chars[(cur.pos + 1):stop])
-	(name in _TEX_PLAIN_OPERATOR_NAMES || name in _TEX_PLAIN_FUNCTION_NAMES) && return :op
+	name in _TEX_PLAIN_OPERATOR_NAMES && return :op
+	(name in _TEX_PLAIN_FUNCTION_NAMES || name == "operatorname") && return :name
 	name in _TEX_PLAIN_SPACE_NAMES && return :space
 	name in _TEX_PLAIN_IGNORED && return :ignored
 	return :ord
@@ -1096,14 +1180,17 @@ function _tex_plain_whitespace!(out::IO, cur::_TexPlainCursor, prev::Symbol)
 	end
 	next = _tex_plain_peek_class(cur)
 	next === :ignored && return nothing                 # `\bf z`: decided before `z`
-	keep = (prev === :op || next === :op) && !(prev in (:none, :space)) && !(next in (:none, :space))
+	spaced = (:op, :name)
+	keep = (prev in spaced || next in spaced) && !(prev in (:none, :space)) && !(next in (:none, :space))
 	keep && print(out, ' ')
 	return nothing
 end
 
-# Convert until the end of input, or (in_group) until the closing `}`.
+# Convert until the end of input, or (in_group) until the closing `}`. A font
+# declaration (`\bf`) holds until there.
 function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 	out = IOBuffer()
+	font = cur.font
 	# Class of the last atom printed (`_tex_plain_peek_class`).
 	prev = :none
 	while !_tex_plain_done(cur)
@@ -1115,7 +1202,7 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 		class = _tex_plain_peek_class(cur)
 		if c == '}'
 			cur.pos += 1
-			in_group && return String(take!(out))
+			in_group && break
 			print(out, '}')   # a stray `}` is shown rather than dropped
 			prev = :ord
 		elseif c == '{'
@@ -1125,9 +1212,16 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 			isempty(group) || (prev = :ord)
 		elseif c == '^' || c == '_'
 			cur.pos += 1
+			arg = _tex_plain_arg!(cur)
 			tag = c == '^' ? "sup" : "sub"
-			print(out, "<", tag, ">", _tex_plain_arg!(cur), "</", tag, ">")
-			prev = :ord
+			if c == '^' && arg in ("∘", "′", "*")
+				print(out, arg == "∘" ? "°" : arg)          # raised already
+			else
+				print(out, "<", tag, ">", arg, "</", tag, ">")
+			end
+			# The scripts of an operator leave its spacing: `\log_{10} x`, `\sin^2\theta`.
+			prev === :name && print(out, _tex_plain_spaced(cur, ""))
+			prev in (:op, :name) || (prev = :ord)
 		elseif c == '\\'
 			text = _tex_plain_control!(cur)
 			print(out, text)
@@ -1138,33 +1232,40 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 			end
 		else
 			cur.pos += 1
-			print(out, _tex_plain_char(c))
+			print(out, _tex_plain_styled(_tex_plain_char(c), cur.font))
 			prev = class
 		end
 	end
+	cur.font = font
 	return String(take!(out))
 end
 
-# One macro argument: a braced group or a single token, converted.
-function _tex_plain_arg!(cur::_TexPlainCursor)
+# One macro argument in `font`: a braced group or a single token, converted.
+function _tex_plain_arg!(cur::_TexPlainCursor, font::Symbol = cur.font)
 	_tex_plain_skip_spaces!(cur)
 	_tex_plain_done(cur) && return ""
+	outer, cur.font = cur.font, font
 	c = cur.chars[cur.pos]
-	if c == '{'
+	text = if c == '{'
 		cur.pos += 1
-		return _tex_plain_until!(cur, true)
+		_tex_plain_until!(cur, true)
 	elseif c == '\\'
-		return _tex_plain_control!(cur)
+		_tex_plain_control!(cur)
+	else
+		cur.pos += 1
+		_tex_plain_styled(_tex_plain_char(c), font)
 	end
-	cur.pos += 1
-	return _tex_plain_char(c)
+	cur.font = outer
+	return text
 end
 
 # The argument of a text macro as MathJax prints it: braces only group, an
-# escaped character (`\%`) prints itself, `~` is a space and a macro is converted.
-function _tex_plain_text_arg!(cur::_TexPlainCursor)
+# escaped character (`\%`) prints itself, `~` is a space, `\(…\)` is math and
+# a macro is converted.
+function _tex_plain_text_arg!(cur::_TexPlainCursor, font::Symbol)
 	_tex_plain_skip_spaces!(cur)
 	_tex_plain_done(cur) && return ""
+	outer, cur.font = cur.font, font
 	out = IOBuffer()
 	depth = 0
 	while !_tex_plain_done(cur)
@@ -1172,19 +1273,26 @@ function _tex_plain_text_arg!(cur::_TexPlainCursor)
 		if c == '\\'
 			next = get(cur.chars, cur.pos + 1, '\\')
 			if next in "%#&_{}\$"
-				print(out, next)
+				print(out, _tex_plain_styled(string(next), font))
 				cur.pos += 2
-			elseif next in "()"
-				cur.pos += 2           # `\(…\)`: math inside text
+			elseif next == '('
+				start = cur.pos + 2
+				stop = findfirst(k -> cur.chars[k] == '\\' && get(cur.chars, k + 1, ' ') == ')', start:length(cur.chars))
+				last_math = stop === nothing ? length(cur.chars) : start + stop - 2
+				math = _TexPlainCursor(cur.chars[start:last_math], 1, _tex_plain_font(font, :math))
+				print(out, _tex_plain_until!(math, false))
+				cur.pos = last_math + 3
 			else
 				print(out, _tex_plain_control!(cur))
 			end
 		else
 			cur.pos += 1
-			c == '{' ? (depth += 1) : c == '}' ? (depth -= 1) : print(out, c == '~' ? ' ' : c)
+			c == '{' ? (depth += 1) : c == '}' ? (depth -= 1) :
+				print(out, _tex_plain_styled(string(c == '~' ? ' ' : c), font))
 		end
 		depth <= 0 && break
 	end
+	cur.font = outer
 	return String(take!(out))
 end
 
@@ -1222,9 +1330,42 @@ function _tex_plain_raw_arg!(cur::_TexPlainCursor)
 	return String(take!(out))
 end
 
-# Parenthesise a fraction/root operand unless it is a single "word" or number.
-_tex_plain_operand(s::AbstractString) =
-	occursin(r"^[\p{L}\p{M}\p{N}.]*$", s) ? String(s) : "(" * s * ")"
+# An operand of a fraction or root, in parentheses where it would be misread
+# without: a numerator that is not a product, a denominator or radicand of
+# several factors (`\frac{1}{2x}` is "1/(2x)"). A factor is a number, a word, a
+# letter with its accents and scripts, a differential (`\partial x`), or what
+# stands in bars or parentheses, each also under a root.
+const _TEX_PLAIN_SCRIPT = r"<(su[bp])>(?:(?!</?\1>).)*</\1>"s
+const _TEX_PLAIN_ONE_FACTOR = raw"[√∛∜]?(?:[\p{N}.]+|[\p{L}\p{M}]+|(?:\ufdd0?[∂∇Δδd])?\ufdd0?\p{L}\p{M}*|\|[^|]*\||‖[^‖]*‖|\([^()]*\))"
+const _TEX_PLAIN_FACTOR = Regex("^(?:$(_TEX_PLAIN_ONE_FACTOR))?\$")
+const _TEX_PLAIN_PRODUCT = Regex("^(?>$(_TEX_PLAIN_ONE_FACTOR)|[∂∇⋅×])*+\$")
+
+function _tex_plain_operand(s::AbstractString, single::Bool)
+	bare = replace(replace(s, _TEX_PLAIN_SCRIPT => ""), _TEX_PLAIN_BOLD => "")
+	return occursin(single ? _TEX_PLAIN_FACTOR : _TEX_PLAIN_PRODUCT, bare) ? String(s) : "(" * s * ")"
+end
+
+# `arg` under the accent `name`: on its letter, which scripts may follow
+# (`\hat{E_z}`), or, for a line over or under several, on every character.
+# Another accent over several letters has no plain form and is left out.
+function _tex_plain_accent(arg::AbstractString, name::String)
+	mark = _TEX_PLAIN_ACCENTS[name]
+	letters = count(c -> !(_tex_plain_is_mark(c) || _tex_plain_is_combining(c)), replace(arg, _TEX_PLAIN_SCRIPT => ""))
+	all = name in ("overline", "underline") || (name == "bar" && letters > 1)
+	(all || letters == 1) || return String(arg)
+	out = IOBuffer()
+	tag = done = false
+	for c in arg
+		print(out, c)
+		c == '<' && (tag = true)
+		if !(tag || done || _tex_plain_is_mark(c) || _tex_plain_is_combining(c))
+			print(out, mark)
+			done = !all
+		end
+		c == '>' && (tag = false)
+	end
+	return String(take!(out))
+end
 
 function _tex_plain_control!(cur::_TexPlainCursor)
 	n = length(cur.chars)
@@ -1233,7 +1374,7 @@ function _tex_plain_control!(cur::_TexPlainCursor)
 	c = cur.chars[cur.pos]
 	if !_mathtext_isletter(c)
 		cur.pos += 1
-		return get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c))
+		return _tex_plain_styled(get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c)), cur.font)
 	end
 	stop = cur.pos
 	while stop < n && _mathtext_isletter(cur.chars[stop + 1])
@@ -1244,19 +1385,32 @@ function _tex_plain_control!(cur::_TexPlainCursor)
 	return _tex_plain_macro!(cur, name)
 end
 
+# TeX separates an operator name from a following symbol (`\sin\theta`).
+function _tex_plain_spaced(cur::_TexPlainCursor, name::AbstractString)
+	next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
+	return (next == '\\' || _mathtext_isletter(next)) ? name * " " : String(name)
+end
+
 function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	symbol = get(_TEX_PLAIN_SYMBOLS, name, nothing)
-	symbol === nothing || return symbol
+	symbol === nothing || return _tex_plain_styled(symbol, cur.font)
+	upright = _tex_plain_font(cur.font, :up)
 	if name in _TEX_PLAIN_FUNCTION_NAMES
-		# TeX separates an operator name from a following symbol (`\sin\theta`).
-		next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
-		return (next == '\\' || _mathtext_isletter(next)) ? name * " " : name
-	end
-	name in _TEX_PLAIN_IGNORED && return ""
-	name in _TEX_PLAIN_FONT_MACROS && return _tex_plain_arg!(cur)
-	name in _MATHTEXT_TEXT_MACROS && return _tex_plain_text_arg!(cur)
-	if name == "mathbb"
-		arg = _tex_plain_arg!(cur)
+		return _tex_plain_spaced(cur, _tex_plain_styled(name, upright))
+	elseif haskey(_TEX_PLAIN_FONT_MACROS, name)
+		return _tex_plain_arg!(cur, _tex_plain_font(cur.font, _TEX_PLAIN_FONT_MACROS[name]))
+	elseif haskey(_TEX_PLAIN_FONT_DECLARATIONS, name)
+		cur.font = _TEX_PLAIN_FONT_DECLARATIONS[name]
+		return ""
+	elseif name in _TEX_PLAIN_IGNORED
+		return ""
+	elseif name in _MATHTEXT_TEXT_MACROS
+		return _tex_plain_text_arg!(cur, name == "textbf" ? :bf : name in ("textit", "textsl", "emph") ? _tex_plain_font(cur.font, :it) : upright)
+	elseif name == "operatorname"
+		!_tex_plain_done(cur) && cur.chars[cur.pos] == '*' && (cur.pos += 1)
+		return _tex_plain_spaced(cur, _tex_plain_arg!(cur, upright))
+	elseif name == "mathbb"
+		arg = _tex_plain_arg!(cur, :up)
 		return get(_TEX_PLAIN_BLACKBOARD, arg, arg)
 	elseif name in _TEX_PLAIN_DELIMITER_SIZES
 		_tex_plain_skip_spaces!(cur)
@@ -1264,28 +1418,22 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 		!_tex_plain_done(cur) && cur.chars[cur.pos] == '.' && (cur.pos += 1)
 		return ""
 	elseif haskey(_TEX_PLAIN_ACCENTS, name)
-		mark = _TEX_PLAIN_ACCENTS[name]
-		arg = _tex_plain_arg!(cur)
-		length(arg) == 1 && return arg * mark
-		if name in ("overline", "underline", "bar")
-			return join(string(ch, mark) for ch in arg)
-		end
-		return arg
+		return _tex_plain_accent(_tex_plain_arg!(cur), name)
 	elseif name in ("frac", "dfrac", "tfrac", "cfrac")
 		numerator = _tex_plain_arg!(cur)
 		denominator = _tex_plain_arg!(cur)
-		return _tex_plain_operand(numerator) * "/" * _tex_plain_operand(denominator)
+		return _tex_plain_operand(numerator, false) * "/" * _tex_plain_operand(denominator, true)
 	elseif name == "sqrt"
 		_tex_plain_skip_spaces!(cur)
 		index = ""
 		if !_tex_plain_done(cur) && cur.chars[cur.pos] == '['
 			close = findnext(==(']'), cur.chars, cur.pos)
 			if close !== nothing
-				index = _tex_to_plain(String(cur.chars[(cur.pos + 1):(close - 1)]))
+				index = _tex_plain_until!(_TexPlainCursor(cur.chars[(cur.pos + 1):(close - 1)], 1, cur.font), false)
 				cur.pos = close + 1
 			end
 		end
-		radicand = _tex_plain_operand(_tex_plain_arg!(cur))
+		radicand = _tex_plain_operand(_tex_plain_arg!(cur), true)
 		index == "3" && return "∛" * radicand
 		index == "4" && return "∜" * radicand
 		isempty(index) && return "√" * radicand
@@ -1312,6 +1460,7 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	end
 	# Unknown macro: shown as written, with its braced arguments, so nothing is
 	# silently lost.
+	_tex_plain_warn_unsupported(name)
 	out = IOBuffer()
 	print(out, '\\', name)
 	while !_tex_plain_done(cur) && cur.chars[cur.pos] == '{'
@@ -1319,4 +1468,20 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 		print(out, '{', _tex_plain_until!(cur, true), '}')
 	end
 	return String(take!(out))
+end
+
+# Macros reported as unsupported; each warns once per session.
+const _TEX_PLAIN_WARNED = Set{String}()
+const _TEX_PLAIN_WARNED_LOCK = ReentrantLock()
+
+function _tex_plain_warn_unsupported(name::String)
+	lock(_TEX_PLAIN_WARNED_LOCK) do
+		name in _TEX_PLAIN_WARNED && return true
+		push!(_TEX_PLAIN_WARNED, name)
+		return false
+	end && return nothing
+	@warn "plotly.js cannot typeset math in this text (3-D axis titles, tick labels and points; bar, slice, " *
+		"cell, node and shape labels): `\\$(name)` is shown as written. Supported there: Greek letters and " *
+		"common symbols, `_{…}`, `^{…}`, `\\mathbf`, `\\mathit`, `\\mathrm`, `\\text`, `\\frac`, `\\sqrt` and accents."
+	return nothing
 end

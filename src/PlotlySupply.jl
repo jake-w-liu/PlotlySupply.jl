@@ -24,6 +24,7 @@ re-exported.
 """
 module PlotlySupply
 
+using JSON: JSON
 using LazyArtifacts
 using Reexport
 @reexport using PlotlyBase

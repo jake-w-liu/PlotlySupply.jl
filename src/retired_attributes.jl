@@ -3,10 +3,10 @@
 # plotly.js 3 and 4 removed trace types and attributes that PlotlyBase still
 # exports or that callers still write: the Mapbox traces, `heatmapgl` and
 # `pointcloud`; a title given as a string (`Layout(title = "T", xaxis =
-# attr(title = "x"))`); and the flat title attributes (`titlefont`,
-# `titleside`, ...). plotly.js 4 ignores all of them without a message, so
-# every finalize first rewrites them to what replaced them
-# (`_fin_upgrade_retired!`, src/sci/finalize.jl).
+# attr(title = "x"))`); the flat title attributes (`titlefont`, `titleside`,
+# ...); and some spellings of country names. plotly.js 4 ignores all of them
+# without a message, so every finalize first rewrites them to what replaced
+# them (`_fin_upgrade_retired!`, src/sci/finalize.jl).
 
 # The replacements take the same attributes.
 const _RETIRED_TRACE_TYPES = Dict{String, String}(
@@ -22,6 +22,51 @@ _current_trace_type(type::AbstractString) = get(_RETIRED_TRACE_TYPES, type, Stri
 # The subplot ids `mapbox`, `mapbox2`, ... became `map`, `map2`, ...
 _current_subplot_id(id::AbstractString) =
 	startswith(id, "mapbox") ? string("map", SubString(id, ncodeunits("mapbox") + 1)) : String(id)
+
+# Country names that plotly.js 2 matched and plotly.js 4 does not, and "Republic
+# of the Congo", which it draws on the Democratic Republic, with names it knows.
+# They are spellings of the World Bank, the United Nations, Natural Earth and
+# the Johns Hopkins University; the keys are as `_country_key` writes them.
+const _RETIRED_COUNTRY_NAMES = Dict{String, String}(
+	"bosnia and herz" => "Bosnia and Herzegovina",
+	"central african rep" => "Central African Republic",
+	"china hong kong sar" => "Hong Kong",
+	"china hong kong special administrative region" => "Hong Kong",
+	"china macao sar" => "Macao",
+	"china macao special administrative region" => "Macao",
+	"china taiwan province of china" => "Taiwan",
+	"congo dem rep" => "Democratic Republic of the Congo",
+	"congo rep" => "Congo",
+	"congo republic of the" => "Congo",
+	"czech rep" => "Czechia",
+	"dominican rep" => "Dominican Republic",
+	"egypt arab rep" => "Egypt",
+	"eq guinea" => "Equatorial Guinea",
+	"falkland is" => "Falkland Islands",
+	"holy see vatican city state" => "Holy See",
+	"hong kong china" => "Hong Kong",
+	"hong kong sar china" => "Hong Kong",
+	"iran islamic rep" => "Iran",
+	"korea dem peoples rep" => "North Korea",
+	"korea dem rep" => "North Korea",
+	"korea rep" => "South Korea",
+	"lao pdr" => "Laos",
+	"libyan arab jamahiriya" => "Libya",
+	"macao sar china" => "Macao",
+	"micronesia fed sts" => "Micronesia",
+	"puerto rico us" => "Puerto Rico",
+	"republic of the congo" => "Congo",
+	"s sudan" => "South Sudan",
+	"solomon is" => "Solomon Islands",
+	"somalia fed rep" => "Somalia",
+	"taiwan china" => "Taiwan",
+	"taiwan*" => "Taiwan",
+	"venezuela rb" => "Venezuela",
+	"w sahara" => "Western Sahara",
+	"yemen rep" => "Yemen",
+)
+_country_key(name::AbstractString) = join(split(replace(lowercase(name), r"['\u2019]" => "", r"[.,()]" => " ")), ' ')
+_current_country_name(name) = name isa AbstractString ? get(_RETIRED_COUNTRY_NAMES, _country_key(name), name) : name
 
 const _RETIRED_TITLE_ATTRIBUTES = (
 	:titlefont => :font,
@@ -111,6 +156,15 @@ function _retired_trace_updates(fields::AbstractDict)
 		subplot isa Union{AbstractString, Symbol} && (updates[:subplot] = _current_subplot_id(String(subplot)))
 		# A point cloud has markers only.
 		String(type) == "pointcloud" && !haskey(fields, :mode) && (updates[:mode] = "markers")
+	end
+	if type isa Union{AbstractString, Symbol} && String(type) in ("choropleth", "scattergeo") &&
+			string(get(fields, :locationmode, "")) == "country names"
+		locations = get(fields, :locations, nothing)
+		if locations isa AbstractVector
+			current = map(_current_country_name, locations)
+			# `restyle!` takes an array of one value per trace.
+			isequal(current, locations) || (updates[:locations] = [current])
+		end
 	end
 	for path in _TITLED_TRACE_ENTRIES
 		container = fields

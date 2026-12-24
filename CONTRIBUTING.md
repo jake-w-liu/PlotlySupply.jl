@@ -21,7 +21,7 @@ If you have an idea for a new feature, please provide a clear and detailed expla
 
 ## Project Scope
 
-PlotlySupply.jl is a high-level plotting layer on top of [PlotlyBase.jl](https://github.com/sglyon/PlotlyBase.jl). It provides scientific 2D and 3D plot functions with a consistent API, renders and exports figures through its own [ElectronCall.jl](https://github.com/IanButterworth/ElectronCall.jl) desktop backend, and ships plotly.js 2.35.2 as a lazy artifact. It does not require PlotlyJS.jl or WebIO.jl.
+PlotlySupply.jl is a high-level plotting layer on top of [PlotlyBase.jl](https://github.com/sglyon/PlotlyBase.jl). It provides scientific 2D and 3D plot functions with a consistent API, renders and exports figures through its own [ElectronCall.jl](https://github.com/IanButterworth/ElectronCall.jl) desktop backend, and ships plotly.js 4.4.0 and MathJax 4.1.3 as lazy artifacts. It does not require PlotlyJS.jl or WebIO.jl.
 
 Contributions should align with this scope. We are particularly interested in:
 
@@ -52,30 +52,12 @@ The test suite opens real (hidden) Electron windows and exports images, so it ne
 - Headless Linux: run it inside a virtual X server, as CI does, e.g.
   `xvfb-run -a -s "-screen 0 1920x1080x24" julia --project -e 'using Pkg; Pkg.test()'`.
 
-Windows desktops without permission to create file symbolic links report those
-three fixture groups as skipped. Directory junctions and ordinary destination
-checks run in that session. CI requires the file-link checks on all three platforms.
+Run the whole suite with `julia --project -e 'using Pkg; Pkg.test()'` (or `julia --project=. test/runtests.jl`), and one file with e.g. `julia --project=. test/plot_types.jl`.
 
-Run the whole suite with `julia --project -e 'using Pkg; Pkg.test()'` (or `julia --project=. test/runtests.jl`).
-Every file in `test/` also runs on its own, e.g. `julia --project=. test/plot_types.jl`: it starts with `using Test` and `using PlotlySupply`, and a file that uses the shared fixtures in `test/testutils.jl` loads them with `isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")`.
-`test/runtests.jl` runs every `test/*.jl` file, so a new test file needs no registration: the files listed in `_TEST_FILES_RUN_FIRST` (`test/testutils.jl`) run first, then all others in name order. Packages a test file loads with `using` must be listed in `Project.toml` (`[deps]`, or `[extras]` plus `[targets]`), because `Pkg.test()` cannot load anything else. Assert the exception type a call throws (`@test_throws ArgumentError ...`), not `Exception`.
-The gallery dry run in `test/docs.jl` (it runs every `docs/gallery` script and takes several minutes) runs locally only when the environment variable `PLOTLYSUPPLY_TEST_GALLERY=1` is set, e.g. `PLOTLYSUPPLY_TEST_GALLERY=1 julia --project=. test/docs.jl`; without it that testset is skipped. CI always runs it (the workflow sets the variable). Set it before a pull request that changes plotting, layout or export code, or a gallery script.
-
-### Package defaults are guarded per test file
-
-The package has global defaults: the active style (`set_default_style!`), the default template, the default legend position and the mathtext settings (`set_default_mathtext!`). A test file that changes one of them and does not put it back changes what every later file of the full run measures, so the suite guards them: `test/runtests.jl` snapshots the four defaults (`_global_defaults_snapshot()` in `test/testutils.jl`) around every file and fails the file that leaves one changed, and a file run on its own is checked when its process ends (`julia --project=. test/<file>.jl` exits with status 1 and prints which defaults leaked). Change a default only inside `with_style(...) do ... end`, or restore it in a `try ... finally`:
-
-```julia
-old = get_default_legend_position()
-try
-    set_default_legend_position!(:bottom)
-    # ... assertions ...
-finally
-    set_default_legend_position!(old)
-end
-```
-
-A style you register by name with `register_style!` is not a default and need not be removed.
+- `test/runtests.jl` runs every `test/*.jl` file in name order and `docs.jl` last, so a new file needs no registration. A file loads the shared helpers of `test/testutils.jl` itself (see the first lines of any file). Packages a test loads must be listed in `Project.toml` (`[deps]`, or `[extras]` plus `[targets]`).
+- Keep the suite short. Test what a user sees or relies on, once, with the cheapest check that would fail: a value of the figure where that is enough, an export or a window only where the drawing itself is the point. Assert the exception type a call throws (`@test_throws ArgumentError ...`), not `Exception`.
+- `PLOTLYSUPPLY_TEST_GALLERY=1` makes `test/docs.jl` also run every code block of the documentation and every `docs/gallery` script, which takes several minutes. One CI job sets it. Set it yourself before a pull request that changes plotting, layout or export code, or a gallery script.
+- The package has global defaults: the active style (`set_default_style!`), the default template, the default legend position and the mathtext settings. A file that leaves one of them changed fails. Change a default inside `with_style(...) do ... end`, or restore it in a `try ... finally`.
 
 ### Publishing documentation and releases
 

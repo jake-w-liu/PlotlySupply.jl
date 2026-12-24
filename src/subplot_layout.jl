@@ -326,6 +326,10 @@ function _apply_subplot_shared_axes!(
 	return layout
 end
 
+# Font size (px) of the titles of a grid where the style sets none (that of
+# plotly.py's and PlotlyBase's `make_subplots`).
+const _SUBPLOT_TITLE_SIZE = 16
+
 function _subplot_title_text(value)
 	(value === nothing || ismissing(value) || value === false) &&
 		return nothing
@@ -384,7 +388,7 @@ function _append_subplot_title_annotation!(
 	end
 
 	annotation = attr(
-		font_size = 16,
+		font_size = _SUBPLOT_TITLE_SIZE,
 		showarrow = false,
 		text = text,
 		x = x,
@@ -462,8 +466,10 @@ function _subplot_row_column_title_target(layout::Layout, sp::Subplots, letter::
 		domain = (x = domain.x, y = _subplot_grid_band(sp, :y, index))
 		r == index || (suffix *= ":$(index)")
 	elseif letter === :x && spec.colspan > 1
+		# numbered for every column: the finalizer tells the titles of the
+		# columns under the cell from the title of a whole cell by it
 		domain = (x = _subplot_grid_band(sp, :x, index), y = domain.y)
-		c == index || (suffix *= ":$(index)")
+		suffix *= ":$(index)"
 	end
 	return (domain, "plotlysupply:title!:$(r):$(c):$(suffix)")
 end

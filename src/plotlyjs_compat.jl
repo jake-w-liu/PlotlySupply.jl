@@ -250,28 +250,28 @@ const _GenericTracePlot = Plot{<:AbstractVector{<:GenericTrace}}
 # them as gaps), as `savefig(...; format = "json")` writes it, where JSON.jl
 # alone raises on NaN/Inf. `kwargs` are JSON.jl's; the non-finite keywords may
 # be overridden. A window or grid serialises its plotly figure, not its fields.
-const _JSON_WRITE_KEYWORDS = Tuple(unique((:pretty, fieldnames(PlotlyBase.JSON.WriteOptions)...)))
+const _JSON_WRITE_KEYWORDS = Tuple(unique((:pretty, fieldnames(JSON.WriteOptions)...)))
 _check_json_keywords(kwargs) = _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
-function PlotlyBase.JSON.json(p::_GenericTracePlot; kwargs...)
+function JSON.json(p::_GenericTracePlot; kwargs...)
 	_check_json_keywords(kwargs)
-	return invoke(PlotlyBase.JSON.json, Tuple{Any}, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+	return invoke(JSON.json, Tuple{Any}, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
 end
-function PlotlyBase.JSON.json(io::IO, p::_GenericTracePlot; kwargs...)
+function JSON.json(io::IO, p::_GenericTracePlot; kwargs...)
 	_check_json_keywords(kwargs)
-	return invoke(PlotlyBase.JSON.json, Tuple{IO, Any}, io, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+	return invoke(JSON.json, Tuple{IO, Any}, io, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
 end
-PlotlyBase.JSON.json(fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
-	PlotlyBase.JSON.json(_plot_obj(fig); kwargs...)
-PlotlyBase.JSON.json(io::IO, fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
-	PlotlyBase.JSON.json(io, _plot_obj(fig); kwargs...)
-function PlotlyBase.JSON.json(fig::Union{_GenericTracePlot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
+JSON.json(fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	JSON.json(_plot_obj(fig); kwargs...)
+JSON.json(io::IO, fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	JSON.json(io, _plot_obj(fig); kwargs...)
+function JSON.json(fig::Union{_GenericTracePlot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
 	(indent isa Bool || indent < 0) && throw(ArgumentError(
 		"json: the indent must be a non-negative integer; got $(repr(indent)).",
 	))
 	haskey(kwargs, :pretty) && throw(ArgumentError(
 		"json: pass the indent positionally or as `pretty`, not both.",
 	))
-	return PlotlyBase.JSON.json(fig; pretty = Int(indent), kwargs...)
+	return JSON.json(fig; pretty = Int(indent), kwargs...)
 end
 
 # Plots built by PlotlySupply (and `Plot(...)` of generic traces) serialise
@@ -289,12 +289,90 @@ function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwa
 	savefig(filename, p; format = "json")
 	return p
 end
-Base.print(io::IO, p::_GenericTracePlot) = (PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
-# The displays below hand the figure to a stock plotly.js (Jupyter, VS Code,
-# Documenter): 3-D scenes framed for the patched label pads are framed again
-# for gl-axes's constants on a copy (`_s3_stock_copy`, O10).
+Base.print(io::IO, p::_GenericTracePlot) = (JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
+
+# `p` for a stock plotly.js (Jupyter, VS Code, Documenter, readers of a JSON
+# export), as a copy when something has to change: 3-D scenes are framed for its
+# fixed label distances (`_s3_stock_copy`), axes state what the patched copy
+# does by default (plotlyjs_compat_asset.jl: `secondary_ticks`,
+# `overflow_labels`), and colorbar tick labels hold no math, which a stock
+# plotly.js never finishes drawing (the page stays empty).
+function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
+	stock = _s3_stock_copy(p; size, pan)
+	layout_updates = Pair{Symbol, Any}[]
+	for (key, value) in p.layout.fields
+		_automatic_secondary_ticks(p.layout, key, value) && push!(layout_updates, Symbol(key, :_tickmode) => "auto")
+		_keeps_overflow_labels(p.layout, key, value) && push!(layout_updates, Symbol(key, :_ticklabeloverflow) => "allow")
+		startswith(String(key), "coloraxis") || continue
+		labels = _stock_bar_labels(_cmn_mapping_get(value, :colorbar))
+		labels === nothing || push!(layout_updates, Symbol(key, :_colorbar_ticktext) => labels)
+	end
+	trace_updates = Tuple{Int, Symbol, Any}[]
+	for (index, trace) in enumerate(p.data), path in ((:colorbar,), (:marker, :colorbar), (:line, :colorbar))
+		labels = _stock_bar_labels(foldl(_cmn_mapping_get, path; init = trace.fields))
+		labels === nothing || push!(trace_updates, (index, Symbol(join(path, "_"), :_ticktext), labels))
+	end
+	isempty(layout_updates) && isempty(trace_updates) && return stock
+	stock === p && (stock = Plot(copy(p.data), deepcopy(p.layout), p.frames; config = p.config))
+	for (name, value) in layout_updates
+		stock.layout[name] = value
+	end
+	for (index, name, labels) in trace_updates
+		stock.data[index] === p.data[index] &&
+			(stock.data[index] = _clone_trace_for_mutation(p.data[index], IdDict{Any, Any}()))
+		stock.data[index][name] = labels
+	end
+	return stock
+end
+
+# The tick labels of a colorbar with their math in Unicode; `nothing` when
+# they hold none.
+function _stock_bar_labels(bar)
+	labels = _cmn_mapping_get(bar, :ticktext)
+	labels isa AbstractVector || return nothing
+	has_math(label) = label isa AbstractString && occursin(_HTML_MATH_PATTERN, label)
+	any(has_math, labels) || return nothing
+	return map(labels) do label
+		has_math(label) || return label
+		try
+			return _math_to_plain(String(label))
+		catch err
+			err isa ArgumentError || rethrow()
+			return replace(label, '$' => "&#36;")      # TeX that cannot be read: its source
+		end
+	end
+end
+
+# Whether the margin grows to hold the tick labels of an axis (`automargin`),
+# so that none has to be left out at the edge of the page. Labels inside the
+# axes are left out past its ends, as plotly.js does by default.
+function _keeps_overflow_labels(layout::Layout, key::Symbol, axis)
+	occursin(r"^[xy]axis\d*$", String(key)) || return false
+	template_axis = _axes_template_entry(layout, startswith(String(key), "x") ? :xaxis : :yaxis)
+	value(name) = something(_cmn_mapping_get(axis, name), _cmn_mapping_get(template_axis, name), Some(nothing))
+	return value(:automargin) === true && value(:ticklabeloverflow) === nothing &&
+		!occursin("inside", string(value(:ticklabelposition)))
+end
+
+function _automatic_secondary_ticks(layout::Layout, key::Symbol, axis)
+	over = _cmn_mapping_get(axis, :overlaying)
+	over isa Union{AbstractString, Symbol} && occursin(r"^[xy]\d*$", String(over)) || return false
+	template_axis = _axes_template_entry(layout, startswith(String(key), "x") ? :xaxis : :yaxis)
+	return all((:tickmode, :tickvals, :dtick)) do name
+		_cmn_mapping_get(axis, name) === nothing && _cmn_mapping_get(template_axis, name) === nothing
+	end
+end
+
+# The figure a notebook shows: settled like an exported one (a `Plot` built by
+# hand is not, and may hold spellings plotly.js 4 no longer reads), for a stock
+# plotly.js.
+function _notebook_copy(p::Plot)
+	settled = _settled_commit_copy(p, p.data, p.layout)
+	return _stock_copy(settled === nothing ? p : settled)
+end
+
 Base.show(io::IO, ::MIME"application/vnd.plotly.v1+json", p::_GenericTracePlot) =
-	(PlotlyBase.JSON.json(io, _s3_stock_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
+	(JSON.json(io, _notebook_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
 
 # The lowered (plain Dict/Array) form of a figure part, with every non-finite
 # number replaced by `nothing` (JSON `null`, which plotly.js draws as a gap).
@@ -308,10 +386,10 @@ _symbol_fields(d::AbstractDict) = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in 
 
 # Notebooks, Documenter pages and VS Code show a figure through the text/html MIME
 # type. The output is a fragment that loads the plotly.js version of this package
-# from its CDN, once per page. It is the stock plotly.js, so 3-D scenes are framed
-# for it (`_s3_stock_copy`).
+# from its CDN, once per page. It is the stock plotly.js (`_stock_copy`). Every
+# show has its own div id, so a page can show one figure several times.
 function Base.show(io::IO, ::MIME"text/html", p::_GenericTracePlot)
-	figure = _html_figure(_s3_stock_copy(p))
+	figure = merge(_html_figure(_notebook_copy(p)), (divid = string(PlotlyBase.uuid4()),))
 	figure.config[:showSendToCloud] = false
 	print(io, """
 $(_html_figure_div(figure))
@@ -362,30 +440,35 @@ struct _PreparedRendererExport
 	# Some text may hold math (a `\$...\$` pair): the export window loads
 	# MathJax before drawing it.
 	math::Bool
+	# Some trace names countries or states, which plotly.js looks up.
+	places::Bool
 end
 
 _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, options::_ExportOptions) =
 	_PreparedRendererExport(
 		data_js, layout_js, config_js, options,
 		occursin(_HTML_MATH_PATTERN, layout_js) || occursin(_HTML_MATH_PATTERN, data_js),
+		occursin(r"\"(?:country names|USA-states)\"", data_js),
 	)
 
 # The lines of a draw script that load MathJax (once per window) before a figure
 # with math is drawn (`_MATHJAX_LOADER_JS`). What went wrong is recorded in the
-# page for `_EXPORT_MATHJAX_RESULT_JS`.
+# page for `_EXPORT_NOTES_JS`.
 _export_mathjax_js(prepared::_PreparedRendererExport) = prepared.math ? """
     window.__plotlysupplyTexErrors.length = 0;
     if (!(await window.__plotlysupplyLoadMathJax($(_mathjax_local_settings_js())))) window.__plotlysupplyMathJaxFailed = true;
 """ : ""
 
-# Whether MathJax was loaded for every draw of the export just captured, and the
-# TeX it could not parse (`[source, message]` pairs). The record is cleared for
-# the next export.
-const _EXPORT_MATHJAX_RESULT_JS = """
+# What went wrong while the export just captured was drawn: whether MathJax was
+# loaded for every draw, the TeX it could not parse (`[source, message]` pairs),
+# and the names of places plotly.js does not know (patches `unknown_country`,
+# `unknown_state`). The record is cleared for the next export.
+const _EXPORT_NOTES_JS = """
 (function () {
-  const loaded = window.__plotlysupplyMathJaxFailed !== true;
+  const loaded = window.__plotlysupplyMathJaxFailed !== true, places = window.__plotlysupplyUnknownPlaces;
   window.__plotlysupplyMathJaxFailed = false;
-  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0)};
+  delete window.__plotlysupplyUnknownPlaces;
+  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0), places: places ? Array.from(places.keys()) : []};
 })()
 """
 
@@ -393,9 +476,9 @@ const _EXPORT_MATHJAX_RESULT_JS = """
 # run of failures, and an export that typesets its math again ends the run.
 const _EXPORT_MATHJAX_FAILING = Threads.Atomic{Bool}(false)
 
-function _note_mathjax_result(result)
+function _note_export(prepared::_PreparedRendererExport, result)
 	if result["loaded"] === true
-		_EXPORT_MATHJAX_FAILING[] = false
+		prepared.math && (_EXPORT_MATHJAX_FAILING[] = false)
 	elseif !Threads.atomic_xchg!(_EXPORT_MATHJAX_FAILING, true)
 		@warn "savefig: MathJax $(_MATHJAX_VERSION) could not be loaded, so the math (`\$...\$`) of the " *
 			"figure is drawn as TeX source. The next export with math tries again."
@@ -403,6 +486,9 @@ function _note_mathjax_result(result)
 	for (tex, message) in unique(Tuple(String.(pair)) for pair in result["errors"])
 		@warn "savefig: MathJax could not typeset a label, so its TeX source is drawn: $message" label = "\$$tex\$"
 	end
+	places = String.(result["places"])
+	isempty(places) || @warn "savefig: plotly.js does not know these locations, so nothing is drawn for them: " *
+		join(places, "; ")
 	return nothing
 end
 
@@ -696,6 +782,7 @@ function _export_source(p::Plot, options::_ExportOptions; pan::Bool = true)
 	tight_layout!(export_copy)
 	_finalize_figure!(export_copy; size = (options.width, options.height))
 	_s3_refit_scenes!(export_copy, p, (options.width, options.height); pan = pan)
+	pan && _fin_warn_crowded(export_copy, (options.width, options.height))
 	return export_copy
 end
 
@@ -806,7 +893,7 @@ end
 # A large dense numeric array (a 2000 x 2000 heatmap is 4 million numbers) costs
 # far more as JSON text than as bytes: about 19 characters per number against
 # 10.7 for base64 of a Float64, and the export window has to parse every digit.
-# plotly.js (2.28 and later; the bundled one is 2.35) reads a data array given
+# plotly.js (2.28 and later) reads a data array given
 # as `{dtype, bdata, shape}`, so the arrays that carry the data of a trace are
 # sent that way once they have `_EXPORT_TYPED_ARRAY_MIN` elements. Smaller
 # arrays, other attributes and other element types (Int64, dates, strings, ...:
@@ -822,7 +909,7 @@ struct _TypedArrayPayload
 	shape::Union{Nothing,String}
 end
 
-function PlotlyBase.JSON.lower(payload::_TypedArrayPayload)
+function JSON.lower(payload::_TypedArrayPayload)
 	out = Dict{String,Any}("dtype" => payload.dtype, "bdata" => payload.bdata)
 	payload.shape === nothing || (out["shape"] = payload.shape)
 	return out
@@ -884,8 +971,8 @@ function _prepare_renderer_export(
 )
 	resolved = options === nothing ? _normalize_export_options(p, kwargs) : options
 	figure = source === nothing ? _export_source(p, resolved) : source
-	data = Any[PlotlyBase.JSON.lower(trace) for trace in figure.data]
-	layout = PlotlyBase.JSON.lower(figure.layout)
+	data = Any[JSON.lower(trace) for trace in figure.data]
+	layout = JSON.lower(figure.layout)
 	resolved.background === nothing ||
 		_apply_export_background!(layout, data, resolved.background)
 	resolved.deterministic && _assign_export_uids!(data)
@@ -989,7 +1076,7 @@ end
 # "</script>", "<!--" or "<script" and change how the HTML parser ends the
 # block. U+2028/U+2029 are escaped for pre-ES2019 JavaScript parsers.
 function _json_html(x)
-	json = PlotlyBase.JSON.json(x; _JSON_NONFINITE_AS_NULL...)
+	json = JSON.json(x; _JSON_NONFINITE_AS_NULL...)
 	return replace(
 		json,
 		"<" => "\\u003c",
@@ -1068,7 +1155,7 @@ end
 
 # The parts of a figure that an HTML page draws.
 function _html_figure(p::Plot; background::Union{Nothing,String} = nothing)
-	lowered = PlotlyBase.JSON.lower(p)
+	lowered = JSON.lower(p)
 	config = Dict{Symbol,Any}(pairs(lowered[:config]))
 	get!(config, :responsive, true)
 	background === nothing || _apply_export_background!(lowered[:layout], lowered[:data], background)
@@ -1118,11 +1205,11 @@ end
 
 function _savefig_json(io::IO, p::Plot; background::Union{Nothing,String} = nothing)
 	if background === nothing
-		PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...)
+		JSON.json(io, p; _JSON_NONFINITE_AS_NULL...)
 	else
-		lowered = PlotlyBase.JSON.lower(p)
+		lowered = JSON.lower(p)
 		_apply_export_background!(lowered[:layout], lowered[:data], background)
-		PlotlyBase.JSON.json(io, lowered; _JSON_NONFINITE_AS_NULL...)
+		JSON.json(io, lowered; _JSON_NONFINITE_AS_NULL...)
 	end
 	return nothing
 end
@@ -1134,9 +1221,9 @@ function _document_bytes(fmt::String, prepared::_PreparedDocumentExport)
 		_savefig_html(buffer, prepared.plot; background = background)
 	else
 		# A JSON document is drawn by whatever plotly.js reads it, most often a
-		# stock one: its scenes are framed for gl-axes's constant pads (O10).
+		# stock one.
 		options = prepared.options
-		stock = _s3_stock_copy(prepared.plot; size = (options.width, options.height), pan = false)
+		stock = _stock_copy(prepared.plot; size = (options.width, options.height), pan = false)
 		_savefig_json(buffer, stock; background = background)
 	end
 	return take!(buffer)
@@ -2255,8 +2342,8 @@ function _capture_renderer_outputs(
 		urls[fmt] = _capture_image_data_url(ec, win, divid, prepared, fmt)
 	end
 	captures = Pair{String,_CapturedPDF}[]
-	# What MathJax made of the figure's math (`nothing`: it has none).
-	math = nothing
+	# What went wrong (`_EXPORT_NOTES_JS`; `nothing`: nothing can have).
+	notes = nothing
 	try
 		for fmt in pdf_formats
 			job_id = _next_pdf_job_id_locked!(state)
@@ -2273,12 +2360,12 @@ function _capture_renderer_outputs(
 			)
 			push!(captures, fmt => captured)
 		end
-		prepared.math && (math = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS))
+		(prepared.math || prepared.places) && (notes = _ec_run(ec, win, _EXPORT_NOTES_JS))
 	catch
 		_discard_captured_pdfs(captures)
 		rethrow()
 	end
-	return (urls, captures, math)
+	return (urls, captures, notes)
 end
 
 # Remove the private directories of captures that will not be consumed.
@@ -2320,7 +2407,7 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	urls, captures, math = _with_export_window(
+	urls, captures, notes = _with_export_window(
 		state;
 		ec = ec,
 		timeout_s = options.timeout,
@@ -2367,7 +2454,7 @@ function _export_outputs(
 			rethrow()
 		end
 	end
-	math === nothing || _note_mathjax_result(math)
+	notes === nothing || _note_export(renderer, notes)
 
 	for (index, (fmt, captured)) in enumerate(captures)
 		try
@@ -3246,23 +3333,14 @@ for f in (:add_hrect!, :add_hline!, :add_vrect!, :add_vline!, :add_shape!, :add_
 	end
 end
 
-# The attributes of a layout shape in the bundled plotly.js 2.35.2
-# (`Plotly.PlotSchema.get().layout.layoutAttributes.shapes.items.shape`,
-# without its `editType` bookkeeping entry).
-const _PLOTLY_SHAPE_ATTRIBUTES = (
-	:editable, :fillcolor, :fillrule, :label, :layer, :legend, :legendgroup,
-	:legendgrouptitle, :legendrank, :legendwidth, :line, :name, :opacity, :path,
-	:showlegend, :templateitemname, :type, :visible, :x0, :x0shift, :x1, :x1shift,
-	:xanchor, :xref, :xsizemode, :y0, :y0shift, :y1, :y1shift, :yanchor, :yref,
-	:ysizemode,
-)
 # What the recession table and the target axes decide for every band.
 const _RECESSION_BAND_GEOMETRY = (:type, :path, :x0, :x1, :y0, :y1, :xref, :yref)
 
 # ── Layout shape and image attributes: names and values ──────────────
-# The schema of the bundled plotly.js 2.35.2 (`Plotly.PlotSchema.get().layout.
+# The schema of the bundled plotly.js (`Plotly.PlotSchema.get().layout.
 # layoutAttributes.shapes.items.shape` and `.images.items.image`, without the
-# `editType`/`role` bookkeeping entries): each attribute maps to the kind of
+# `editType`/`role` bookkeeping entries; the names are compared with it by
+# test/export.jl): each attribute maps to the kind of
 # value it takes, a tuple of its enumerated values, or the schema of a nested
 # object. plotly.js silently ignores an unknown name and drops an invalid
 # value (or draws its default), so a typo would do nothing (D5): every

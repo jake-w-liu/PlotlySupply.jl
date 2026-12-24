@@ -31,213 +31,19 @@ const _SCI_SCENE3D_MUTATORS = (
 # <br> and neither typesets MathJax nor decodes HTML entities, so TeX inside
 # `$…$` is converted here to those tags and Unicode.
 
-const _LABEL3D_BOLD_MATH_MACROS = Set(["mathbf", "boldsymbol", "bm", "pmb"])
-const _LABEL3D_BOLD_TEXT_MACROS = Set(["textbf"])
-const _LABEL3D_ITALIC_MATH_MACROS = Set(["mathit"])
-const _LABEL3D_ITALIC_TEXT_MACROS = Set(["textit", "emph"])
-
-# Names of unsupported macros that have already produced a warning, so each
-# one warns once per session.
-const _LABEL3D_WARNED = Set{String}()
-const _LABEL3D_WARNED_LOCK = ReentrantLock()
-
-function _label3d_warn_unsupported(name::String)
-	first_time = lock(_LABEL3D_WARNED_LOCK) do
-		name in _LABEL3D_WARNED && return false
-		push!(_LABEL3D_WARNED, name)
-		return true
-	end
-	first_time && @warn(
-		"3-D scene text is drawn by WebGL, which cannot typeset TeX: `\\$(name)` " *
-		"is shown as written. Supported in 3-D axis titles, tick labels and " *
-		"scatter3d text: Greek letters and common symbols, `_{…}`, `^{…}`, " *
-		"`\\mathbf`/`\\textbf` (bold), `\\mathit`/`\\textit` (italic), " *
-		"`\\mathrm`/`\\text` (upright), `\\frac`, `\\sqrt` and accents.",
-	)
-	return nothing
-end
-
 """
 	_label3d(s::AbstractString) -> String
 
 Label text for WebGL-drawn 3-D text (scene axis titles, scene tick labels and
-scatter3d point text). Text outside `\$…\$` is kept (`\\\$` gives a literal
-dollar, newlines become `<br>`). Inside math: `\\mathbf{x}`/`\\textbf{x}` →
-`<b>x</b>`, `\\mathit`/`\\textit` → `<i>…</i>`, `_{…}`/`_x` → `<sub>`,
-`^{…}` → `<sup>`, Greek letters and common symbols → Unicode, `\\mathrm`,
-`\\text` and the other font macros are unwrapped, `\\frac{a}{b}` → `a/b`,
-`\\sqrt{x}` → `√x`. An unsupported macro is shown as written and warns once
-per macro name. With mathtext disabled (`set_default_mathtext!(false)`) the
-text is used literally.
+scatter3d point text): `_label_plain`, but a dollar sign is written as itself,
+because WebGL text knows no entities. With mathtext disabled
+(`set_default_mathtext!(false)`) the text is used literally.
 """
 function _label3d(s::AbstractString)::String
 	str = String(s)::String    # typed, as in `_label_plain` (no dynamic `isvalid`)
-	isempty(str) && return str
 	_MATHTEXT_SETTINGS[].enabled || return _mathtext_newlines_to_br(str)
 	isvalid(str) || throw(_mathtext_invalid_utf8(str))
-	segments = _mathtext_segments(collect(str), str)
-	out = IOBuffer()
-	for (kind, content) in segments
-		if kind === :text
-			print(out, _mathtext_plain(collect(content); dollar = "\$"))
-		else
-			cur = _TexPlainCursor(collect(content), 1)
-			print(out, _label3d_until!(cur, false))
-		end
-	end
-	return _mathtext_newlines_to_br(String(take!(out)))
-end
-
-function _label3d_until!(cur::_TexPlainCursor, in_group::Bool)
-	out = IOBuffer()
-	# v7 tm-tex-plain-spaces: TeX source spaces as `_tex_plain_until!` keeps
-	# them (`\Delta T` is "ΔT"); `prev` is the class of the last atom printed.
-	prev = :none
-	while !_tex_plain_done(cur)
-		c = cur.chars[cur.pos]
-		if c in _TEX_PLAIN_WHITESPACE
-			_tex_plain_whitespace!(out, cur, prev)
-			continue
-		end
-		class = _tex_plain_peek_class(cur)
-		if c == '}'
-			cur.pos += 1
-			in_group && return String(take!(out))
-			print(out, '}')
-			prev = :ord
-		elseif c == '{'
-			cur.pos += 1
-			group = _label3d_until!(cur, true)
-			print(out, group)
-			isempty(group) || (prev = :ord)
-		elseif c == '^' || c == '_'
-			cur.pos += 1
-			tag = c == '^' ? "sup" : "sub"
-			print(out, "<", tag, ">", _label3d_arg!(cur), "</", tag, ">")
-			prev = :ord
-		elseif c == '\\'
-			text = _label3d_control!(cur)
-			print(out, text)
-			if class === :none
-				prev = :none
-			elseif class !== :ignored && !isempty(text)
-				prev = class
-			end
-		else
-			cur.pos += 1
-			print(out, _tex_plain_char(c))
-			prev = class
-		end
-	end
-	return String(take!(out))
-end
-
-function _label3d_arg!(cur::_TexPlainCursor)
-	_tex_plain_skip_spaces!(cur)
-	_tex_plain_done(cur) && return ""
-	c = cur.chars[cur.pos]
-	if c == '{'
-		cur.pos += 1
-		return _label3d_until!(cur, true)
-	elseif c == '\\'
-		return _label3d_control!(cur)
-	end
-	cur.pos += 1
-	return _tex_plain_char(c)
-end
-
-function _label3d_control!(cur::_TexPlainCursor)
-	n = length(cur.chars)
-	cur.pos += 1
-	cur.pos > n && return "\\"
-	c = cur.chars[cur.pos]
-	if !_mathtext_isletter(c)
-		cur.pos += 1
-		return get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c))
-	end
-	stop = cur.pos
-	while stop < n && _mathtext_isletter(cur.chars[stop + 1])
-		stop += 1
-	end
-	name = String(cur.chars[cur.pos:stop])
-	cur.pos = stop + 1
-	return _label3d_macro!(cur, name)
-end
-
-function _label3d_macro!(cur::_TexPlainCursor, name::String)
-	symbol = get(_TEX_PLAIN_SYMBOLS, name, nothing)
-	symbol === nothing || return symbol
-	if name in _TEX_PLAIN_FUNCTION_NAMES
-		next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
-		return (next == '\\' || _mathtext_isletter(next)) ? name * " " : name
-	end
-	name in _TEX_PLAIN_IGNORED && return ""
-	name in _LABEL3D_BOLD_MATH_MACROS && return "<b>" * _label3d_arg!(cur) * "</b>"
-	name in _LABEL3D_BOLD_TEXT_MACROS && return "<b>" * _tex_plain_text_arg!(cur) * "</b>"
-	name in _LABEL3D_ITALIC_MATH_MACROS && return "<i>" * _label3d_arg!(cur) * "</i>"
-	name in _LABEL3D_ITALIC_TEXT_MACROS && return "<i>" * _tex_plain_text_arg!(cur) * "</i>"
-	name in _TEX_PLAIN_FONT_MACROS && return _label3d_arg!(cur)
-	name in _MATHTEXT_TEXT_MACROS && return _tex_plain_text_arg!(cur)
-	if name == "mathbb"
-		arg = _label3d_arg!(cur)
-		return get(_TEX_PLAIN_BLACKBOARD, arg, arg)
-	elseif name in _TEX_PLAIN_DELIMITER_SIZES
-		_tex_plain_skip_spaces!(cur)
-		!_tex_plain_done(cur) && cur.chars[cur.pos] == '.' && (cur.pos += 1)
-		return ""
-	elseif haskey(_TEX_PLAIN_ACCENTS, name)
-		mark = _TEX_PLAIN_ACCENTS[name]
-		arg = _label3d_arg!(cur)
-		length(arg) == 1 && return arg * mark
-		name in ("overline", "underline", "bar") && return join(string(ch, mark) for ch in arg)
-		return arg
-	elseif name in ("frac", "dfrac", "tfrac", "cfrac")
-		numerator = _label3d_arg!(cur)
-		denominator = _label3d_arg!(cur)
-		return _tex_plain_operand(numerator) * "/" * _tex_plain_operand(denominator)
-	elseif name == "sqrt"
-		_tex_plain_skip_spaces!(cur)
-		index = ""
-		if !_tex_plain_done(cur) && cur.chars[cur.pos] == '['
-			close = findnext(==(']'), cur.chars, cur.pos)
-			if close !== nothing
-				inner = _TexPlainCursor(cur.chars[(cur.pos + 1):(close - 1)], 1)
-				index = _label3d_until!(inner, false)
-				cur.pos = close + 1
-			end
-		end
-		radicand = _tex_plain_operand(_label3d_arg!(cur))
-		index == "3" && return "∛" * radicand
-		index == "4" && return "∜" * radicand
-		isempty(index) && return "√" * radicand
-		return "<sup>" * index * "</sup>√" * radicand
-	elseif name == "not"
-		return _label3d_arg!(cur) * "̸"
-	elseif name in ("color", "label", "phantom", "hphantom", "vphantom", "tag", "end")
-		_tex_plain_raw_arg!(cur)
-		return ""
-	elseif name == "textcolor"
-		_tex_plain_raw_arg!(cur)
-		return _label3d_arg!(cur)
-	elseif name == "begin"
-		environment = _tex_plain_raw_arg!(cur)
-		environment in ("array", "tabular") && _tex_plain_raw_arg!(cur)
-		return ""
-	elseif name == "unicode"
-		arg = strip(_tex_plain_raw_arg!(cur))
-		code = (startswith(arg, "x") || startswith(arg, "X")) ?
-			tryparse(UInt32, arg[2:end]; base = 16) : tryparse(UInt32, arg; base = 10)
-		(code !== nothing && code != 0 && isvalid(Char, code)) && return string(Char(code))
-		return "\\unicode{" * arg * "}"
-	end
-	_label3d_warn_unsupported(name)
-	out = IOBuffer()
-	print(out, '\\', name)
-	while !_tex_plain_done(cur) && cur.chars[cur.pos] == '{'
-		cur.pos += 1
-		print(out, '{', _label3d_until!(cur, true), '}')
-	end
-	return String(take!(out))
+	return _math_to_plain(str; dollar = "\$")
 end
 
 #endregion
@@ -806,7 +612,7 @@ end
 # function-specific parts are raw strings, so `$…$` and TeX macros in them
 # need no escaping.
 
-const _S3_TEXT3D_DOC = raw"""Scene axis titles and tick labels are drawn by WebGL, which cannot typeset TeX: `$…$` is converted to Unicode and `<b>`/`<i>`/`<sub>`/`<sup>` (`$x_1$` gives x with a subscript 1, `$\mathbf{b}$` a bold b, `$\lambda^2$` λ with a superscript 2, `$\alpha$` α); an unsupported macro is shown as written and warns once."""
+const _S3_TEXT3D_DOC = raw"""Scene axis titles and tick labels are drawn by WebGL, which cannot typeset TeX: `$…$` is converted to Unicode and `<b>`/`<i>`/`<sub>`/`<sup>` (`$x_1$` gives an italic x with a subscript 1, `$\mathbf{b}$` a bold b, `$\lambda^2$` an italic λ with a superscript 2); an unsupported macro is shown as written and warns once."""
 
 const _S3_FRAMING_DOC = raw"""plotly.js sizes an "auto"/"data" scene by the extent of its data and ignores explicit axis ranges, so a scene with a range is written as `aspectmode = "manual"` with the proportions of the axis spans: equal units for "data", and for "auto" the same unless one span exceeds four times another (then a cube). Ratios pinned this way (other than a cube) are updated when later 3-D calls add data. A perspective scene without a camera gets plotly's default camera direction at the automatic distance of [`view!`](@ref), which fits the scene box with its tick labels and axis titles into its viewport (the figure size, else the style's default figure size, and the cell domain); later PlotlySupply calls and `savefig` keep such an automatic camera up to date. In a subplot cell, axes with automatic ticks get a tick count that suits the cell size, and scene tick labels are drawn at the requested font size (see [`view!`](@ref)). The framing also keeps the labels clear of each other: the offsets of tick labels and axis titles from the box (constants of plotly.js, which PlotlySupply's Plotly.js asset reads per scene from `layout.meta`) are pulled in as far as the labels stay apart; when the axis titles of a scene still cannot be kept apart, PlotlySupply draws them itself as paper annotations named `plotlysupply:scene3d:<scene>:title:<x|y|z>` along the projected axes (wrapped at a space or set smaller if need be; the scene's own title then holds a blank and its text is kept in the scene's `plotlysupply` record), and the end tick labels of two axes that meet at a box corner and overlap there are resolved by dropping one end tick of one axis (its tick values are written, recorded, and derived again after every change; ticks you place yourself are never touched). A scene whose camera you set before it was ever framed, an orthographic view, or a figure rendered by a Plotly.js without PlotlySupply's patch, keeps plotly.js's own offsets and titles; a `distance` passed to `view!` after the automatic framing moves the camera only, and the offsets that framing wrote stay."""
 
@@ -1004,9 +810,7 @@ function _s3_color_spec(
 	# already plotly HTML.
 	ticktext = res.ticktext
 	if colorbar_ticklabels !== nothing && ticktext !== nothing
-		# math as Unicode with <sup>/<sub>: plotly.js 2.35.2 never finishes
-		# MathJax colorbar tick labels
-		ticktext = String[_label_plain(label) for label in ticktext]
+		ticktext = String[_label_or_plain(label) for label in ticktext]
 	end
 	colorbar = _colorbar_attr(ticks = res.tickvals, ticklabels = ticktext, who = who)
 	if title !== nothing
@@ -1453,7 +1257,7 @@ function _s3_colorbar_right_margin(p::Plot, W::Float64, left::Float64, right::Fl
 end
 
 # The tick step plotly.js's automatic linear ticks use for `count` ticks over
-# `span` (axes.autoTicks with Lib.roundUp, plotly.js 2.35.2): the power of ten
+# `span` (axes.autoTicks with Lib.roundUp, plotly.js): the power of ten
 # b at or below span/count (floor of log(·)/LN10, as plotly computes it) times
 # the first of 2, 5 and 10 strictly above span/count/b, so 2 gives 5 and 1
 # gives 2.
@@ -1657,7 +1461,7 @@ end
 # The box plotly.js draws for a scene in aspect mode `mode` ("auto" or
 # "data"): the data extents (1 for a single value) divided by their geometric
 # mean over the axes of the same type, with "auto" falling back to the cube
-# when one exceeds four times another (gl3d scene layout, plotly.js 2.35.2).
+# when one exceeds four times another (gl3d scene layout, plotly.js).
 # `nothing` when the data cannot tell.
 function _s3_data_box(p::Plot, scenekey::Symbol, mode::AbstractString)
 	scene = get(p.layout.fields, scenekey, nothing)
@@ -1772,7 +1576,7 @@ end
 
 # ── Tick labels and axis titles of an exported scene ─────────────────────────
 #
-# gl-axes (bundled plotly.js 2.35.2: `axes.draw`, `getCubeProperties` and the
+# gl-axes (bundled plotly.js: `axes.draw`, `getCubeProperties` and the
 # text shader) draws each axis's tick labels and title along one edge of the
 # scene box, chosen from the view, and pushes them out of the box along the
 # edge's minor direction: by the tick length of the axis it moves along when
@@ -1809,7 +1613,7 @@ const _S3_LABEL_MARGIN_PX = 2.0
 # ── Label pads ───────────────────────────────────────────────────────────────
 #
 # gl-axes pushes tick labels out of the box by `tickPad` and axis titles by a
-# further `labelPad` (module constants 18 and 30 in plotly.js 2.35.2, which no
+# further `labelPad` (module constants 18 and 30 in plotly.js, which no
 # layout attribute reaches). The Plotly.js asset PlotlySupply renders with
 # (`src/plotlyjs_compat_asset.jl`) reads them per scene from
 # `layout.meta["plotlysupply:gl3d"][scene key] = [tickPad, labelPad]`, so a
@@ -1828,7 +1632,7 @@ const _S3_STOCK_PADS = Base.ScopedValues.ScopedValue{Bool}(false)
 `p` as a Plotly.js without PlotlySupply's patch draws it cleanly: the
 figures the text/html and `application/vnd.plotly.v1+json` displays
 (notebooks, VS Code, Documenter pages) and `savefig(...; format = "json")`
-hand to the stock plotly.js 2.35.2 (O10). Such a renderer ignores the label
+hand to the stock plotly.js (O10). Such a renderer ignores the label
 pads recorded in `layout.meta["plotlysupply:gl3d"]` and draws gl-axes's
 constants, so a scene framed for compact pads loses axis titles past its
 viewport (the z title of an `:ieee` surface, the titles of a 1x3 scene
@@ -1995,7 +1799,7 @@ _s3_js_length(text::AbstractString) =
 # Characters of plotly.js's tick label for `value` on a linear axis with tick
 # step `step` (an upper bound: plotly drops trailing zeros), with exponent
 # format `format` on an axis whose range ends at most `top` from 0 and
-# `minexponent` (plotly.js 2.35.2 axes.js autoTickRound: the exponent
+# `minexponent` (plotly.js axes.js autoTickRound: the exponent
 # e = floor(log10(top) + 0.01) is factored out of every label of the axis once
 # |e| > minexponent). Without an exponent: sign, integer digits and as many
 # decimals as the step needs. With one: "power" writes the mantissa then
@@ -3099,7 +2903,7 @@ end
 # plotly.js gives a 3-D axis with automatic ticks `nticks || clamp(L / 40, 4, 9)`
 # ticks, where L is the axis length in pixels it computes from the size of the
 # whole figure canvas (gl3d tick_marks and gl-axes pixel range, plotly.js
-# 2.35.2). A scene in a subplot cell is much smaller than that canvas, so its
+#). A scene in a subplot cell is much smaller than that canvas, so its
 # short edges get four to nine labels that overlap. A scene whose domain is
 # smaller than the plot area therefore gets nticks = clamp(floor(L / 40), 2, 9)
 # per axis from the axis's projected length L in its own viewport (the

@@ -37,7 +37,7 @@ end
 # "</script", "</SCRIPT", "</Style") can break out of the inline <script> block.
 # In a JS string literal "\/" decodes back to "/", so JSON semantics are intact.
 # Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
-_json_js(x) = replace(PlotlyBase.JSON.json(x; allownan = true, _PLOTLY_JSON_STYLE...), "</" => "<\\/")
+_json_js(x) = replace(JSON.json(x; allownan = true, _PLOTLY_JSON_STYLE...), "</" => "<\\/")
 
 function _plotlyjs_asset_path()
 	path = joinpath(artifact"plotlyjs", _PLOTLYJS_ARTIFACT_RELATIVE_PATH)
@@ -557,7 +557,7 @@ end
 function _write_syncplot_model(path::AbstractString, p::Plot, mathjax = _mathjax_page_config())
 	open(path, "w") do io
 		write(io, "window.__plotlysupply_model = ")
-		PlotlyBase.JSON.json(
+		JSON.json(
 			io,
 			p;
 			allownan = true,
@@ -1439,7 +1439,7 @@ function _plotlyjs_refresh_script(
 		# per Float64 instead of about 19 written as JSON digits, and no digit
 		# parsing in the window (mres-06: a label change in a live grid with a
 		# 1000 x 1000 heatmap cost 283 MB as JSON text).
-		data_js = _json_js(_export_typed_arrays(Any[PlotlyBase.JSON.lower(trace) for trace in data]))
+		data_js = _json_js(_export_typed_arrays(Any[JSON.lower(trace) for trace in data]))
 		layout_js = _json_js(layout)
 		config_js = _json_js(model.config)
 		"""
@@ -1652,12 +1652,19 @@ function _check_trace_indices(who::AbstractString, p::Plot, inds; unique::Bool =
 	return nothing
 end
 
-# PlotlyBase's constructors store a trace in a `JSON.Object`, other traces hold a
-# `Dict`, and the traces of `Plot(scatter(...))` all have to be of the first kind.
-# One that joins such a figure takes over the kind of its neighbours.
+# PlotlyBase's constructors store a trace or layout in a `JSON.Object`; one made
+# from a `Dict` keeps it. A figure holds the kinds it was created with, so a
+# trace or layout that joins it is converted.
 Base.convert(::Type{T}, trace::T) where {T <: GenericTrace} = trace
 Base.convert(::Type{GenericTrace{T}}, trace::GenericTrace) where {T <: AbstractDict{Symbol, Any}} =
 	GenericTrace{T}(convert(T, trace.fields))
+Base.convert(::Type{T}, layout::T) where {T <: Layout} = layout
+function Base.convert(::Type{Layout{T}}, layout::Layout) where {T <: AbstractDict{Symbol, Any}}
+	converted = Layout{T}(T())
+	merge!(empty!(converted.fields), layout.fields)   # without the constructor's defaults
+	converted.subplots = layout.subplots
+	return converted
+end
 
 function _do_addtraces!(p::Plot, traces::AbstractTrace...)
 	push!(p.data, traces...)
@@ -1731,13 +1738,13 @@ end
 _copy_mutation_container(value) =
 	_copy_mutation_container(value, IdDict{Any,Any}())
 # PlotlyBase keeps trace, layout and attribute fields in a `JSON.Object`.
-const _BuiltinMutationDict = Union{Dict,IdDict,PlotlyBase.JSON.Object}
+const _BuiltinMutationDict = Union{Dict,IdDict,JSON.Object}
 
 # The key object `dict` stores for `key`, or `default`: `getkey` for every
 # built-in container.
 _stored_key(dict::Dict, key, default) = getkey(dict, key, default)
 _stored_key(dict::IdDict, key, default) = haskey(dict, key) ? key : default
-function _stored_key(dict::PlotlyBase.JSON.Object, key, default)
+function _stored_key(dict::JSON.Object, key, default)
 	for stored in keys(dict)
 		isequal(stored, key) && return stored
 	end
@@ -2156,11 +2163,10 @@ _clone_layout_for_mutation(layout::AbstractLayout) =
 # a standard Layout or GenericTrace. Three mismatches between PlotlyBase and
 # plotly.js are reconciled on that clone (so a failed call never changes the
 # model), keeping the committed model equal to what the renderer shows:
-#   1. A scalar `title` (plotly.js's legacy string form, written by many
-#      builders and by `Layout(title = "...")`) cannot receive PlotlyBase's
-#      nested writes (`title_x`, `title_font_size`, `title = attr(...)`). It is
-#      promoted to `Dict(:text => title)` first. plotly.js normalizes a string
-#      title to exactly that object, so rendering is unchanged.
+#   1. A scalar `title` (the string form of older plotly.js versions, as in
+#      `Layout(title = "...")`) cannot receive PlotlyBase's nested writes
+#      (`title_x`, `title_font_size`, `title = attr(...)`). It is promoted to
+#      `Dict(:text => title)` first, the object the finalizer makes of it.
 #   2. A Symbol key containing '.' (for example `Symbol("marker.color")`) is a
 #      plotly.js property path. The renderer applies it as a nested path, so the
 #      model stores it nested too (split on '.' only, so `error_y` survives).
@@ -6219,69 +6225,6 @@ end
 _plotly_delta_path(prefix::AbstractString, key) =
 	isempty(prefix) ? string(key) : string(prefix, '.', key)
 
-# plotly.js 2.35.2 `_relayout`/`_restyle` rewrite a string or number assigned
-# at `title`, `<...>axis<N>.title` or `<...>colorbar.title` to `<path>.text`
-# (the legacy-title shim; the regexes below are copied from plotly.min.js),
-# which MERGES the text into the existing title container. PlotlyBase replaces
-# the container, so send the scalar as `{text: value}`: plotly.js then replaces
-# the container too, and the window matches a fresh render of the model.
-# (Restyle values are per-trace arrays, which the shim skips; without the wrap
-# plotly.js would store a bare string as the title container.)
-# A whole container sent by Plotly.restyle (for example a new `marker` holding
-# `colorbar.title = "..."`) is not cleaned by plotly.js either, while a fresh
-# render cleans it, so scalar titles nested in container values are wrapped
-# too (in a copy; the committed model keeps its own values).
-const _PLOTLY_LEGACY_AXIS_TITLE_PATH = r"axis([2-9]|[1-9][0-9]+)?.title$"
-const _PLOTLY_LEGACY_COLORBAR_TITLE_PATH = r"colorbar\.title$"
-
-_is_plotly_legacy_title_path(path::AbstractString) =
-	path == "title" ||
-	occursin(_PLOTLY_LEGACY_AXIS_TITLE_PATH, path) ||
-	occursin(_PLOTLY_LEGACY_COLORBAR_TITLE_PATH, path)
-
-# `container` with every scalar title at a legacy title path wrapped as
-# `{text: title}`; the same object when there is nothing to wrap.
-function _wrap_nested_plotly_titles(path::AbstractString, container)
-	fields = _setter_container_fields(container)
-	fields === nothing && return container
-	wrapped = nothing
-	for (key, child) in fields
-		(key isa Symbol || key isa AbstractString) || continue
-		Symbol(key) in _PLOTLY_ARBITRARY_JSON_ATTRIBUTES && continue
-		child_path = _plotly_delta_path(path, key)
-		replacement = if _is_plotly_delta_container(child)
-			_wrap_nested_plotly_titles(child_path, child)
-		elseif _is_scalar_plotly_title(child) &&
-				_is_plotly_legacy_title_path(child_path)
-			Dict{String,Any}("text" => child)
-		else
-			child
-		end
-		replacement === child && continue
-		if wrapped === nothing
-			wrapped = Dict{Any,Any}()
-			for (copy_key, copy_value) in fields
-				wrapped[copy_key] = copy_value
-			end
-		end
-		wrapped[key] = replacement
-	end
-	return wrapped === nothing ? container : wrapped
-end
-
-function _plotly_delta_value(path::AbstractString, value)
-	# Values inside arbitrary-JSON attributes are data, never titles.
-	any(
-		segment -> Symbol(segment) in _PLOTLY_ARBITRARY_JSON_ATTRIBUTES,
-		eachsplit(path, '.'),
-	) && return value
-	_is_plotly_delta_container(value) &&
-		return _wrap_nested_plotly_titles(path, value)
-	_is_scalar_plotly_title(value) || return value
-	_is_plotly_legacy_title_path(path) || return value
-	return Dict{String,Any}("text" => value)
-end
-
 function _is_atomic_plotly_delta_attribute(key, original, staged)
 	(original isa AbstractDict || staged isa AbstractDict) || return false
 	(key isa Symbol || key isa AbstractString) || return false
@@ -6307,7 +6250,7 @@ function _plotly_leaf_deltas!(
 	memo,
 )
 	original === staged && return deltas
-	isempty(path) || (deltas[path] = _plotly_delta_value(path, staged))
+	isempty(path) || (deltas[path] = staged)
 	return deltas
 end
 
@@ -6329,8 +6272,7 @@ function _plotly_leaf_deltas!(
 				staged_value,
 			)
 				original_value === staged_value ||
-					(deltas[child_path] =
-						_plotly_delta_value(child_path, staged_value))
+					(deltas[child_path] = staged_value)
 			elseif (_is_plotly_delta_container(original_value) ||
 					_is_plotly_delta_container(staged_value)) &&
 					!_is_staged_mutation_clone(
@@ -6343,8 +6285,7 @@ function _plotly_leaf_deltas!(
 				# setter staging; otherwise dotted user keys (for example in
 				# `meta`) would be misinterpreted as property paths.
 				original_value === staged_value ||
-					(deltas[child_path] =
-						_plotly_delta_value(child_path, staged_value))
+					(deltas[child_path] = staged_value)
 			else
 				_plotly_leaf_deltas!(
 					deltas,
@@ -6362,7 +6303,7 @@ function _plotly_leaf_deltas!(
 	for (key, staged_value) in staged
 		haskey(original, key) && continue
 		child_path = _plotly_delta_path(path, key)
-		deltas[child_path] = _plotly_delta_value(child_path, staged_value)
+		deltas[child_path] = staged_value
 	end
 	return deltas
 end
@@ -6486,7 +6427,7 @@ end
 
 # ── plotly.js side effects of incremental renderer calls ───────────
 # Plotly.relayout/restyle/update edit gd.layout/gd.data beyond the keys they
-# are given (plotly.js 2.35.2 `_relayout`/`_restyle` in plotly.min.js, and the
+# are given (plotly.js `_relayout`/`_restyle` in plotly.min.js, and the
 # `impliedEdits` declared by its PlotSchema). The committed model only receives
 # the requested keys, so whenever such an edit could make the window differ from
 # a fresh render of the model, the transaction sends the whole staged model
@@ -6814,7 +6755,7 @@ const _PLOTLY_TRACE_REFRESH_PATHS = (
 	"autobiny",
 )
 # Trace attributes whose editType includes `clearAxisTypes` in plotly.js
-# 2.35.2 (PlotSchema, any trace type).
+# (PlotSchema, any trace type).
 const _PLOTLY_CLEAR_AXIS_TYPE_ROOTS = (
 	"a", "a0", "atype", "b", "b0", "btype", "dimensions", "imag", "median",
 	"name", "orientation", "q1", "q3", "r", "r0", "real", "scene", "theta",
@@ -7078,19 +7019,17 @@ function _prepare_react_values(p::Plot, data, layout)
 	layout_type = fieldtype(typeof(p), :layout)
 	# Mutable struct assignment converts to the declared field type. Perform
 	# both conversions before rendering so commit cannot fail halfway through.
-	# A trace or layout of another type than the figure holds (a
-	# `Layout(IdDict(...))`) is an ArgumentError, not a MethodError from
-	# `convert` (invariant 4).
+	# A trace or layout of a type the figure cannot hold is an ArgumentError, not
+	# a MethodError from `convert` (invariant 4).
 	trace_type = eltype(data_type)
 	for (position, trace) in enumerate(data)
-		trace isa trace_type || throw(ArgumentError(
+		trace isa trace_type || (trace isa GenericTrace && trace_type <: GenericTrace) || throw(ArgumentError(
 			"react!: trace $(position) is a $(typeof(trace)); this figure holds " *
 			"$(trace_type) traces.",
 		))
 	end
-	layout isa layout_type || throw(ArgumentError(
-		"react!: the layout is a $(typeof(layout)); this figure holds a $(layout_type) " *
-		"(as `Layout(...)` builds).",
+	layout isa layout_type || (layout isa Layout && layout_type <: Layout) || throw(ArgumentError(
+		"react!: the layout is a $(typeof(layout)); this figure holds a $(layout_type).",
 	))
 	return convert(data_type, data), convert(layout_type, layout)
 end
@@ -8247,6 +8186,21 @@ function _prepare_full_model_mutation_transaction(
 		staged_config,
 	)
 	mutation(candidate)
+	# The layout updaters settle the figure of a window, as `relayout!` does.
+	# Settling can write the traces their staging shares (a colorbar moves), so
+	# the call is then staged on the whole model.
+	if sp !== nothing && mutation_scope !== nothing &&
+			get(mutation_scope, :data_untouched, false) === true &&
+			_settled_commit_copy(p, candidate.data, candidate.layout) !== nothing
+		return _prepare_full_model_mutation_transaction(
+			sp,
+			p,
+			_erased_mutation(current -> (mutation(current); _finalize_figure!(current); nothing)),
+			commit_callback,
+			nothing,
+			preserve_layout_vector,
+		)
+	end
 	affected_roots =
 		_full_model_mutation_affected_roots(
 			p,
@@ -10979,7 +10933,14 @@ function update_maps!(
 	)
 end
 
-# plotly.js 4 has no `layout.mapbox`; its successor is `layout.map`.
+"""
+	update_mapboxes!(fig, with=attr(); kwargs...)
+
+Deprecated name of [`update_maps!`](@ref), with the same arguments. plotly.js 4
+has no `layout.mapbox`; the `mapbox` functions and cells draw `layout.map`.
+"""
+PlotlyBase.update_mapboxes!
+
 for T in (:_RefreshablePlot, :SyncPlot, :SubplotFigure)
 	@eval function PlotlyBase.update_mapboxes!(fig::$T, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
 		Base.depwarn("`update_mapboxes!` is deprecated, use `update_maps!` instead.", :update_mapboxes!)

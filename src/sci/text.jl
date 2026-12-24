@@ -789,7 +789,7 @@ _text_run_break!(box::_TextRunBox) = (box.prev_scale = -1.0; box)
 const _TEXT_GLYPH_ROUNDING_PX = 1 / 64
 
 # Character an HTML entity (`amp`, `#38`, `#x26`) stands for as plotly.js
-# 2.35.2 decodes it in SVG text (svg_text_utils convertEntities,
+# decodes it in SVG text (svg_text_utils convertEntities,
 # /&(#\d+|#x[\da-fA-F]+|[a-z]+);/): the named entities of
 # `_MATHTEXT_ENTITIES` and decimal or `#x` hexadecimal code points up to
 # U+10FFFF; `nothing` for any other name, which plotly draws as written
@@ -810,7 +810,7 @@ function _text_entity_char(name::AbstractString)
 	return c == '\u00a0' ? ' ' : c
 end
 
-# The tags plotly.js 2.35.2 styles in SVG text (svg_text_utils TAG_STYLES, in
+# The tags plotly.js styles in SVG text (svg_text_utils TAG_STYLES, in
 # `_MATHTEXT_HTML_TAGS` with `br`): `sup`/`sub` at 70 % of the size, `b`
 # bold, `i` italic, `em` italic and bold, and `s`, `u`, `a`, `span` without a
 # change of size or weight. A tag is a `<…>` holding no other `<` or `>`
@@ -1326,7 +1326,7 @@ end
 
 # ── Legend columns (`ncols`, wrapped horizontal cell legends) ────────────────
 #
-# plotly.js 2.35.2 (components/legend/draw.js, computeLegendDimensions) draws a
+# plotly.js (components/legend/draw.js, computeLegendDimensions) draws a
 # horizontal legend whose `traceorder` contains "grouped" as one column per
 # legendgroup: the group's entries are stacked, the column is as wide as its
 # widest entry plus `itemGap`, and whole columns wrap onto a new row only when
@@ -1391,6 +1391,132 @@ _legend_lists_slices(p::Plot, legend_id::AbstractString) = any(p.data) do trace
 		_legend_trace_legend_id(trace) == legend_id
 end
 
+# One entry of a legend: the trace it belongs to and its text.
+struct _LegendItem
+	index::Int
+	label::String
+end
+
+# The entries plotly.js draws in legend `legend_id`, in the order of
+# `_legend_entry_indices`: one per trace that is not hidden, one per slice of a
+# pie or funnel area. `before > 0`: those of the traces before index `before`.
+function _legend_items(p::Plot, legend_id::AbstractString; before::Integer = 0)
+	return _legend_items(p, filter!(_legend_entry_indices(p, legend_id)) do index
+		(before <= 0 || index < before) && get(p.data[index].fields, :visible, true) !== false
+	end)
+end
+
+function _legend_items(p::Plot, indices::Vector{Int})
+	items = _LegendItem[]
+	slices = nothing
+	for index in indices
+		trace = p.data[index]
+		if _trace_has_slice_legend(trace)
+			slices === nothing && (slices = _legend_slices(p))
+			append!(items, (_LegendItem(index, label) for label in get(slices, index, ())))
+		else
+			name = get(trace.fields, :name, "")
+			push!(items, _LegendItem(index, name isa AbstractString ? name : string(name)))
+		end
+	end
+	return items
+end
+
+# The slices each pie or funnel area of `p` adds to its legend, by trace index.
+# plotly.js lists a label once among the pies of one legend group, whatever
+# legend they are in (legend/get_legend_data.js).
+function _legend_slices(p::Plot)
+	out = Dict{Int, Vector{String}}()
+	seen = Dict{String, Set{String}}()
+	for (index, trace) in enumerate(p.data)
+		(trace isa GenericTrace && _trace_has_slice_legend(trace) && _trace_will_showlegend(trace)) || continue
+		get(trace.fields, :visible, true) === false && continue
+		listed = get!(Set{String}, seen, string(something(get(trace.fields, :legendgroup, nothing), "")))
+		out[index] = filter!(label -> !(label in listed) && (push!(listed, label); true), first.(_pie_slices(trace)))
+	end
+	return out
+end
+
+# The slices plotly.js draws for a pie or funnel area (pie/calc.js), label =>
+# value, in the order of the data. The values of one label are summed; a
+# missing or empty label is the position of its value, counted from 0. A value
+# that is not a number has no slice, nor has a negative sum, and nothing is
+# drawn without a positive value.
+function _pie_slices(trace::GenericTrace)
+	values = get(trace.fields, :values, nothing)
+	labels = get(trace.fields, :labels, nothing)
+	values isa AbstractVector || (values = nothing)
+	labels isa AbstractVector || (labels = nothing)
+	slices = Pair{String, Float64}[]
+	(values === nothing && labels === nothing) && return slices
+	n = min(values === nothing ? typemax(Int) : length(values), labels === nothing ? typemax(Int) : length(labels))
+	step = labels === nothing ? _legend_real(get(trace.fields, :dlabel, nothing)) : nothing
+	start = something(_legend_real(get(trace.fields, :label0, nothing)), 0.0)
+	position = Dict{String, Int}()
+	positive = values === nothing
+	for i in 1:n
+		value = values === nothing ? 1.0 : values[i]
+		value isa AbstractString && (value = _scat_legend_numeric_string(value))
+		_fin_isfinite_real(value) || continue
+		positive |= value > 0
+		label = labels !== nothing ? labels[i] : (step === nothing || step == 0) ? nothing : start + (i - 1) * step
+		text = (label === nothing || label === missing || label == "") ? string(i - 1) : _scat_legend_category_name(label)
+		k = get!(position, text, length(slices) + 1)
+		k > length(slices) ? push!(slices, text => value) : (slices[k] = text => slices[k].second + value)
+	end
+	return positive ? filter!(slice -> slice.second >= 0, slices) : empty!(slices)
+end
+
+# Width over height of the outline map `geo` (`layout.geo`) on the page: of the
+# box of its scope's longitudes and latitudes in its projection, also when the
+# map is zoomed to its data (measured in plotly.js 4.4).
+const _GEO_SCOPE_ASPECT = Dict("africa" => 1.0, "antarctica" => 12.0, "asia" => 1.6, "europe" => 1.05,
+	"north america" => 1.5, "oceania" => 3.9, "south america" => 0.77, "usa" => 1.9)
+# Projections that draw the world as a disk or a square; the others draw it
+# about twice as wide as high.
+const _GEO_ROUND_PROJECTIONS = ("airy", "azimuthal equal area", "azimuthal equidistant", "gnomonic",
+	"gringorten quincuncial", "lagrange", "mercator", "orthographic", "peirce quincuncial", "satellite",
+	"stereographic", "van der grinten", "van der grinten2", "van der grinten3", "wiechel")
+function _geo_aspect(geo)
+	scope = string(something(_cmn_mapping_get(geo, :scope), "world"))
+	haskey(_GEO_SCOPE_ASPECT, scope) && return _GEO_SCOPE_ASPECT[scope]
+	type = _cmn_mapping_get(_cmn_mapping_get(geo, :projection), :type)
+	return type !== nothing && string(type) in _GEO_ROUND_PROJECTIONS ? 1.0 : 2.0
+end
+
+# Width over height of the chart legend `legend_id` belongs to when that chart
+# is drawn as large as its plot area of `w` x `h` px allows, so that a legend
+# inside would cover it: 1 for a pie, a funnel area or a Smith chart, the shape
+# of an outline map, and the plot area's own for a tile map, which fills it.
+# `nothing` for every other legend.
+function _legend_chart_aspect(p::Plot, legend_id::AbstractString, w::Real, h::Real)
+	_legend_lists_slices(p, legend_id) && return 1.0
+	chart = nothing
+	for trace in p.data
+		(trace isa GenericTrace && _legend_trace_legend_id(trace) == legend_id) || continue
+		kind = _subplot_kind_of_trace_type(Symbol(get(trace.fields, :type, "scatter")))
+		kind in ("geo", "map", "smith") || return nothing
+		key = string(get(trace.fields, kind == "geo" ? :geo : :subplot, kind))
+		(chart === nothing || chart == key) || return nothing
+		chart = key
+	end
+	chart === nothing && return nothing
+	return startswith(chart, "geo") ? _geo_aspect(get(p.layout.fields, Symbol(chart), nothing)) :
+		startswith(chart, "map") ? w / h : 1.0
+end
+
+# Where the legend of such a chart goes in a plot area of `w` x `h` px: right
+# of the chart as a column of `size` px, or below it when that leaves the
+# larger chart: as one row, else (a row wider than the plot area) as `below` px
+# of rows.
+function _legend_chart_side(p::Plot, legend_id::AbstractString, w::Real, h::Real, size, aspect::Real;
+		before::Integer = 0, below::Real = size[2])
+	_legend_row_width(p, legend_id, before) <= w &&
+		(below = _legend_box_size(p, legend_id; before = before, orientation = "h", wrap = Inf)[2])
+	beside = min(w - size[1] - _ROOM_GAP, aspect * h)
+	return min(w, aspect * (h - below - _ROOM_GAP)) > beside ? :outside_bottom : :outside_right
+end
+
 # Font size (px) plotly.js uses for the entries of legend box `box`: the box's
 # font, the template's legend font, the layout font, the template font, 12.
 function _legend_entry_font_size(p::Plot, box::AbstractDict)
@@ -1425,7 +1551,7 @@ end
 # rounds a half up (Julia's `round` takes it to the even neighbour).
 _plotly_round(x::Real) = Float64(round(x, RoundNearestTiesUp))
 
-# The size plotly.js 2.35.2 gives a title over text of `size` px when the
+# The size plotly.js gives a title over text of `size` px when the
 # title sets none (`Lib.bigFont`: Math.round(1.2 × size); axis, colorbar,
 # legend and 3-D axis titles, and the categories per label of a category
 # axis): 8.75 px text gets an 11 px title, not the 10 px of rounding to even.
@@ -1441,11 +1567,11 @@ function _legend_title_size(p::Plot, box::AbstractDict)
 	return _plotly_big_font(_legend_entry_font_size(p, box))
 end
 
-# Estimated px width of each entry of `indices` as plotly.js lays it out
+# Estimated px width of each entry of `items` as plotly.js lays it out
 # (legend/draw.js `getLegendItemWidth`): textGap (indentation + itemwidth + 2
 # itemGap) plus the trace's own `legendwidth`, else the box's `entrywidth` in
 # pixels, else the label.
-function _legend_entry_widths(p::Plot, box::AbstractDict, indices::Vector{Int})
+function _legend_entry_widths(p::Plot, box::AbstractDict, items::Vector{_LegendItem})
 	fontsize = _legend_entry_font_size(p, box)
 	family = _legend_entry_font_family(p, box)
 	itemwidth = something(_legend_real(get(box, :itemwidth, nothing)), Float64(_LEGEND_DEFAULT_ITEMWIDTH))
@@ -1453,13 +1579,11 @@ function _legend_entry_widths(p::Plot, box::AbstractDict, indices::Vector{Int})
 	textgap = indentation + itemwidth + 2 * _LEGEND_ITEM_GAP
 	entrywidth = get(box, :entrywidthmode, "pixels") == "fraction" ? nothing :
 		_legend_real(get(box, :entrywidth, nothing))
-	return map(indices) do index
-		fields = p.data[index].fields
-		own = _legend_real(get(fields, :legendwidth, nothing))
+	return map(items) do item
+		own = _legend_real(get(p.data[item.index].fields, :legendwidth, nothing))
 		(own !== nothing && own > 0) && return textgap + own
 		(entrywidth !== nothing && entrywidth > 0) && return textgap + entrywidth
-		name = get(fields, :name, "")
-		return textgap + _text_extent(name isa AbstractString ? name : string(name), fontsize; family = family)[1]
+		return textgap + _text_extent(item.label, fontsize; family = family)[1]
 	end
 end
 
@@ -1563,7 +1687,7 @@ function _legend_available_width(p::Plot, box::AbstractDict, span::Float64; lege
 		get(box, :xanchor, nothing) == "left" ? hi - x :
 		get(box, :xanchor, nothing) == "center" ? 2 * min(x - lo, hi - x) : nothing
 	reach === nothing && return cell
-	# plotly.js 2.35.2 wraps a horizontal legend anchored inside the paper at
+	# plotly.js wraps a horizontal legend anchored inside the paper at
 	# the plot-area width (`computeLegendDimensions`, `_maxWidth = gs.w`).
 	return clamp(reach * area, cell, area)
 end
@@ -1590,23 +1714,7 @@ function _legend_band_interval(p::Plot, xdom, ydom)
 	area = _legend_plot_area_width(p)
 	lo = -_legend_margin_lr(p, :l) / area
 	hi = 1 + _legend_margin_lr(p, :r) / area
-	for (key, value) in p.layout.fields
-		name = String(key)
-		domains = if occursin(r"^xaxis[0-9]*$", name)
-			entry = _symbol_dict(value)
-			cx = _domain_tuple(get(entry, :domain, nothing))
-			anchor = get(entry, :anchor, nothing)
-			(cx === nothing || !(anchor isa AbstractString) || !startswith(anchor, "y")) && continue
-			cy = _layout_axis_domain(p.layout, _axis_layout_key(anchor, :y))
-			cy === nothing && continue
-			(cx, cy)
-		elseif occursin(r"^(scene|polar|geo|ternary|smith|map)[0-9]*$", name)
-			_layout_subplot_domain(p.layout, key)
-		else
-			nothing
-		end
-		domains === nothing && continue
-		cx, cy = domains
+	for (cx, cy, _) in _fin_plot_area_boxes(p.layout)
 		# another row: no overlap with the cell's y domain
 		(cy[2] <= ydom[1] + 1e-9 || cy[1] >= ydom[2] - 1e-9) && continue
 		cx[2] <= xdom[1] + 1e-9 && (lo = max(lo, cx[2]))
@@ -1650,6 +1758,7 @@ function _legend_uncolumn_box!(p::Plot, legend_id::AbstractString)
 	order = get(d, :traceorder, nothing)
 	if order isa AbstractString && occursin("grouped", order)
 		d[:traceorder] = occursin("reversed", order) ? "reversed" : "normal"
+		delete!(d, :groupclick)
 		p.layout.fields[key] = attr(; d...)
 	end
 	return nothing
@@ -1667,9 +1776,9 @@ legend never runs into the neighbouring cell; with `who` non-empty a reduction
 is reported with a warning. Each entry's previous legend group (a stem or
 merged-duplicate group, or a user group) is replaced; the box gets
 `orientation="h"`, `traceorder="grouped"` (keeping "reversed"), no fraction
-`entrywidth` (a pixel one is kept and sizes the entries), and a title on top
-unless `title.side` is set; `layout.legend`
-gets `groupclick="toggleitem"` so a click toggles one entry, not its column.
+`entrywidth` (a pixel one is kept and sizes the entries), a title on top
+unless `title.side` is set, and `groupclick="toggleitem"` so a click toggles
+one entry, not its column.
 Legends that list pie slices, and legends without entries, get no columns.
 Returns the number of columns used (0 = none).
 """
@@ -1691,12 +1800,12 @@ function _legend_apply_columns!(
 		_legend_uncolumn_box!(p, legend_id)
 		return 0
 	end
-	widths = _legend_entry_widths(p, box, indices)
+	widths = _legend_entry_widths(p, box, _legend_items(p, indices))
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	title = _symbol_dict(get(box, :title, nothing))
 	title_text = get(title, :text, "")
 	has_title = title_text isa AbstractString && !isempty(strip(title_text))
-	# plotly.js 2.35.2 shifts the entries right by the title width for every
+	# plotly.js shifts the entries right by the title width for every
 	# side containing "left" ("left" and "top left": `computeLegendDimensions`).
 	title_left = has_title && occursin("left", string(get(title, :side, "top")))
 	# The title is drawn at its own size in the legend's family, as
@@ -1725,6 +1834,7 @@ function _legend_apply_columns!(
 	order = get(box, :traceorder, nothing)
 	box[:traceorder] = (order isa AbstractString && occursin("reversed", order)) ? "reversed+grouped" : "grouped"
 	box[:orientation] = "h"
+	box[:groupclick] = "toggleitem"
 	# A fraction `entrywidth` scales with the plot area (G59); a pixel one is
 	# kept, and the widths above already use it.
 	if get(box, :entrywidthmode, "pixels") == "fraction"
@@ -1736,18 +1846,7 @@ function _legend_apply_columns!(
 		box[:title] = attr(; title...)
 	end
 	p.layout.fields[key] = attr(; box...)
-	_legend_set_groupclick!(p)
 	return used
-end
-
-# plotly.js 2.35.2 reads `groupclick` from `layout.legend` for every legend.
-function _legend_set_groupclick!(p::Plot)
-	haskey(p.layout.fields, :legend) || return nothing
-	d = _symbol_dict(p.layout.fields[:legend])
-	get(d, :groupclick, nothing) == "toggleitem" && return nothing
-	d[:groupclick] = "toggleitem"
-	p.layout.fields[:legend] = attr(; d...)
-	return nothing
 end
 
 # (fill, column count) of the column layout legend `legend_id` has, or nothing.
@@ -1869,7 +1968,7 @@ end
 # stacked or fill-to-another-trace areas, and polar cells the estimate does
 # not model (sectors, holes, fills to another trace) keep the top right.
 
-# Angular tick labels of a polar cell (measured on plotly.js 2.35.2 renders,
+# Angular tick labels of a polar cell (measured on plotly.js renders,
 # 12 px font): one every 45 degrees (whatever the size) unless `dtick` or
 # `tickvals` say otherwise, each about 26 x 15 px ("135°"), its near edge
 # 3 px outside the circle.
@@ -1906,10 +2005,9 @@ function _legend_box_size(
 )
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
 	get(box, :visible, true) === false && return nothing
-	indices = _legend_entry_indices(p, legend_id)
-	before > 0 && filter!(index -> index < before, indices)
-	isempty(indices) && return nothing
-	widths = _legend_entry_widths(p, box, indices)
+	items = _legend_items(p, legend_id; before = before)
+	isempty(items) && return nothing
+	widths = _legend_entry_widths(p, box, items)
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	title = _symbol_dict(get(box, :title, nothing))
 	title_text = get(title, :text, "")
@@ -1920,8 +2018,8 @@ function _legend_box_size(
 	title_left = title_px > 0 &&
 		occursin("left", string(get(title, :side, orientation == "h" ? "left" : "top")))
 	width = if _legend_column_layout(p, legend_id) !== nothing
-		columns = map(indices) do index
-			info = _legend_column_info(get(p.data[index].fields, :legendgroup, nothing))
+		columns = map(items) do item
+			info = _legend_column_info(get(p.data[item.index].fields, :legendgroup, nothing))
 			info === nothing ? 0 : info[3]
 		end
 		_legend_columns_width(widths, columns, frame, 0.0)
@@ -1933,11 +2031,11 @@ function _legend_box_size(
 		maximum(widths) + _LEGEND_ITEM_GAP + 2 * frame
 	end
 	width = title_left ? width + title_px : max(width, title_px + 2 * frame)
-	return (width, _legend_box_height(p, legend_id, indices; orientation = orientation, wrap = wrap))
+	return (width, _legend_box_height(p, legend_id, items; orientation = orientation, wrap = wrap))
 end
 
 # Entries per row and rows of a horizontal legend with entry widths `widths`
-# (px) and border `frame` wrapped at `max_width` px, as plotly.js 2.35.2 lays
+# (px) and border `frame` wrapped at `max_width` px, as plotly.js lays
 # it out (legend/draw.js computeLegendDimensions, no `entrywidth`): one row
 # of their own widths when they fit, else every entry takes the widest one's
 # width plus the item gap, a new row starting at the entry that would reach
@@ -1962,7 +2060,7 @@ end
 
 # Slack (px) added to the estimated (width, height) of a cell legend before
 # scoring positions: `_legend_box_size` is within about 5 px of the width and
-# exact in height for the boxes plotly.js 2.35.2 draws (measured: 74.8 vs 78,
+# exact in height for the boxes plotly.js draws (measured: 74.8 vs 78,
 # 107 vs 110, 246.7 vs 242 px wide; 31 and 50 px high), and a Cartesian marker
 # reaches a few px beyond its centre.
 const _LEGEND_CELL_SLACK_PX = (4.0, 2.0)
@@ -2013,6 +2111,8 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	legend_size = _legend_box_size(p, legend_id; before = before, orientation = orientation)
 	legend_size === nothing && return nothing
 	legend_size = (legend_size[1] + _LEGEND_CELL_SLACK_PX[1], legend_size[2] + _LEGEND_CELL_SLACK_PX[2])
+	aspect = _legend_chart_aspect(p, legend_id, w, h)
+	aspect === nothing || return _legend_chart_side(p, legend_id, w, h, legend_size, aspect; before = before)
 	first_trace = p.data[indices[1]]
 	if string(get(first_trace.fields, :type, "scatter")) in ("scatterpolar", "scatterpolargl")
 		subplot = Symbol(string(get(first_trace.fields, :subplot, "polar")))
@@ -2140,10 +2240,9 @@ end
 # index `before` only.
 function _legend_row_width(p::Plot, legend_id::AbstractString, before::Integer = 0)
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
-	indices = _legend_entry_indices(p, legend_id)
-	before > 0 && filter!(index -> index < before, indices)
-	isempty(indices) && return Inf
-	widths = _legend_entry_widths(p, box, indices)
+	items = _legend_items(p, legend_id; before = before)
+	isempty(items) && return Inf
+	widths = _legend_entry_widths(p, box, items)
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	return sum(widths) + _LEGEND_ITEM_GAP * length(widths) + 2 * frame
 end
@@ -2433,28 +2532,33 @@ function _text_is_centred_cell_title(item, xdom, ydom)
 		isapprox(y, ydom[2]; atol = 1e-9)
 end
 
-# The `column_titles` annotation(s) of cell (row, col) (`subplots`: named
-# "plotlysupply:title!:<row>:<col>:column", with ":<k>" for column k of a
-# cell spanning several columns): a panel title of the cell replaces them
-# (layout-fuzz-r2-13: both were drawn on the same line). Row titles sit
-# beside the row and stay.
-function _text_is_column_title(item, row::Integer, col::Integer)
-	name = _cmn_item_name(item)
-	name isa AbstractString || return false
-	prefix = "plotlysupply:title!:$(row):$(col):column"
-	startswith(name, prefix) || return false
-	rest = SubString(name, ncodeunits(prefix) + 1)
-	return isempty(rest) || occursin(r"^:[0-9]+$", rest)
-end
-
-function _text_drop_centred_cell_title!(fig, xdom, ydom, row::Integer, col::Integer)
+# Drops the unnamed title of the cell with the domains `xdom` x `ydom`. The
+# named `column_titles` of `subplots` stay: they stand above the panel titles
+# (`_lt_titles`).
+function _text_drop_centred_cell_title!(fig, xdom, ydom)
 	existing = get(_cmn_layout(fig).fields, :annotations, nothing)
 	existing isa AbstractVector || return nothing
-	kept = Any[item for item in existing
-		if !(_text_is_centred_cell_title(item, xdom, ydom) || _text_is_column_title(item, row, col))]
+	kept = Any[item for item in existing if !_text_is_centred_cell_title(item, xdom, ydom)]
 	length(kept) == length(existing) && return nothing
 	relayout!(_cmn_relayout_target(fig); annotations = kept)
 	return nothing
+end
+
+# The font of a panel title set by `title!`: that of the title it replaces,
+# else the size `subplots(…; subplot_titles)` gives in the style of the figure.
+function _text_panel_title_font(fig, name::String, xdom, ydom, fontsize::Float64)
+	font = Dict{Symbol, Any}()
+	items = get(_cmn_layout(fig).fields, :annotations, nothing)
+	if items isa AbstractVector
+		for item in items
+			(_cmn_mapping_get(item, :name) == name || _text_is_centred_cell_title(item, xdom, ydom)) || continue
+			merge!(font, _symbol_dict(something(_cmn_mapping_get(item, :font), font)))
+		end
+	end
+	title_size = _figure_style(fig).title_fontsize
+	fontsize > 0 ? (font[:size] = _text_number(fontsize)) :
+		get!(font, :size, title_size > 0 ? _text_number(title_size) : _SUBPLOT_TITLE_SIZE)
+	return attr(; font...)
 end
 
 function _text_panel_title!(fig, target, text, align::Symbol, fontsize::Float64, bold::Bool, offset)
@@ -2482,8 +2586,8 @@ function _text_panel_title!(fig, target, text, align::Symbol, fontsize::Float64,
 		:yshift => _text_number(_TEXT_PANEL_GAP + dy),
 		:showarrow => false,
 	)
-	fontsize > 0 && (annotation[:font] = attr(size = _text_number(fontsize)))
-	_text_drop_centred_cell_title!(fig, xdom, ydom, target.row, target.col)
+	annotation[:font] = _text_panel_title_font(fig, name, xdom, ydom, fontsize)
+	_text_drop_centred_cell_title!(fig, xdom, ydom)
 	_upsert_named!(fig, :annotations, name, [attr(annotation)]; who = "title!")
 	_text_refit_panel_label!(fig, target)
 	# D12: the room providers (room_providers.jl) stack it above a top axis
@@ -2564,7 +2668,7 @@ end
 # each side (attribute defaults).
 const _TEXT_ANNOTATION_FRAME = 4.0
 
-# Estimated height (px) of legend box `legend_id` as plotly.js 2.35.2 lays it
+# Estimated height (px) of legend box `legend_id` as plotly.js lays it
 # out (legend/draw.js computeLegendDimensions): entry rows of max(text height,
 # 16) + 3 px - one per entry for a vertical legend, the longest column for a
 # column legend, rows of the plot-area width for a plain horizontal legend -,
@@ -2573,32 +2677,29 @@ const _TEXT_ANNOTATION_FRAME = 4.0
 function _legend_box_height(
 	p::Plot,
 	legend_id::AbstractString,
-	indices::Vector{Int} = _legend_entry_indices(p, legend_id);
+	items::Vector{_LegendItem} = _legend_items(p, legend_id);
 	orientation::Union{Nothing, AbstractString} = nothing,
 	wrap::Union{Nothing, Real} = nothing,
 )
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
 	get(box, :visible, true) === false && return 0.0
-	isempty(indices) && return 0.0
+	isempty(items) && return 0.0
 	fontsize = _legend_entry_font_size(p, box)
-	heights = map(indices) do index
-		name = get(p.data[index].fields, :name, "")
-		max(_text_extent(name isa AbstractString ? name : string(name), fontsize)[2], 16.0) + 3
-	end
+	heights = map(item -> max(_text_extent(item.label, fontsize)[2], 16.0) + 3, items)
 	orientation === nothing && (orientation = something(get(box, :orientation, nothing), "v"))
 	order = get(box, :traceorder, "")
 	body = if orientation != "h"
-		sum(heights) + _legend_group_gaps(p, box, legend_id, indices)
+		sum(heights) + _legend_group_gaps(p, box, legend_id, items)
 	elseif order isa AbstractString && occursin("grouped", order)
 		columns = Dict{Any, Float64}()
-		for (j, index) in enumerate(indices)
-			group = get(p.data[index].fields, :legendgroup, "")
-			key = (group isa AbstractString && !isempty(group)) ? group : index
+		for (j, item) in enumerate(items)
+			group = get(p.data[item.index].fields, :legendgroup, "")
+			key = (group isa AbstractString && !isempty(group)) ? group : j
 			columns[key] = get(columns, key, 0.0) + heights[j]
 		end
 		maximum(values(columns))
 	else
-		widths = _legend_entry_widths(p, box, indices)
+		widths = _legend_entry_widths(p, box, items)
 		frame_px = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 		_, rows = _legend_wrap(widths, frame_px, something(wrap, _legend_plot_area_width(p)))
 		max(rows, 1) * maximum(heights)
@@ -2619,8 +2720,8 @@ end
 # plotly.js's default `legend.tracegroupgap` (px).
 const _LEGEND_TRACEGROUPGAP = 10.0
 
-# Px plotly.js 2.35.2 keeps between the groups of the vertical legend
-# `legend_id` listing `indices`: `tracegroupgap` (default 10) for each group
+# Px plotly.js keeps between the groups of the vertical legend
+# `legend_id` listing `items`: `tracegroupgap` (default 10) for each group
 # after the first when its order is "grouped" (legend/draw.js
 # computeLegendDimensions), as it is by default once a visible trace of the
 # legend has a legend group (legend/defaults.js; the stems of `plot_stem`).
@@ -2628,7 +2729,7 @@ const _LEGEND_TRACEGROUPGAP = 10.0
 # a group being one of its own; entries of which none has a group are one
 # group. 0 for a legend that is not grouped (a stem legend was estimated
 # 20 px shorter than drawn).
-function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractString, indices::Vector{Int})
+function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractString, items::Vector{_LegendItem})
 	group_name(group) = (group isa AbstractString && !isempty(group)) ? String(group) :
 		(group isa Real && !(group isa Bool)) ? string(group) : nothing
 	order = get(box, :traceorder, nothing)
@@ -2646,8 +2747,8 @@ function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractStrin
 	grouped || return 0.0
 	groups = Set{String}()
 	alone = 0
-	for index in indices
-		group = group_name(get(p.data[index].fields, :legendgroup, nothing))
+	for item in items
+		group = group_name(get(p.data[item.index].fields, :legendgroup, nothing))
 		group === nothing ? (alone += 1) : push!(groups, group)
 	end
 	isempty(groups) && return 0.0
@@ -2749,9 +2850,10 @@ title of one panel.
   Existing title styling (font family/colour) is kept.
 - Panel title: an annotation named `"plotlysupply:title:<row>:<col>"` placed
   just above the cell's axes (`x` = left edge / centre / right edge of the cell
-  per `align`, `yanchor="bottom"`, 4 px gap). Calling it again replaces it; it
-  also replaces a centred `subplot_titles`/`column_titles` annotation of that
-  cell. [`set_fonts!`](@ref) styles it as a title. A left/right-aligned panel
+  per `align`, `yanchor="bottom"`, 4 px gap). Calling it again replaces it and
+  keeps its font; so does the first call on a cell with one of the
+  `subplot_titles`. A new one has the size of `subplot_titles`. `column_titles`
+  stay above it. [`set_fonts!`](@ref) styles it as a title. A left/right-aligned panel
   title moves an outside [`panel_labels!`](@ref) label at the same top corner
   beside the corner (outside the axes), so they do not overlap.
   The title sits above everything placed above the axes (a top x axis, also
@@ -2778,7 +2880,8 @@ text); `""` removes the title.
 # Keywords
 - `row`, `col` (`Integer`, both or neither): the panel (SubplotFigure only).
 - `align::Symbol = :center`: `:left`, `:center` or `:right`.
-- `fontsize::Real = 0`: font size in px (0 = unchanged / Plotly default).
+- `fontsize::Real = 0`: font size in px (0 = unchanged, for a new title the
+  title size of the figure's style).
 - `bold::Bool = false`: plain text is wrapped in `<b>…</b>`; for labels with
   math, the text runs become `\\textbf{…}` (HTML tags cannot wrap math) and the
   math itself is unchanged.
@@ -3211,6 +3314,9 @@ function _text_proxy_for_kind(proxy::GenericTrace, kind::Symbol, who::AbstractSt
 	elseif kind === :ternary
 		fields[:a] = gap(); fields[:b] = gap(); fields[:c] = gap()
 		"scatterternary"
+	elseif kind === :smith
+		fields[:real] = gap(); fields[:imag] = gap()
+		"scattersmith"
 	elseif kind in (:geo, :map)
 		fields[:lat] = gap(); fields[:lon] = gap()
 		kind === :geo ? "scattergeo" : "scattermap"
@@ -3383,7 +3489,7 @@ function legend_entry!(
 		proxy.fields[:scene] = String(key)
 	elseif kind === :geo && key !== :geo
 		proxy.fields[:geo] = String(key)
-	elseif kind in (:polar, :ternary, :map) && key !== kind
+	elseif kind in (:polar, :ternary, :smith, :map) && key !== kind
 		proxy.fields[:subplot] = String(key)
 	end
 	push!(_plot_data(fig), proxy)

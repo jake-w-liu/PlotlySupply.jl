@@ -15,6 +15,10 @@ function _drawn_math(svg::AbstractString)
 	end
 end
 
+# The next export opens a new page, without any MathJax file loaded.
+_fresh_export_window() =
+	lock(() -> _PSM._retire_export_window_locked!(_PSM._EXPORT_STATE; throw_errors = false), _PSM._EXPORT_STATE.lock)
+
 # An SVG that draws each of `labels` as an annotation.
 function _math_sheet(labels; size = 16)
 	fig = plot_scatter(0:1, 0:1)
@@ -106,6 +110,37 @@ end
 	@test math_baseline ≈ plain_baseline atol = 0.5
 end
 
+# plotly.js remembers the measured size of a text, and MathJax loads the outlines
+# of rare characters on first use: a figure shows neither.
+@testset "one label in every role, with characters that are loaded on first use" begin
+	function sheet(label)
+		fig = plot_heatmap(1:3, 1:3, [i * j for i in 1:3, j in 1:3]; title = label, xlabel = label, ylabel = label, colorbar_title = label)
+		plot_scatter!(fig, 1:3, 1:3; legend = label)
+		annotate!(fig, 1.5, 2.5, label; showarrow = false)
+		annotate!(fig, 2.5, 1.5, label; xytext = (2.0, 1.0))
+		set_fonts!(fig; size = 12, title = 12, label = 12, legend = 12, colorbar = 12, annotation = 12)
+		return fig
+	end
+	rare = sheet(raw"$\ce{H2O}\,\mathfrak{g}$")
+	_fresh_export_window()
+	svg = String(savefig(rare; format = "svg"))
+	@test svg == String(savefig(rare; format = "svg"))
+	labels = _drawn_math(svg)
+	outlines(label) = [m[1] for m in eachmatch(r"<path[^>]* d=\"([^\"]+)\"", label.markup)]
+	@test length(labels) == 7 && allequal(outlines.(labels)) && length(outlines(labels[1])) >= 4
+end
+
+@testset "a math label is centred where the plain one is" begin
+	selectors = ["g.g-gtitle", "g.g-xtitle", "g.g-ytitle", "g.annotation-text-g"]
+	centres = map(("N2=8", raw"$N_2=8$")) do label
+		fig = plot_scatter(1:3, 1:3; title = label, xlabel = label, ylabel = label)
+		annotate!(fig, 2.5, 1.5, label; xytext = (2.0, 1.0))
+		boxes = _svg_boxes(fig, selectors)[1]
+		return [((b[1] + b[3]) / 2, (b[2] + b[4]) / 2) for b in only.(getindex.(Ref(boxes), selectors))]
+	end
+	@test all(((a, b),) -> hypot((a .- b)...) < 0.6, zip(centres...))
+end
+
 @testset "HTML pages carry the patched plotly.js and load MathJax for math" begin
 	fig = plot_scatter(0:2, 0:2; legend = raw"$\mathit{Field}$")
 	before = savefig(fig; format = "json")
@@ -119,13 +154,14 @@ end
 end
 
 @testset "TeX that MathJax cannot read, and MathJax that cannot be loaded" begin
-	bad = plot_scatter(1:3, 1:3; title = raw"$\begin{nosuch} x \end{nosuch}$ MATHTITLE")
-	svg = @test_logs (:warn, r"could not typeset") String(savefig(bad; format = "svg"))
-	@test isempty(_drawn_math(svg)) && occursin("MATHTITLE", svg)
+	for tex in (raw"\begin{nosuch} x \end{nosuch}", raw"\nosuchmacro{x}", raw"\frac{a}")
+		bad = plot_scatter(1:3, 1:3; title = "\$$tex\$ MATHTITLE")
+		svg = @test_logs (:warn, r"could not typeset") String(savefig(bad; format = "svg"))
+		@test isempty(_drawn_math(svg)) && occursin("MATHTITLE", svg)
+	end
 	# Without its files the TeX source is drawn, with one warning until math works again.
 	math = plot_scatter(1:3, 1:3; title = raw"$\alpha^2$ MATHTITLE")
-	fresh_window() = lock(() -> _PSM._retire_export_window_locked!(_PSM._EXPORT_STATE; throw_errors = false), _PSM._EXPORT_STATE.lock)
-	fresh_window()
+	_fresh_export_window()
 	savefig(plot_scatter(1:3, 1:3); format = "svg")
 	ec, app = _PSM._electroncall(), _PSM._EXPORT_STATE.app
 	block(on) = _PSM._ec_run(ec, app, "(function () { const r = require('electron').session.defaultSession.webRequest; " *

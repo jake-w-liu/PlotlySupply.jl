@@ -1302,7 +1302,7 @@ end
 # Log-axis tick labels: the paper-style rule (W7) and narrow axes (Z70)
 # ---------------------------------------------------------------------------
 #
-# plotly.js 2.35.2 labels an automatic log axis (axes.js `calcTicks` /
+# plotly.js labels an automatic log axis (axes.js `calcTicks` /
 # `autoTicks`, read in the bundled plotly.min.js): with nt = clamp(L / m, 4,
 # 9) + 1 for an axis of L px (m = 80 on x, 40 on y) and e = (decades shown) /
 # nt, the tick step is `ceil(e)` decades when e > 0.7, linear ticks ("L")
@@ -1337,7 +1337,7 @@ end
 const _AXES_TICK_PLACEMENT_KEYS = (
 	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :tickformat, :ticklabelstep, :minor,
 )
-# plotly.js 2.35.2 log tick-label sizes relative to the tick font (formatLog).
+# plotly.js log tick-label sizes relative to the tick font (formatLog).
 const _AXES_LOG_DECADE_FONT = 1.25
 const _AXES_LOG_DIGIT_FONT = 0.75
 # Clear space (px) plotly's labels need before they collide: on an x axis
@@ -1357,7 +1357,7 @@ const _AXES_DECADE_LABEL_GAP_EM = 0.5
 # shorter must still fit its labels.
 const _AXES_TICK_LENGTH_SAFETY = 0.95
 # Vertical ink of a tick label on a y axis, in units of its font size s,
-# from plotly.js 2.35.2 (svg_text_utils / axes.js): the baseline sits
+# from plotly.js (svg_text_utils / axes.js): the baseline sits
 # MID_SHIFT = 0.35 s below the tick, digits rise 0.72 s (cap height) above
 # the baseline, and a `<sup>` (font 70 %, dy -0.6 em) tops out at
 # 0.42 s + 0.72 x 0.7 s = 0.92 s above it.
@@ -1829,15 +1829,16 @@ end
 # (oned-bar-text-clipped, vm-10)
 # ---------------------------------------------------------------------------
 #
-# plotly.js leaves the text of a bar with `textposition = "outside"` out of
-# the autorange, and clips it at the plot area (`cliponaxis`): the label of
-# the tallest bar was cut at the top, and under the boxed journal styles it
-# was struck through by the top spine and its mirrored ticks. The finalizer
-# gives every automatically ranged value axis with such labels the room of
-# one label beyond its extreme bars (`autorangeoptions.include`), at the
-# figure's size, as the log-tick fit does.
+# plotly.js pads the autorange for the text of a bar with `textposition =
+# "outside"` only on vertical bars, and clips it at the plot area
+# (`cliponaxis`): the label of the longest horizontal bar is cut, and under the
+# boxed journal styles that of the tallest vertical one is struck through by
+# the mirrored ticks of the top spine. The finalizer gives every automatically
+# ranged value axis with such labels the room of one label beyond its extreme
+# bars (`autorangeoptions.include`; plotly.js takes the wider of the two
+# ranges), at the figure's size, as the log-tick fit does.
 
-# plotly.js 2.35 bar text offset from the bar end (bar/plot.js TEXTPAD).
+# plotly.js bar text offset from the bar end (bar/constants.js TEXTPAD).
 const _AXES_BAR_TEXT_PAD = 3.0
 # Clear space (px) between a label and the edge of the plot area.
 const _AXES_BAR_LABEL_CLEARANCE = 3.0
@@ -1883,7 +1884,8 @@ end
 
 # Lowest and highest stack ends of the bars on value axis `key` (orientation
 # `horizontal`) in plotly's "stack" (running sums in trace order) or
-# "relative" (positive and negative values stacked apart) bar mode.
+# "relative" (positive and negative values stacked apart) bar mode; each
+# `offsetgroup` is a stack of its own.
 function _axes_stacked_bar_extent(p::Plot, key::Symbol, horizontal::Bool, relative::Bool)
 	up = Dict{Any, Float64}()
 	down = Dict{Any, Float64}()
@@ -1898,9 +1900,10 @@ function _axes_stacked_bar_extent(p::Plot, key::Symbol, horizontal::Bool, relati
 		values = get(trace.fields, horizontal ? :x : :y, nothing)
 		values isa AbstractVector || continue
 		positions = get(trace.fields, horizontal ? :y : :x, nothing)
+		slot = get(trace.fields, :offsetgroup, nothing)
 		for (i, v) in enumerate(values)
 			(v isa Real && !(v isa Bool) && isfinite(v)) || continue
-			at = positions isa AbstractVector && i <= length(positions) ? positions[i] : i - 1
+			at = (slot, positions isa AbstractVector && i <= length(positions) ? positions[i] : i - 1)
 			if relative && v < 0
 				down[at] = get(down, at, 0.0) + v
 				lo = min(lo, down[at])
@@ -2307,7 +2310,7 @@ end
 # every unit of the linear axis (1001 labels for 0..1000) and labels at
 # 0.8 x. They are removed, so the axis shows plotly's automatic ticks at the
 # style's size.
-# vm3-07 (axes-ticks-04 for every path): plotly.js 2.35.2 coerces an axis's
+# vm3-07 (axes-ticks-04 for every path): plotly.js coerces an axis's
 # `scaleanchor` only when the axis has no `matches` (cartesian
 # constraints.handleDefaults), so the equal aspect that `equalar = true`, a
 # mesh plot or a raw relayout wrote on a shared y axis (`subplots(...;
@@ -2548,7 +2551,7 @@ function _axes_equal!(
 		_s3_finish_scene!(fig, t, state)
 		_s3_finish_ticks!(fig, t, state)
 	else
-		# axes-ticks-04: plotly.js 2.35 ignores `scaleanchor` on an axis that
+		# axes-ticks-04: plotly.js ignores `scaleanchor` on an axis that
 		# has `matches` (a shared y of a subplot row), which left the cell
 		# unconstrained. The constraint then goes on the cell's x axis
 		# instead (one x unit = 1/ratio y units: the same aspect); with both
@@ -3622,7 +3625,7 @@ function _axes_format_number(v::Float64; sigdigits::Int = 6)
 end
 
 # Text metrics used to estimate how far a top x axis (tick labels plus title)
-# reaches above the plot area. Measured on plotly.js 2.35.2 SVG exports (tick
+# reaches above the plot area. Measured on plotly.js SVG exports (tick
 # label baselines and title boxes at layout font sizes 8, 12 and 20): a text
 # box is 1.3 em per line (svg_text_utils LINE_SPACING); the axis title sits
 # `title.standoff` px (plotly_white sets 15) above the tick labels; an axis
@@ -4262,7 +4265,6 @@ function _axes_inset!(
 		host_grid = _cmn_mapping_get(get(layout.fields, host_key, nothing), :showgrid)
 		host_grid isa Bool && (fields[:showgrid] = host_grid)
 	end
-	root_autorange = Dict{Symbol, Bool}()
 	for (share, host_key, fields) in ((sharex, host.xkey, xfields), (sharey, host.ykey, yfields))
 		share || continue
 		root = _axes_match_root(sf, host_key, who)
@@ -4270,23 +4272,11 @@ function _axes_inset!(
 		# Matched axes must have the same type.
 		axis_type = _axis_type(layout, root)
 		axis_type == "-" || (fields[:type] = axis_type)
-		root_entry = get(layout.fields, root, nothing)
-		exponent = _cmn_mapping_get(root_entry, :exponentformat)
+		exponent = _cmn_mapping_get(get(layout.fields, root, nothing), :exponentformat)
 		exponent isa AbstractString && (fields[:exponentformat] = exponent)
-		# plotly.js 2.35.2 (cartesian layout defaults) does not reset its
-		# "explicit range seen" flag between match groups: a group whose root
-		# leaves `autorange` unset gets `autorange = false`, and so the default
-		# range [-1, 4], whenever an earlier group has an explicit range (an
-		# `xrange!`, a `secondary_xaxis!`). Stating the root's autorange (true
-		# unless it has a range) keeps the shared range as it was.
-		_cmn_mapping_get(root_entry, :autorange) === nothing &&
-			(root_autorange[root] = first(_stored_axis_range(layout, root)) === nothing)
 	end
 	_cmn_merge_layout_key!(sf, xkey, xfields; nested = (:title,))
 	_cmn_merge_layout_key!(sf, ykey, yfields; nested = (:title,))
-	for (root, value) in root_autorange
-		_cmn_merge_layout_key!(sf, root, Dict{Symbol, Any}(:autorange => value))
-	end
 	if fill !== nothing
 		# Drawn in the inset's own shape layer: above the plot-area fill and
 		# the host cell, below the inset's traces.
@@ -4428,10 +4418,7 @@ it again.
   the call makes active). The host must be a Cartesian (xy) cell.
 - `coords = :axes`: `:axes`, `:data` or `:paper`.
 - `sharex`, `sharey`: share the host axis range (`matches`); the inset then
-  also takes the host's axis type (and exponent format). The shared root
-  axis gets an explicit `autorange` (`true` unless it has a range), which
-  plotly.js 2.35 needs to keep the shared range automatic when another
-  axis group of the figure has an explicit range. A log host axis
+  also takes the host's axis type (and exponent format). A log host axis
   gives a log inset axis; an unshared inset axis gets its own scale through
   the plot calls (`xscale = "log"` with `inset = k`) and its own range
   through `xrange!(sf, (lo, hi); inset = k)` (DATA units on log axes).

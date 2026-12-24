@@ -419,6 +419,31 @@ const _PLOTLYJS_PATCHES = (
 	# plotly.js 4 shows a toolbar button by default that uploads the figure's data
 	# to Plotly's cloud service.
 	cloud_button = raw"""showSendToCloud:{valType:"boolean",dflt:!0}""" => raw"""showSendToCloud:{valType:"boolean",dflt:!1}""",
+	# cartesian/tick_value_defaults.js: a secondary axis gets round tick values of
+	# its own. plotly.js 4 puts its ticks at those of the primary axis by default,
+	# at values such as 1.415; `tickmode = "sync"` still does.
+	# `_stock_copy` (plotlyjs_compat.jl) states the same for a stock plotly.js.
+	secondary_ticks = raw"""g="array":h?g="linear":d&&!v?g="sync":g="auto";""" => raw"""g="array":h?g="linear":g="auto";""",
+	# cartesian/axes.js: a tick label that would leave the page is taken out of
+	# the drawing. plotly.js 4 does so before `automargin` measures the labels, so
+	# the margin never grew to hold it: under the 4 px margins of the journal
+	# styles an axis that ends on a tick lost its last label. With `automargin`
+	# the label stays and the margin grows; `_stock_copy` (plotlyjs_compat.jl)
+	# states the same for a stock plotly.js. The labels of a colorbar (the axis
+	# without a `_name`) stay too: the finalizer keeps the room for them
+	# (`_fin_bar_end_needs`).
+	overflow_labels = raw"""if(!(!I||I==="allow")){var B=I.indexOf("hide")!==-1,""" =>
+		raw"""if(!(!I||I==="allow"||I==="hide past div"&&(!t._name||t.automargin===!0&&i.margin.autoexpand))){var B=I.indexOf("hide")!==-1,""",
+	# heatmap/plot.js fits the text of the cells by its number of characters and
+	# counted those of the tags: "S<sub>11</sub>" was drawn at a third of its size.
+	heatmap_text_size = raw"""for(L=0;L<Ke;L++)at=Math.max(at,He[L].length);st.push(""" =>
+		raw"""for(L=0;L<Ke;L++)at=Math.max(at,He[L].replace(/<[^<>]*>/g,"").replace(/&#?\w+;/g,"x").length);st.push(""",
+	# plotly.js limits the height of a legend (half the figure, or the plot
+	# area beside it) and lets the reader scroll. An image cannot be scrolled:
+	# the entries past the limit were missing from it without a word. There the
+	# legend is drawn whole, unless it has a `maxheight` of its own.
+	static_legend = raw"""A||(A=T?.5:1);let y=T?n.height:s.h;""" =>
+		raw"""A||(A=e._context.staticPlot?1/0:T?.5:1);let y=T?n.height:s.h;""",
 	# plots.js doAutoMargin caps the paper-coordinate pushes, then adds the
 	# space reserved by container-coordinate legends. The two can consume more
 	# than the whole plot: at :aps width 325, MathJax and several legends left
@@ -426,6 +451,12 @@ const _PLOTLYJS_PATCHES = (
 	# and the reservations are capped when no space for the pushes is left.
 	auto_margin_reserve = raw"""V=Math.max(0,r-J),Y=Math.max(0,i-U);if(V){var G=(l+u)/V;""" =>
 		raw"""V=Math.max(0,r-J),Y=Math.max(0,i-U);var _psReservedW=o.l+o.r,_psReservedH=o.t+o.b;if(_psReservedW>0)if(_psReservedW>=V){o.l*=V/_psReservedW;o.r*=V/_psReservedW;l=u=V=0}else V-=_psReservedW;if(_psReservedH>0)if(_psReservedH>=Y){o.t*=Y/_psReservedH;o.b*=Y/_psReservedH;f=c=Y=0}else Y-=_psReservedH;if(V){var G=(l+u)/V;""",
+	# plotly.js leaves a place out whose name it does not know and says so in
+	# the console only. The export warns about it (`_note_export`).
+	unknown_country = raw"""y2.log("Unrecognized country name: "+e+".")""" =>
+		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(e,"country names")""",
+	unknown_state = raw"""y2.log("Unrecognized US location: "+e+".")""" =>
+		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(e,"USA-states")""",
 	# legend/draw.js anchors an inside legend to the whole paper before the
 	# final axis constraints and automargins settle. Before plot_api.js emits
 	# the settled afterplot event, a package-managed primary legend moves to

@@ -30,7 +30,7 @@ const _CBAR_BOTTOM_OFFSET = 0.12
 # Thickness of the bars PlotlySupply places, in px (spec F5); plotly's 30 px
 # default is out of proportion next to a subplot cell.
 const _CBAR_CELL_THICKNESS = 12
-# plotly.js 2.35 colorbar defaults, needed to put a title annotation next to
+# plotly.js colorbar defaults, needed to put a title annotation next to
 # a bar whose geometry was not written explicitly.
 const _CBAR_DEFAULT_THICKNESS = 30.0
 const _CBAR_DEFAULT_XPAD = 10.0
@@ -392,8 +392,7 @@ function _cbar_trace_region(p::Plot, trace::GenericTrace)
 		domain = get(fields, :domain, nothing)
 		xdomain = something(_domain_tuple(_cmn_mapping_get(domain, :x)), (0.0, 1.0))
 		ydomain = something(_domain_tuple(_cmn_mapping_get(domain, :y)), (0.0, 1.0))
-		key = "domain:$(xdomain[1]),$(xdomain[2])|$(ydomain[1]),$(ydomain[2])"
-		return (key = key, xdomain = xdomain, ydomain = ydomain)
+		return (key = _domain_area_key(layout, xdomain, ydomain), xdomain = xdomain, ydomain = ydomain)
 	elseif kind !== nothing
 		ref_key = kind == "scene" ? :scene : kind == "geo" ? :geo : :subplot
 		ref = string(get(fields, ref_key, kind))
@@ -576,7 +575,7 @@ Traces bound to a shared `coloraxis` draw no bar of their own: the bar of
 `layout.<coloraxis>` is placed next to the union of all cells that use it,
 unless it was placed explicitly (a bar sitting where this function put it for
 the previous set of cells is moved). Math colorbar titles of the placed bars
-are then drawn as annotations (plotly.js 2.35 cannot typeset them there).
+are then drawn as annotations (plotly.js misplaces them there).
 """
 function _place_cell_colorbars!(p::Plot, start_index::Int)
 	start_index > length(p.data) && return nothing
@@ -646,9 +645,9 @@ end
 
 # ── Math titles as annotations ──────────────────────────────────────────────
 #
-# plotly.js 2.35.2 typesets a MathJax colorbar title rotated by 90° beside the
-# bar for title.side "top"/"bottom" and draws it unrotated and unclipped by
-# the margins for "right" (verified by rendering every side). Such titles are
+# plotly.js draws a math title above or below a vertical colorbar turned by
+# 90° and beside the bar (verified by rendering every side; its own MathJax
+# title right of the bar is placed well only since 4.0). Math titles are
 # drawn as a paper-referenced annotation next to the bar instead, named
 # "plotlysupply:colorbar_title:<key>:<side>" so later calls replace it. <key>
 # is the coloraxis id of a coloraxis bar. A trace bar's is the plot-area key
@@ -1450,9 +1449,9 @@ Edit the colorbars that already exist in a figure.
 - `title::AbstractString=""`: bar title (LaTeX/mathtext via [`mathtext`](@ref));
   `""` keeps the current title.
 - `title_side::Symbol=:top`: `:top`, `:right` (rotated, beside the tick
-  labels) or `:bottom`; applied with a new `title`. Plotly.js 2.35 cannot
-  typeset a math (`\$…\$`) colorbar title on any side, so a math title is drawn
-  as an annotation next to the bar (named
+  labels) or `:bottom`; applied with a new `title`. Plotly.js misplaces a
+  math (`\$…\$`) title above or below a bar, so a math title is drawn as an
+  annotation next to the bar (named
   `"plotlysupply:colorbar_title:<area>:<side>"`, or
   `"plotlysupply:colorbar_title:<area>#<n>:<side>"` for a further bar of the
   same plot area, each bar its own); its distance for `:right`
@@ -1594,7 +1593,7 @@ end
 
 # ── shared_colorbar! ────────────────────────────────────────────────────────
 
-# `ticks` (colour units) and `ticklabels` (same length, as `_label` text) of
+# `ticks` (colour units) and `ticklabels` (same length, as label text) of
 # a bar, checked: `(values, labels)`, each `nothing` when not given.
 function _cbar_tick_options(ticks, ticklabels, who::AbstractString)
 	tick_values = ticks === nothing ? nothing : _checked_real_vector(ticks, who, "ticks")
@@ -1609,10 +1608,7 @@ function _cbar_tick_options(ticks, ticklabels, who::AbstractString)
 		length(ticklabels) == length(tick_values) || throw(ArgumentError(
 			"$(who): $(length(ticklabels)) `ticklabels` for $(length(tick_values)) `ticks`.",
 		))
-		# tm-cbar-math-ticklabels-hang: plotly.js 2.35.2 never finishes
-		# MathJax colorbar tick labels (every export waited for its timeout),
-		# so their math is drawn as Unicode with <sup>/<sub> (`_label_plain`).
-		tick_labels = String[_label_plain(string(label)) for label in ticklabels]
+		tick_labels = String[_label_or_plain(string(label)) for label in ticklabels]
 	end
 	return tick_values, tick_labels
 end
@@ -2245,7 +2241,7 @@ function _cbar_slot_explicit_limits(p::Plot, trace::GenericTrace, slot::_CbarSlo
 end
 
 # Contours coloured by band or line (`contours.coloring` "fill", the
-# default, or "lines"). plotly.js 2.35.2 derives a contour's colour limits
+# default, or "lines"). plotly.js derives a contour's colour limits
 # from its own levels and writes them back to a coloraxis it is bound to, so
 # such contours on a shared coloraxis are drawn with wrong colours (and a
 # heatmap on the same axis loses the axis' scale). They keep their own
@@ -2425,7 +2421,7 @@ has them: the first bar's number format, thickness, … and title (unless
 panels keep their decade labels).
 
 Filled and line contours (`contours.coloring` `"fill"`, the default, or
-`"lines"`) are not bound to the coloraxis: plotly.js 2.35 recomputes a bound
+`"lines"`) are not bound to the coloraxis: plotly.js recomputes a bound
 contour's colour limits from its levels, which miscolours the contours and
 every heatmap on the same axis. They get the shared scale, `zmin`/`zmax` =
 the shared limits and no bar of their own instead, so they match the shared

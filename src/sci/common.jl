@@ -191,7 +191,7 @@ end
 
 Resolved drawing target of one figure cell (spec §2):
 
-- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:geo`, `:map` or `:domain`.
+- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:smith`, `:geo`, `:map` or `:domain`.
 - `row`, `col`: the SubplotFigure cell (`0, 0` for a plain Plot/SyncPlot). For
   an inset these are the host cell.
 - `xkey`, `ykey`: layout axis keys (`:xaxis3`, `:yaxis3`); `:none` unless
@@ -219,6 +219,7 @@ const _CMN_CELL_KINDS = (
 	:scene,
 	:polar,
 	:ternary,
+	:smith,
 	:geo,
 	:map,
 	:domain,
@@ -273,7 +274,7 @@ function _cmn_plot_kind(p::Plot)
 	end
 	fields = p.layout.fields
 	(haskey(fields, :xaxis) || haskey(fields, :yaxis)) && return (:xy, :none)
-	for kind in (:scene, :polar, :ternary, :geo, :map)
+	for kind in (:scene, :polar, :ternary, :smith, :geo, :map)
 		haskey(fields, kind) && return (kind, kind)
 	end
 	return (:xy, :none)
@@ -993,14 +994,14 @@ function log_ticks(lo::Real, hi::Real; subs = (1,), base::Real = 10, kwargs...)
 end
 
 const _CMN_EXPONENT_FORMATS = ("none", "e", "E", "power", "SI", "B")
-# Tick directions: plotly.js 2.35.2 draws ticks "inside" or "outside" the
+# Tick directions: plotly.js draws ticks "inside" or "outside" the
 # axis line only (its `ticks` enumeration is ["outside", "inside", ""]; there
 # is no crossing "inout" tick). "none" removes the tick marks (`ticks = ""`).
 const _CMN_TICK_DIRECTIONS = ("inside", "outside", "none", "")
 # Minor tick length in px chosen by the 2.0 spec (F8): short enough to read
 # as minor next to Plotly's 5 px major ticks.
 const _CMN_MINOR_TICKLEN = 3
-# plotly.js 2.35 defaults `minor.ticklen` to 0.6 * (major `ticklen` || 5)
+# plotly.js defaults `minor.ticklen` to 0.6 * (major `ticklen` || 5)
 # (verified in the bundled plotly.min.js tick-defaults code); an explicit minor
 # length keeps that ratio when the major length is set (`ticklen` keyword).
 const _CMN_MINOR_TICKLEN_RATIO = 0.6
@@ -1783,24 +1784,13 @@ const _CMN_DEFAULT_MARKER_EDGE_WIDTH = 1.5
 
 const _CMN_MARKER_SYMBOLS = Ref{Union{Nothing, Set{String}}}(nothing)
 
-# platform-deps-r2-01: PlotlyBase's bundled plot schema is plotly.js 2.3.0's,
-# while PlotlySupply renders with plotly.js 2.35.2 (`_PLOTLYJS_VERSION`),
-# whose `marker.symbol` enumeration has these eight values more (read from
-# `Plotly.PlotSchema.get()` of the bundled 2.35.2: symbol_defs.js `arrow`
-# n = 53 and `arrow-wide` n = 54, with their open variants; no dot variants).
-const _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS = (
-	"arrow", "arrow-open", "arrow-wide", "arrow-wide-open", "53", "153", "54", "154",
-)
-
-# Every symbol name the bundled plotly.js accepts: PlotlyBase's schema plus
-# the symbols plotly.js added since (cached; building it twice concurrently
-# is harmless).
+# Every symbol name plotly.js accepts, from the schema PlotlyBase bundles
+# (cached; building it twice concurrently is harmless).
 function _cmn_marker_symbol_names()
 	names = _CMN_MARKER_SYMBOLS[]
 	names === nothing || return names
 	schema_values = PlotlyBase.get_plotschema().traces[:scatter][:attributes][:marker][:symbol][:values]
 	names = Set{String}(string(v) for v in schema_values)
-	union!(names, _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS)
 	_CMN_MARKER_SYMBOLS[] = names
 	return names
 end

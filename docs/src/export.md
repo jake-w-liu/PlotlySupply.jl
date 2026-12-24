@@ -144,6 +144,14 @@ of 3-D scenes keep the box centre as their centre: an image export may shift
 the camera centre to fit the scene into its frame, but a document is rotated by
 hand, and it pivots about the centre.
 
+## Pages that are too small
+
+A legend with many entries, long titles or large type can need more room than
+the page has. The export then still draws everything, so parts overlap or are
+cut off, and warns how much higher the page must be. Raise the height
+([`figsize!`](@ref), or `height`), or give the legend fewer entries, more columns
+or shorter labels.
+
 ## Fields at their final size
 
 Equal-aspect fields, 3-D scene framing and the other layout fits are

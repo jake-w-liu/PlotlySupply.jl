@@ -410,8 +410,8 @@ const _POWER_LAYOUT_PATHS = (
 	(:ternary, :aaxis), (:ternary, :baxis), (:ternary, :caxis),
 	(:coloraxis, :colorbar),
 )
-# Trace types and the paths of the colorbar(s) they can draw (plotly.js 2.35
-# schema).
+# Trace types and the paths of the colorbar(s) they can draw (compared with the
+# bundled plotly.js by test/export.jl).
 const _POWER_TRACE_COLORBARS = (
 	(:heatmap, ((:colorbar,),)), (:contour, ((:colorbar,),)),
 	(:histogram2d, ((:colorbar,),)), (:histogram2dcontour, ((:colorbar,),)),
@@ -422,10 +422,12 @@ const _POWER_TRACE_COLORBARS = (
 	(:scatter, ((:marker, :colorbar),)), (:scattergl, ((:marker, :colorbar),)),
 	(:scatter3d, ((:marker, :colorbar), (:line, :colorbar))),
 	(:scatterpolar, ((:marker, :colorbar),)), (:scatterpolargl, ((:marker, :colorbar),)),
-	(:scatterternary, ((:marker, :colorbar),)), (:scattergeo, ((:marker, :colorbar),)),
+	(:scatterternary, ((:marker, :colorbar),)), (:scatterternarygl, ((:marker, :colorbar),)),
+	(:scattergeo, ((:marker, :colorbar),)),
 	(:scattercarpet, ((:marker, :colorbar),)), (:scattersmith, ((:marker, :colorbar),)),
 	(:bar, ((:marker, :colorbar),)), (:barpolar, ((:marker, :colorbar),)),
-	(:histogram, ((:marker, :colorbar),)),
+	(:histogram, ((:marker, :colorbar),)), (:funnel, ((:marker, :colorbar),)),
+	(:quiver, ((:marker, :colorbar),)),
 	# seams-06: the map traces, parcoords/parcats and the hierarchy traces draw
 	# colorbars too.
 	(:densitymap, ((:colorbar,),)),
@@ -754,7 +756,9 @@ end
 # linewidth, tickcolor) are written to every axis, as in 1.x. `showgrid`
 # (written only by a style with `grid = false`) is filled in only where an axis
 # has none yet, so an explicit `grid = :x`/`:y`/`false` applied by a
-# constructor before the template is kept.
+# constructor before the template is kept. An axis laid over another one
+# (`Spec(secondary_y = true)`) gets `showgrid = false` the same way: its lines
+# would run between those of the axis below (`_ensure_twin_y!` does so too).
 function _apply_default_cartesian_axes!(
 	fig;
 	style = _active_style(),
@@ -772,10 +776,11 @@ function _apply_default_cartesian_axes!(
 	for (defaults, letter) in ((x_defaults, "x"), (y_defaults, "y"))
 		defaults === nothing && continue
 		showgrid = pop!(defaults, :showgrid, nothing)
-		showgrid === nothing && continue
 		for key in sort!(filter(k -> occursin(Regex("^$(letter)axis\\d*\$"), String(k)), layout_keys); by = String)
-			haskey(_symbol_dict(fields[key]), :showgrid) && continue
-			push!(grid_updates, Symbol(key, "_showgrid") => showgrid)
+			axis = _symbol_dict(fields[key])
+			haskey(axis, :showgrid) && continue
+			shown = get(axis, :overlaying, nothing) in (nothing, false, "free") ? showgrid : false
+			shown === nothing || push!(grid_updates, Symbol(key, "_showgrid") => shown)
 		end
 	end
 	# `fresh`: the constructor's own Layout, written directly (see
@@ -1049,9 +1054,9 @@ end
 
 # ── Shared-axis (`matches`) groups ─────────────────────────────────────────
 #
-# plotly.js (2.35.2, render probes for G61) draws every axis of a `matches`
-# group over the ROOT's range, ignores a range or autorange written on a
-# follower, and drops `matches` from an axis whose type differs from the
+# plotly.js (render probes for G61) draws every axis of a `matches` group over
+# one range, the root's (a range left on a follower as well is taken for the
+# whole group), and drops `matches` from an axis whose type differs from the
 # root's (a log cell next to a linear cell stops being shared and is drawn
 # with its own range). A SubplotFigure call that changes one axis of a group
 # therefore acts on the group (`_subplot_match_sync!`, run on the staged
@@ -1441,7 +1446,46 @@ function _layout_axis_domain(layout::Layout, key::Symbol)
 	return _domain_tuple(_cmn_mapping_get(get(layout.fields, key, nothing), :domain))
 end
 
+# Traces with a domain of their own (pie, table, sankey, ...) have no layout
+# object that names their plot area. A grid cell of them is the plot area
+# "domain:<row>:<col>"; its domain is the one the grid routes traces to.
+const _DOMAIN_CELL_KEY = r"^domain:(\d+):(\d+)$"
+
+# (row, col) of such a key, or `nothing` for any other plot-area key.
+function _domain_cell(key::Union{AbstractString, Symbol})
+	name = String(key)
+	startswith(name, "domain:") || return nothing
+	m = match(_DOMAIN_CELL_KEY, name)
+	return m === nothing ? nothing : (parse(Int, m[1]), parse(Int, m[2]))
+end
+
+# Domains `(x, y)` of grid cell (`row`, `col`) for such traces, or `nothing`
+# for a blank cell or one of another kind.
+function _domain_cell_domain(layout::Layout, row::Int, col::Int)
+	grid_ref = layout.subplots.grid_ref
+	(checkbounds(Bool, grid_ref, row, col) && isassigned(grid_ref, row, col) && !isempty(grid_ref[row, col])) ||
+		return nothing
+	first(grid_ref[row, col]).subplot_kind == "domain" || return nothing
+	domain = _subplot_grid_cell_domain(layout, row, col)
+	return domain === nothing ? nothing : (domain.x, domain.y)
+end
+
+# Key of the plot area of a trace with domain `xdom` x `ydom`: its grid
+# cell's, which stays when the layout engine moves the cell's domain, else
+# (a trace the user placed) one made of the domain.
+function _domain_area_key(layout::Layout, xdom, ydom)
+	grid_ref = layout.subplots.grid_ref
+	for row in axes(grid_ref, 1), col in axes(grid_ref, 2)
+		_domain_cell_domain(layout, row, col) == (xdom, ydom) && return "domain:$(row):$(col)"
+	end
+	return "domain:$(xdom[1]),$(xdom[2])|$(ydom[1]),$(ydom[2])"
+end
+
+# Domains `(x, y)` of the plot area `key`: a layout subplot (:scene2, :polar)
+# or a grid cell of domain traces.
 function _layout_subplot_domain(layout::Layout, key::Symbol)
+	cell = _domain_cell(key)
+	cell === nothing || return _domain_cell_domain(layout, cell...)
 	domain = _cmn_mapping_get(get(layout.fields, key, nothing), :domain)
 	xdom = _domain_tuple(_cmn_mapping_get(domain, :x))
 	ydom = _domain_tuple(_cmn_mapping_get(domain, :y))
@@ -1566,8 +1610,7 @@ function _trace_subplot_key_domain(p::Plot, trace::GenericTrace; cells = nothing
 		xdom = _domain_tuple(get(domain_fields, :x, nothing))
 		ydom = _domain_tuple(get(domain_fields, :y, nothing))
 		(xdom === nothing || ydom === nothing) && return nothing
-		key = "domain:$(xdom[1]),$(xdom[2])|$(ydom[1]),$(ydom[2])"
-		return (key, (xdom, ydom))
+		return (_domain_area_key(p.layout, xdom, ydom), (xdom, ydom))
 	end
 
 	return nothing
@@ -1588,6 +1631,9 @@ const _FIGURE_LEGEND_ID = _legend_id(_FIGURE_LEGEND_INDEX)
 const _FIGURE_LEGEND_META = "plotlysupply:figure_legend"
 # Prefix of the legend groups `dedupe` creates (user groups are never renamed).
 const _LEGEND_DEDUPE_GROUP_PREFIX = "plotlysupply:dedupe:"
+# Prefix of the group the pies and funnel areas of one cell legend share
+# (`_legend_cell_slice_group!`).
+const _LEGEND_CELL_GROUP_PREFIX = "plotlysupply:cell:"
 const _LEGEND_OUTSIDE_POSITIONS = (:outside_right, :outside_left, :outside_top, :outside_bottom)
 # Layout keys that make up a legend's placement; replacing a placement
 # removes the ones the new placement does not set.
@@ -1604,6 +1650,13 @@ const _LEGEND_ID_PATTERN = r"^legend([2-9]|[1-9][0-9]+)$"
 # right paper edge, which then never followed the rule). The snap plus the
 # rounding; 2.1e-5 paper is 0.02 px on a 1000 px figure.
 const _LEGEND_PLACEMENT_TOL = 2.1e-5
+
+# How far (paper) a legend placed beside the axes starts above their top:
+# nothing to see (0.05 px on a 500 px plot), but more than the tolerance
+# above, so that a legend the user puts right at the corner,
+# `position = (1.02, 1)`, is not taken for one the layout engine may move
+# (`_lt_legend_role`).
+const _LEGEND_BESIDE_RAISE = 1e-4
 
 # Whether the legend box fields `current` hold `expected`'s value of each of
 # `keys` (numbers within `_LEGEND_PLACEMENT_TOL`; an orientation left out is
@@ -1704,6 +1757,10 @@ function _legend_anchor(
 	xoutside_left = xdom[1] - xpad
 	youtside_top = ydom[2] + ypad
 	youtside_bottom = ydom[1] - ypad
+	# Beside the axes a legend starts level with their top: below it, plotly.js
+	# squeezes the axes of a legend taller than they are until it fits. An
+	# inset other than the default one moves it down.
+	ybeside = legend_inset == _DEFAULT_LEGEND_INSET[] ? ydom[2] + _LEGEND_BESIDE_RAISE : ytop
 
 	if legend_position == :top
 		return xcenter, ytop, "center", "top"
@@ -1722,9 +1779,9 @@ function _legend_anchor(
 	elseif legend_position == :bottomleft
 		return xleft, ybottom, "left", "bottom"
 	elseif legend_position == :outside_right
-		return xoutside_right, ytop, "left", "top"
+		return xoutside_right, ybeside, "left", "top"
 	elseif legend_position == :outside_left
-		return xoutside_left, ytop, "right", "top"
+		return xoutside_left, ybeside, "right", "top"
 	elseif legend_position == :outside_top
 		return xcenter, youtside_top, "center", "bottom"
 	elseif legend_position == :outside_bottom
@@ -2082,7 +2139,7 @@ end
 The fields of `title` (a `layout.title` value) that keep a figure title clear
 of a legend drawn above the plot area, or `nothing` when nothing changes.
 
-plotly.js 2.35.2 (`plots.doAutoMargin`) grows the top margin to the *largest*
+plotly.js (`plots.doAutoMargin`) grows the top margin to the *largest*
 of its pushers, so a title and a legend that both push it overlap. A
 container-referenced title with `automargin=true` whose band (`pad.t` + text
 height + `pad.b`) exceeds `margin.t` instead *reserves* that band, and the
@@ -2432,25 +2489,45 @@ function _legend_dedupe!(p::Plot; legend_ids = nothing)
 				!startswith(group, _LEGEND_DEDUPE_GROUP_PREFIX) &&
 				!_legend_is_column_group(group)
 		end
-		user_groups && continue
-		key = Symbol(legend_id)
-		d = _symbol_dict(get(p.layout.fields, key, nothing))
-		haskey(d, :traceorder) && continue
-		d[:traceorder] = "normal"
-		p.layout.fields[key] = attr(; d...)
+		user_groups || _legend_pin_order!(p, Symbol(legend_id))
 	end
 	return true
 end
 
-# Split the entries `_legend_dedupe!` merged (its generated groups only; user
-# legend groups are untouched). Used when a SubplotFigure switches between one
+# Lists the entries of legend box `key` without spacing between legend groups,
+# unless the box has a `traceorder` of its own.
+function _legend_pin_order!(p::Plot, key::Symbol)
+	d = _symbol_dict(get(p.layout.fields, key, nothing))
+	haskey(d, :traceorder) && return nothing
+	d[:traceorder] = "normal"
+	p.layout.fields[key] = attr(; d...)
+	return nothing
+end
+
+# plotly.js lists a slice label once per legend group, whatever legend the pies
+# are in, so of two cells with the same labels only the first had a legend. The
+# pies of a cell share a group of their own. `write = false` only answers
+# whether `trace` has it (or a group the user gave it).
+function _legend_cell_slice_group!(trace::GenericTrace, legend_id::AbstractString; write::Bool = true)
+	_trace_has_slice_legend(trace) || return true
+	group = string(something(get(trace.fields, :legendgroup, nothing), ""))
+	want = _LEGEND_CELL_GROUP_PREFIX * legend_id
+	(group == want || !(isempty(group) || startswith(group, _LEGEND_CELL_GROUP_PREFIX))) && return true
+	write && (trace.fields[:legendgroup] = want)
+	return write
+end
+
+# Split the entries `_legend_dedupe!` merged and drop the groups of cell pies
+# (generated groups only; user legend groups are untouched). Used when a SubplotFigure switches between one
 # figure legend and per-cell legends: entries merged across cells must be listed
 # again in their own cell legend (and vice versa); the new mode re-deduplicates.
 function _legend_undo_dedupe!(p::Plot)
 	for trace in p.data
 		trace isa GenericTrace || continue
 		group = get(trace.fields, :legendgroup, nothing)
-		(group isa AbstractString && startswith(group, _LEGEND_DEDUPE_GROUP_PREFIX)) || continue
+		group isa AbstractString || continue
+		startswith(group, _LEGEND_CELL_GROUP_PREFIX) && delete!(trace.fields, :legendgroup)
+		startswith(group, _LEGEND_DEDUPE_GROUP_PREFIX) || continue
 		delete!(trace.fields, :legendgroup)
 		get(trace.fields, :showlegend, nothing) === false && delete!(trace.fields, :showlegend)
 	end
@@ -2599,6 +2676,7 @@ function _apply_subplot_legends!(
 				string(old_id) == new_id ? push!(kept, new_id) : push!(moved, new_id)
 			end
 			old_id == new_id || (trace.fields[:legend] = new_id)
+			_legend_cell_slice_group!(trace, new_id)
 		end
 		if !haskey(trace.fields, :showlegend)
 			trace.fields[:showlegend] =
@@ -2702,6 +2780,7 @@ function _apply_subplot_legends!(
 			replace_colors = replace_colors || reassigned,
 			fresh = fresh,
 		)
+		_legend_lists_slices(p, legend_id) && _legend_pin_order!(p, legend_key)
 		created && _legend_fill_style_font!(p, legend_key, style_font)
 		if auto
 			# Scored once the box carries its frame and font (its size).
@@ -3020,7 +3099,8 @@ current position.
     `fx > 1` → `xanchor="left"`, `fx < 0` → `"right"`, inside the nearest third.
 - `inset::Tuple{Real,Real}` (or 2-vector): `(x, y)` padding from the axes
   edges as fractions of the axes (default `(0.02, 0.03)`; values above 0.49
-  are clamped). Outside positions use it as a fixed paper offset. An `inset`
+  are clamped). Outside positions use it as a fixed paper offset; a legend
+  beside the axes is level with their top unless you give an inset. An `inset`
   without a `position` re-places the legend at the default position (the
   stored `sf.legend_position` for a SubplotFigure).
 - `xanchor`, `yanchor` (`""` = computed): `"left"|"center"|"right"|"auto"` and
@@ -3041,7 +3121,7 @@ current position.
   `position = (1, 1), xanchor = "right", yanchor = "bottom"`) may reach from
   its anchor over the gap to the next cell of its row, or into the figure
   margin beside the grid. Columns are Plotly legend groups (`traceorder="grouped"`,
-  `layout.legend.groupclick="toggleitem"`): a click toggles one entry, and the
+  `groupclick="toggleitem"`): a click toggles one entry, and the
   entries' own legend groups (stem heads, merged duplicates, `legendgroup`
   of `legend_entry!`) no longer link them to other traces. Entries added
   later join the last column; call `set_legend!` again to rebalance.
@@ -4630,7 +4710,7 @@ end
 function _subplot_updated_object(layout::Layout, key::Symbol, family::Symbol, updater, with, kwargs)
 	verb = nameof(updater)
 	update = _layout_object_update(with, kwargs, verb)
-	pop!(update.fields, :domain, nothing)
+	delete!(update.fields, :domain)
 	_widen_setter_paths!(layout.fields, _setter_write_paths(key, update), update)
 	existing = get(layout.fields, key, nothing)
 	temporary = Layout()
@@ -7293,25 +7373,11 @@ already exist, which the append-only fast path shares with the live figure
 
 - per-subplot legends whose pass after the append would change an existing
   trace (`_subplot_legends_append_only`);
-- an existing trace that draws its own colorbar: `_finalize_figure!` moves
-  bars when the plot areas around them give up room;
-- an equal-aspect cell (`scaleanchor`, or an image trace, which plotly.js
-  anchors to its x axis): its colorbars move whenever its fit changes
-  (`_fin_needs_full_staging`, checked here without the data scan).
+- traces that `_finalize_figure!` moves with the plot areas
+  (`_fin_needs_full_staging`).
 """
-function _subplot_delegate_needs_full_staging(sf::SubplotFigure, p::Plot)
-	for (key, axis) in p.layout.fields
-		(key isa Symbol && _fin_is_axis_key(key)) || continue
-		_fin_axis_key(_fin_field(axis, :scaleanchor)) === nothing || return true
-	end
-	for (index, trace) in enumerate(p.data)
-		trace isa GenericTrace || continue
-		string(get(trace.fields, :type, "")) == "image" && return true
-		slot = _cbar_slot(trace, index)
-		slot !== nothing && slot.shows && return true
-	end
-	return sf.per_subplot_legends && !_subplot_legends_append_only(p)
-end
+_subplot_delegate_needs_full_staging(sf::SubplotFigure, p::Plot) =
+	_fin_needs_full_staging(p) || (sf.per_subplot_legends && !_subplot_legends_append_only(p))
 
 # Whether the per-subplot legend pass of an append (`_apply_subplot_legends!`)
 # leaves every trace already in `p` as it is: each carries the legend id of
@@ -7332,7 +7398,9 @@ function _subplot_legends_append_only(p::Plot)
 		else
 			key = trace_keys[index]
 			key === nothing && continue
-			get(trace.fields, :legend, nothing) == _legend_id(ids[key]) || return false
+			id = _legend_id(ids[key])
+			get(trace.fields, :legend, nothing) == id || return false
+			_legend_cell_slice_group!(trace, id; write = false) || return false
 		end
 		haskey(trace.fields, :showlegend) || return false
 	end
@@ -7712,7 +7780,9 @@ function _subplot_delegate_mutator!(
 					kwargs...,
 				)
 				_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
-				_finalize_figure!(staged; live = _plot_data(getfield(sf, :fig)))
+				# Strict, as for a Plot: a write the existing traces need on
+				# the append-only fast path stages the call in full instead.
+				_finalize_figure!(staged; live = _plot_data(getfield(sf, :fig)), strict = true)
 			end
 			return nothing
 		end)
@@ -9789,7 +9859,7 @@ function _stats_bar_patterns(hatch, bar_counts::Vector{Int}, nested::Bool, who::
 	]
 end
 
-# Plotly's `marker.pattern` defaults (plotly.js 2.35.2 schema: `size` 8,
+# Plotly's `marker.pattern` defaults (plotly.js schema: `size` 8,
 # `solidity` 0.3), written for the bars whose hatch leaves them unset, so the
 # per-bar arrays stay aligned with the bars.
 const _STATS_PATTERN_DEFAULT_SIZE = 8.0
@@ -10015,9 +10085,13 @@ end
 # Deterministic id shared by the traces of one multi-series histogram call: it
 # becomes their `bingroup` (common bins) and, for overlays, their `offsetgroup`
 # (same bar slot, so they overlay inside their own subplot even under the
-# figure-wide default barmode "group"). It hashes every sample and the bin
-# options, so separate calls (and other subplot cells) get separate groups
-# while the same call always produces the same JSON.
+# figure-wide default barmode "group"; the finalizer keeps the slots of a cell
+# apart from those of other cells and bars, `_fin_bar_slots!`). It hashes
+# every sample and the bin options, so separate calls (and other subplot
+# cells) get separate groups while the same call always produces the same JSON.
+const _STATS_SLOT_PREFIX = "plotlysupply-"
+const _STATS_HISTOGRAM_SLOT_PREFIX = _STATS_SLOT_PREFIX * "histogram-"
+
 function _stats_histogram_group_id(series_list, options)
 	digest = hash(options, hash("PlotlySupply.plot_histogram"))
 	for series in series_list
@@ -10026,7 +10100,7 @@ function _stats_histogram_group_id(series_list, options)
 			digest = hash(value, digest)
 		end
 	end
-	return "plotlysupply-histogram-" * string(digest; base = 16)
+	return _STATS_HISTOGRAM_SLOT_PREFIX * string(digest; base = 16)
 end
 
 # Validate the points / jitter / pointpos keywords shared by box and violin.
@@ -10579,15 +10653,10 @@ _scat_coordinate_is_gap(v) = v === missing || v === nothing || (v isa AbstractFl
 # updates, exports, `json`, HTML) is written with this style, under which a
 # Rational is its `Float64` value; the figure keeps the caller's vectors, as
 # for any other data.
-if isdefined(PlotlyBase.JSON, :JSONStyle)
-	struct _PlotlyJSONStyle <: PlotlyBase.JSON.JSONStyle end
-	PlotlyBase.JSON.lower(::_PlotlyJSONStyle, x::Rational) = Float64(x)
-	# Splatted into the keywords of every `JSON.json` call that writes for plotly.js.
-	const _PLOTLY_JSON_STYLE = (style = _PlotlyJSONStyle(),)
-else
-	# JSON.jl before 1.0 writes every Real as a number.
-	const _PLOTLY_JSON_STYLE = NamedTuple()
-end
+struct _PlotlyJSONStyle <: JSON.JSONStyle end
+JSON.lower(::_PlotlyJSONStyle, x::Rational) = Float64(x)
+# Splatted into the keywords of every `JSON.json` call that writes for plotly.js.
+const _PLOTLY_JSON_STYLE = (style = _PlotlyJSONStyle(),)
 
 function _scat_check_values(v::AbstractArray, who::AbstractString, name::Symbol)
 	T = eltype(v)
@@ -10923,14 +10992,13 @@ end
 # Per-point text labels of each series (`nothing`: no labels). `text` is a
 # string (one label for every point), a vector (the labels of a one-series
 # call, or the same labels for every series) or a vector of vectors (one label
-# vector per series). Labels are plain text (`_label_plain`; Plotly does not
-# typeset trace text); numbers are printed, `nothing`/`missing` are blank.
+# vector per series). Numbers are printed, `nothing`/`missing` are blank.
 function _scat_series_text(text, nested::Bool, lengths::Vector{Int}, who::AbstractString)
 	n = length(lengths)
 	out = Vector{Any}(nothing, n)
 	text === nothing && return out
 	if text isa AbstractString
-		fill!(out, _label_plain(text))
+		fill!(out, _label_or_plain(text))
 		return out
 	end
 	text isa AbstractVector || throw(ArgumentError(
@@ -10957,7 +11025,7 @@ function _scat_text_labels(labels::AbstractVector, n::Int, who::AbstractString, 
 	out = Vector{String}(undef, n)
 	for (index, label) in zip(1:n, labels)
 		out[index] = if label isa AbstractString
-			_label_plain(label)
+			_label_or_plain(label)
 		elseif label === nothing || label === missing
 			""
 		elseif label isa Real
@@ -11056,6 +11124,10 @@ function _scat_trace(
 	isempty(style.fillcolor) || (fields[:fillcolor] = style.fillcolor)
 	if text !== nothing
 		fields[:text] = text
+		# A hover label is typeset only when it is math as a whole.
+		if any(_text_is_math, text isa AbstractString ? (text,) : text)
+			fields[:hovertext] = text isa AbstractString ? _label_plain(text) : map(_label_plain, text)
+		end
 		isempty(textposition) || (fields[:textposition] = String(textposition))
 		textsize > 0 && (fields[:textfont] = attr(size = textsize))
 	end
@@ -11090,7 +11162,7 @@ function _scat_export_line_simplify!(data::AbstractVector)
 	return data
 end
 
-# plotly.js layout `font.color` default (`Color.defaultLine`, plotly.js 2.35.2
+# plotly.js layout `font.color` default (`Color.defaultLine`, plotly.js
 # schema): the colour of text when neither the layout nor its template sets one.
 const _SCAT_PLOTLY_FONT_COLOR = "#444"
 
@@ -11112,7 +11184,7 @@ function _scat_text_color(fig)
 end
 
 # `markevery` hides the skipped markers through `selectedpoints` (see
-# `_markevery_fields`), and plotly.js 2.35.2 then also dims the TEXT of every
+# `_markevery_fields`), and plotly.js then also dims the TEXT of every
 # unselected point unless `unselected.textfont.color` or
 # `selected.textfont.color` is set (`makeSelectedTextStyleFns`: unselected
 # text is `addOpacity(color, DESELECTDIM)` otherwise), so labels of the
@@ -11407,7 +11479,7 @@ function _scat_segment_hits_box(x1, y1, x2, y2, u0, u1, v0, v1)
 end
 
 # Share of the axis length plotly.js' autorange leaves empty beyond a padded
-# extreme: plotly.js 2.35.2 `makePadFn` pads it by `0.05 * ax._length` px,
+# extreme: plotly.js `makePadFn` pads it by `0.05 * ax._length` px,
 # while a `tozero` extreme at 0 (a `fill = "tozeroy"` baseline) gets no pad.
 # The few px of marker radius plotly adds as well are ignored.
 const _SCAT_LEGEND_AUTORANGE_PAD = 0.05
@@ -11497,12 +11569,25 @@ function _scat_best_legend_position(p::Plot)
 	size = _legend_box_size(p, "legend")
 	box = size === nothing ? nothing :
 		(size[1] + _LEGEND_CELL_SLACK_PX[1], size[2] + _LEGEND_CELL_SLACK_PX[2])
+	w, h = _scat_legend_figure_px(p.layout)
+	aspect = _legend_chart_aspect(p, "legend", w, h)
+	if aspect !== nothing
+		box = _legend_box_size(p, "legend"; orientation = "v")
+		box === nothing && return nothing
+		# plotly.js wraps the rows of a legend below the figure.
+		rows = _legend_box_size(p, "legend"; orientation = "h", wrap = w)[2]
+		# The chart shares the width with the colour bars beside it.
+		bars = first(_fin_collect_bars(p, ()))
+		w -= sum((_fin_bar_width(p.layout, item, h) for items in values(bars) for item in items
+			if _fin_bar_vertical(item.bar)); init = 0.0)
+		return _legend_chart_side(p, "legend", w, h, box .+ _LEGEND_CELL_SLACK_PX, aspect; below = rows)
+	end
 	# A figure of one polar subplot over the whole paper (vm-06): its data,
 	# angular and radial tick labels are scored (`_legend_best_polar_position`).
 	polar = _scat_legend_polar_subplot(p)
 	if polar !== nothing
 		box === nothing && return nothing
-		w, h = _scat_legend_polar_area_px(p, _scat_legend_figure_px(p.layout)...)
+		w, h = _scat_legend_polar_area_px(p, w, h)
 		# beside the disk when no corner is free: below it, the legend would
 		# meet the angular tick labels plotly.js draws under the disk
 		return _legend_best_polar_position(p, eachindex(p.data), polar, w, h, box; outside = :outside_right)
@@ -11649,7 +11734,7 @@ end
 const _ScatLegendSeries = Tuple{Symbol, Vector{Float64}, Vector{Float64}, Symbol, String}
 
 # ── vm-05: categories, dates, bars, boxes and violins ───────────────────────
-# Coordinates on an axis that is not numeric are mapped as plotly.js 2.35.2
+# Coordinates on an axis that is not numeric are mapped as plotly.js
 # maps them: a category axis puts its categories at 0, 1, 2, … (in the order
 # of `categoryorder`: first appearance in the traces, `categoryarray` first,
 # or sorted), a date axis at milliseconds since 1970-01-01 (UTC). An axis
@@ -11867,9 +11952,8 @@ end
 _scat_legend_slot(parts::Vector{Vector{Float64}}) =
 	_scat_legend_slot(length(parts) == 1 ? parts[1] : reduce(vcat, parts))
 
-# Default bar, box and violin gaps of plotly.js 2.35.2 (`bargap` 0.2,
-# `boxgap` and `violingap` 0.3) and their modes (`barmode` "group", the
-# others "overlay").
+# Default bar, box and violin gaps of plotly.js (`bargap` 0.2, `boxgap` and
+# `violingap` 0.3) and their modes (`barmode` "group", the others "overlay").
 const _SCAT_LEGEND_BLOCK_LAYOUT = Dict(
 	"bar" => (:bargap, 0.2, :barmode, "group"),
 	"box" => (:boxgap, 0.3, :boxmode, "overlay"),
@@ -11918,24 +12002,20 @@ function _scat_legend_violin_bandwidth(fields, values::Vector{Float64})
 end
 
 # How the blocks of one bar, box or violin trace are laid out across their
-# positions (`_scat_legend_block_series!`): `grouped` (the "group" mode) puts
-# member `group` of `count` side by side in the slot `full` wide, else each
-# block is centred on its position; values are log10 on a log value axis
+# positions (`_scat_legend_block_series!`): in a slot `width` wide whose
+# centre lies `centre` from the position; values are log10 on a log value axis
 # (`log_values`), positions on a log position axis (`pos_log`); `horizontal`
 # blocks grow along x.
 struct _ScatLegendBlockGeometry
-	grouped::Bool
-	full::Float64
-	group::Int
-	count::Int
+	centre::Float64
+	width::Float64
 	log_values::Bool
 	pos_log::Bool
 	horizontal::Bool
 end
 
-_scat_legend_block_span(g::_ScatLegendBlockGeometry, position::Float64, width::Float64) = g.grouped ?
-	(position - g.full / 2 + g.group * g.full / g.count, position - g.full / 2 + (g.group + 1) * g.full / g.count) :
-	(position - width / 2, position + width / 2)
+_scat_legend_block_span(g::_ScatLegendBlockGeometry, position::Float64, width::Float64 = g.width) =
+	(position + g.centre - width / 2, position + g.centre + width / 2)
 _scat_legend_block_value(g::_ScatLegendBlockGeometry, v::Float64) =
 	g.log_values ? (v > 0 ? log10(v) : (v == 0 ? -Inf : NaN)) : v
 _scat_legend_block_position(g::_ScatLegendBlockGeometry, v::Float64) = g.pos_log ? (v > 0 ? log10(v) : NaN) : v
@@ -11950,14 +12030,15 @@ function _scat_legend_push_rect!(us::Vector{Float64}, vs::Vector{Float64}, g::_S
 	return nothing
 end
 
-# The bars of one bar trace (plotly.js 2.35.2 bar geometry: `base`, `width`,
-# `offset` per bar or for all, the "stack"/"relative" running sums in
-# `stacked`, error bars past the bar end) pushed to `us`/`vs`. A function
-# barrier: every argument has its concrete type, so the loop over the bars
-# allocates only the rectangles (perf-blocklegend: ~700 B per bar before).
+# The bars of one bar trace (plotly.js bar geometry: `base`, `width`,
+# `offset` per bar or for all, the "stack"/"relative" running sums of its
+# `group` in `stacked`, error bars past the bar end) pushed to `us`/`vs`. A
+# function barrier: every argument has its concrete type, so the loop over the
+# bars allocates only the rectangles (perf-blocklegend: ~700 B per bar before).
 function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_ScatLegendBlockGeometry,
 		values::Vector{Float64}, positions::Vector{Float64}, bases, widths, offsets, error, stack::String,
-		stacked::Dict{Tuple{Symbol, Symbol, Float64}, Tuple{Float64, Float64}}, pos_key::Symbol, val_key::Symbol)
+		stacked::Dict{Tuple{Symbol, Symbol, Int, Float64}, Tuple{Float64, Float64}}, pos_key::Symbol, val_key::Symbol,
+		group::Int)
 	n = min(length(values), length(positions))
 	sizehint!(us, 2n)
 	sizehint!(vs, 2n)
@@ -11966,13 +12047,14 @@ function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_S
 		(isfinite(position) && isfinite(value)) || continue
 		base = _scat_legend_per_point(bases, index, 0.0)
 		if !isempty(stack)
-			above, below = get(stacked, (pos_key, val_key, position), (0.0, 0.0))
+			slot = (pos_key, val_key, group, position)
+			above, below = get(stacked, slot, (0.0, 0.0))
 			if stack == "stack" || value >= 0
 				base = above
-				stacked[(pos_key, val_key, position)] = (above + value, below)
+				stacked[slot] = (above + value, below)
 			else
 				base = below
-				stacked[(pos_key, val_key, position)] = (above, below + value)
+				stacked[slot] = (above, below + value)
 			end
 		end
 		top = base + value
@@ -11983,13 +12065,13 @@ function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_S
 			value >= 0 ? (hi = max(hi, top + plus); lo = min(lo, top - minus)) :
 				(lo = min(lo, top - plus); hi = max(hi, top + minus))
 		end
-		width = _scat_legend_per_point(widths, index, g.full)
+		width = _scat_legend_per_point(widths, index, g.width)
 		# An explicit `offset` puts the bar at [position + offset,
 		# position + offset + width] in every bar mode (plotly.js).
 		a = if offsets === nothing
 			_scat_legend_block_span(g, position, width)
 		else
-			start = position + _scat_legend_per_point(offsets, index, -width / 2)
+			start = position + _scat_legend_per_point(offsets, index, g.centre - width / 2)
 			(start, start + width)
 		end
 		a = (_scat_legend_block_position(g, a[1]), _scat_legend_block_position(g, a[2]))
@@ -12045,7 +12127,7 @@ function _scat_legend_sample_rects!(us::Vector{Float64}, vs::Vector{Float64}, g:
 				lo, hi = lo - 2 * bandwidth, hi + 2 * bandwidth
 			end
 		end
-		a0, a1 = _scat_legend_block_span(g, position, g.full)
+		a0, a1 = _scat_legend_block_span(g, position)
 		# The sample points of "all": beside the box, `pointpos` half
 		# widths from its centre, spread `jitter` half widths.
 		if all_points
@@ -12073,8 +12155,12 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 	xzero = false
 	# Positions of every block per (type, position axis): the slot width.
 	slots = Dict{Tuple{String, Symbol}, Vector{Vector{Float64}}}()
-	# Groups per (type, position axis): offsetgroup (or trace) => index.
+	# Groups per (type, position axis): offsetgroup => index. A bar trace
+	# without one has its own group in the "group" mode and shares one group
+	# in the other modes (plotly.js 4.4 draws groups side by side in each).
 	groups = Dict{Tuple{String, Symbol}, Dict{Any, Int}}()
+	block_mode(type) = (given = get(layout.fields, _SCAT_LEGEND_BLOCK_LAYOUT[type][3], nothing);
+		given isa Union{AbstractString, Symbol} && !isempty(String(given)) ? String(given) : _SCAT_LEGEND_BLOCK_LAYOUT[type][4])
 	parsed = Vector{Any}(undef, length(blocks))
 	for (number, (fields, type, ykey)) in enumerate(blocks)
 		horizontal = _scat_legend_horizontal(fields, type)
@@ -12102,32 +12188,40 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		family = (type, pos_key)
 		push!(get!(Vector{Vector{Float64}}, slots, family), positions)
 		members = get!(Dict{Any, Int}, groups, family)
-		group = something(get(fields, :offsetgroup, nothing), number)
+		group = something(get(fields, :offsetgroup, nothing), type == "bar" && block_mode(type) != "group" ? "" : number)
 		haskey(members, group) || (members[group] = length(members))
 		parsed[number] = (horizontal, pos_key, val_key, val_axis.kind === :log, pos_log, values, positions, members[group])
 	end
-	# Running sums of stacked bars per (position axis, value axis, position):
-	# above and below the base for "relative", one signed sum for "stack".
-	stacked = Dict{Tuple{Symbol, Symbol, Float64}, Tuple{Float64, Float64}}()
+	# Running sums of stacked bars per (position axis, value axis, group,
+	# position): above and below the base for "relative", one signed sum for
+	# "stack".
+	stacked = Dict{Tuple{Symbol, Symbol, Int, Float64}, Tuple{Float64, Float64}}()
 	# The slot width of each family, computed once (perf-blocklegend).
 	full_widths = Dict{Tuple{String, Symbol}, Float64}()
+	apart = Dict{Tuple{String, Symbol}, Bool}()
 	for (number, (fields, type, ykey)) in enumerate(blocks)
 		horizontal, pos_key, val_key, log_values, pos_log, values, positions, group = parsed[number]
-		gap_key, gap_default, mode_key, mode_default = _SCAT_LEGEND_BLOCK_LAYOUT[type]
+		gap_key, gap_default = _SCAT_LEGEND_BLOCK_LAYOUT[type]
 		gap = something(_scat_legend_number(get(layout.fields, gap_key, nothing)), gap_default)
-		given_mode = get(layout.fields, mode_key, nothing)
-		mode::String = given_mode isa Union{AbstractString, Symbol} && !isempty(String(given_mode)) ?
-			String(given_mode) : mode_default
+		mode::String = block_mode(type)
 		family = (type, pos_key)
 		full = get!(() -> _scat_legend_slot(slots[family]) * (1 - clamp(gap, 0.0, 1.0)), full_widths, family)
+		# Bars without a group of their own whose positions all differ keep the
+		# full width (plotly.js `setOffsetAndWidth`).
 		count = length(groups[family])
-		geometry = _ScatLegendBlockGeometry(mode == "group", full, group, count, log_values, pos_log, horizontal)
+		if count > 1 && type == "bar" && all(k -> k isa Int, keys(groups[family]))
+			get!(() -> allunique(reduce(vcat, slots[family])), apart, family) && ((group, count) = (0, 1))
+		end
+		side_by_side = type == "bar" || mode == "group"
+		slot = side_by_side ? full / count : full
+		geometry = _ScatLegendBlockGeometry(side_by_side ? (group + 0.5) * slot - full / 2 : 0.0, slot,
+			log_values, pos_log, horizontal)
 		us, vs = Float64[], Float64[]
 		if type == "bar"
 			error = _scat_legend_error_arrays(get(fields, horizontal ? :error_x : :error_y, nothing))
 			_scat_legend_bar_rects!(us, vs, geometry, values, positions, get(fields, :base, nothing),
 				get(fields, :width, nothing), get(fields, :offset, nothing), error,
-				mode in ("stack", "relative") ? mode : "", stacked, pos_key, val_key)
+				mode in ("stack", "relative") ? mode : "", stacked, pos_key, val_key, group)
 			horizontal ? (xpadded = true; xzero = true) : (pads[val_key] = true; push!(zero_keys, val_key))
 		else
 			_scat_legend_sample_rects!(us, vs, geometry, fields, type, values, positions)
@@ -12211,7 +12305,7 @@ function _scat_legend_scores(
 		mode = string(get(fields, :mode, "lines+markers"))
 		shape = _cmn_mapping_get(get(fields, :line, nothing), :shape)
 		shape = shape isa AbstractString ? String(shape) : "linear"
-		# plotly.js 2.35.2 scatter `calcAxisExpansion`: the x extremes are padded
+		# plotly.js scatter `calcAxisExpansion`: the x extremes are padded
 		# with y error bars, or with markers or text unless the trace fills to y = 0.
 		xpadded |= _scat_legend_error_arrays(get(fields, :error_y, nothing)) !== nothing ||
 			(fill != "tozeroy" && (occursin("markers", mode) || occursin("text", mode)))
@@ -12399,7 +12493,7 @@ function _scat_legend_reach(fields, mode::AbstractString)
 end
 
 # Whether the line plotly.js draws from (u1, v1) to (u2, v2) for the scatter
-# `line.shape` `shape` meets the box [u0, ub] x [v0, vb] (plotly.js 2.35
+# `line.shape` `shape` meets the box [u0, ub] x [v0, vb] (plotly.js
 # `line_points`: "hv" goes across then up, "vh" up then across, "hvh"/"vhv"
 # turn at the midpoint; "linear" and "spline" are scored as the straight
 # segment).
@@ -13576,7 +13670,8 @@ function _stats_histogram!(
 	# bars are arranged by plotly's default "group" mode, keeps the figure-wide
 	# mode and overlays only this call's series through one shared
 	# `offsetgroup` (traces of one offset group share their positions under
-	# "group"). Under an explicit or existing "overlay" neither is needed.
+	# "group"), beside the slots of the other bars there (`_fin_bar_slots!`).
+	# Under an explicit or existing "overlay" neither is needed.
 	slot_overlay = overlay && mode === nothing &&
 		(cell !== nothing || any(trace -> _stats_is_barlike(trace), _plot_data(fig)))
 	root_overlay = overlay && mode === nothing && !slot_overlay
@@ -13838,7 +13933,8 @@ at their default take the active [`PlotStyle`](@ref)'s per-trace defaults
   entry per series and a scalar applies to all.
 - `text = nothing`: per-point labels drawn at the points (`mode` gains
   `"text"`): a string for every point, a vector of labels (strings or numbers;
-  shared by all series), or a vector of label vectors (one per series).
+  shared by all series), or a vector of label vectors (one per series). Math is
+  typeset (`"\$x_1\$"`); the hover boxes show it as Unicode.
   `textposition = ""` (`"top center"`, `"middle right"`, ... any of the nine
   `"<top|middle|bottom> <left|center|right>"`) and `textsize = 0` (px) style
   them. With `markevery`, every label is still drawn at full strength: the
@@ -14250,7 +14346,7 @@ function _stem_impl!(
 	return nothing
 end
 
-# oned-stem-no-frame: plotly.js 2.35 draws empty axis lines (no spines, no
+# oned-stem-no-frame: plotly.js draws empty axis lines (no spines, no
 # frame) on a subplot as soon as one of its traces has a non-zero `zorder`, so
 # the stems are drawn below the heads by trace order instead, as in
 # matplotlib (a stem never crosses a hollow or white-faced head): the `n`
@@ -14672,7 +14768,7 @@ Histogram of the samples `x`. Returns a `PlotlyBase.Plot`, or a
 - `nbinsx::Integer = 0`: approximate number of bins (`0` = automatic). It is
   neither exact nor a strict maximum: plotly rounds the bin width (data range
   / `nbinsx`) to a "nice" value and aligns the edges to round numbers, so the
-  drawn count differs (measured with plotly.js 2.35: 31 bins for
+  drawn count differs (measured with plotly.js: 31 bins for
   `nbinsx = 30` on `randn(500)`, 20 on `rand(500)`). Use `bins` for exact
   bins. With `orientation = "h"` it applies to the bins along y.
 - `bins = nothing`: explicit bins `(start, stop, width)` in data units, e.g.
@@ -15065,7 +15161,7 @@ const _POLAR_THETAUNITS = ("degrees", "radians")
 # default angular grid.
 const _SCAT_POLAR_RLABEL_ANGLE = 22.5
 # Most radial ticks plotly.js may draw on a radial axis without tick settings.
-# Left to itself plotly.js 2.35 puts ten ticks 0.1 apart on r in [0, 0.9] of a
+# Left to itself plotly.js puts ten ticks 0.1 apart on r in [0, 0.9] of a
 # 700 x 500 figure, and their labels, drawn along the angled radial axis, run
 # into each other; at most 6 ticks (matplotlib draws about 5 radial rings)
 # keeps them apart (renders compared in the V4 review).
@@ -15653,10 +15749,8 @@ function _field2d_labels(labels, who::AbstractString, name::AbstractString)
 	(labels isa AbstractVector || labels isa Tuple) || throw(ArgumentError(
 		"$(who): `$(name)` must be a vector of labels; got $(typeof(labels)).",
 	))
-	# Colorbar tick labels: math as Unicode with <sup>/<sub> (`_label_plain`;
-	# plotly.js 2.35.2 never finishes MathJax colorbar tick labels).
 	return String[
-		_label_plain(label isa AbstractString ? label : string(label))
+		_label_or_plain(label isa AbstractString ? label : string(label))
 		for label in labels
 	]
 end
@@ -15918,7 +16012,7 @@ function _field2d_axis_scale(fig, id::AbstractString)
 end
 
 # The colour scale plotly.js gives a colour axis that sets none
-# (`autocolorscale`, plotly.js 2.35.2 colorscale/calc.js): the layout's
+# (`autocolorscale`, plotly.js colorscale/calc.js): the layout's
 # `colorscale.diverging` for limits across zero, `.sequential` from zero up,
 # else `.sequentialminus`. It is read from the layout, else from its
 # template (in a SubplotFigure call the live figure's), else from the
@@ -17303,7 +17397,7 @@ function _contour_add!(
 	# which hid the bar of the axis' other members; they leave the axis alone
 	# (an invalid axis id is still refused).
 	single_colour && coloraxis !== nothing && _normalize_coloraxis(coloraxis, who)
-	# plotly.js 2.35.2 binds a contour coloured by its levels (filled bands,
+	# plotly.js binds a contour coloured by its levels (filled bands,
 	# level-coloured lines) to a colour axis only beside other such contours:
 	# next to a heatmap it reports the axis "linked to incompatible
 	# colorscales" and drops it from every member, which then draw two bars,
@@ -20970,6 +21064,7 @@ function _extended_slice_plot(
 		fontsize = fontsize,
 		apply_template = true,
 	)
+	_scat_place_legend!(fig, :none)
 	return _extended_maybe_show(fig, show, width, height, title)
 end
 
@@ -20990,6 +21085,7 @@ function _extended_slice_append!(
 	trace = _pie_trace(constructor, who, values; labels = labels, colors = colors, hole = hole)
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
+	legend_state = _scat_legend_state(fig)
 	push!(_plot_data(fig), trace)
 	_extended_apply_figure_options!(
 		fig,
@@ -21000,6 +21096,7 @@ function _extended_slice_append!(
 		fontsize = fontsize,
 		apply_template = false,
 	)
+	_scat_place_legend!(fig, legend_state)
 	_refresh!(fig)
 	return nothing
 end
@@ -21009,7 +21106,9 @@ end
 		height=0, fontsize=0, show=false)
 
 Pie chart of `values`, or a donut chart when `hole > 0`. Each value is one
-slice whose angle is proportional to it.
+slice whose angle is proportional to it. The legend lists the slices and stands
+beside or below the chart. A label that does not fit its slice is written
+outside it.
 
 # Arguments
 - `values::AbstractVector`: non-negative finite numbers (numeric strings are
@@ -21019,7 +21118,7 @@ slice whose angle is proportional to it.
 - `labels::Union{Nothing,AbstractVector} = nothing`: one label per slice
   (default: the indices `0, 1, …`). Plotly sums slices that share a label.
   Slice text is drawn without MathJax, so a label containing `\$…\$` math is
-  converted to Unicode with sub/superscripts (`"\$\\alpha\$"` → `"α"`); an odd
+  converted to Unicode with sub/superscripts (`"\$\\alpha\$"` → an italic α); an odd
   number of unescaped `\$` is an `ArgumentError` (write `\\\$` for a dollar sign).
 - `hole::Real = 0`: radius of the donut hole as a fraction of the pie radius,
   in `[0, 1)`.
@@ -21235,7 +21334,7 @@ function _hierarchy_trace(
 end
 
 # A tree plotly.js can draw (apib-05; it draws an empty figure otherwise, render
-# probe apib05b over plotly.js 2.35.2 sunburst/treemap `calc`). plotly.js names
+# probe apib05b over plotly.js sunburst/treemap `calc`). plotly.js names
 # a sector by its id (or label) as a JavaScript string, so 2 and 2.0 and "2"
 # are one name; a parent that is `nothing`, "" or `false` makes the sector a
 # root, and a sector without a name is left out. With a root, every other
@@ -21997,7 +22096,8 @@ end
 		height=0, fontsize=0, show=false)
 
 Funnel-area chart: stacked trapezoids whose areas are proportional to
-`values`, top to bottom in the given order.
+`values`, top to bottom in the given order. The legend lists the stages and
+stands beside or below the chart.
 
 # Arguments
 - `values::AbstractVector`: non-negative finite numbers (numeric strings are
@@ -23527,7 +23627,7 @@ function _stats_bin_position(value, log_axis::Bool)
 end
 
 # Whether a histogram's binning axis is logarithmic after this call: the
-# requested scale, else the figure's current axis type. plotly.js 2.35 cannot
+# requested scale, else the figure's current axis type. plotly.js cannot
 # bin a histogram or histogram2d on a log axis: automatic bins mix a log-unit
 # bin end with a data-unit size and come out empty (gd.calcdata holds no
 # counts for x = exp.(randn(5000)) on a log x axis), and explicit bins are
@@ -23546,7 +23646,7 @@ end
 # bins below must round the same way to reproduce plotly's bin width.
 _stats_js_floor_log10(value::Float64) = floor(log(value) / log(10.0))
 
-# Automatic bins `(start, stop, width)` of one axis, reproducing plotly.js 2.35
+# Automatic bins `(start, stop, width)` of one axis, reproducing plotly.js
 # `Axes.autoBin` for numeric data on a linear (or log, which plotly bins
 # linearly) axis, so a histogram2d binned in Julia (colornorm = :log) gets the
 # bins plotly would pick for the same data, and a 1-D histogram on a log axis
@@ -23554,7 +23654,7 @@ _stats_js_floor_log10(value::Float64) = floor(log(value) / log(10.0))
 # data. `samples` are the finite values; `total` is the length of the
 # original data including missing/non-finite entries, which plotly keeps in
 # the sample count of its 2σ/n^p estimate (p = 1/4 for 2-D histograms, 0.4
-# for 1-D ones: plotly.js 2.35 `Axes.autoBin`, `Math.pow(t.length, n ? .25 :
+# for 1-D ones: plotly.js `Axes.autoBin`, `Math.pow(t.length, n ? .25 :
 # .4)`). `nbins > 0` is the requested (approximate) bin count, as plotly's
 # `nbinsx`. Verified against the bins plotly.js computes (gd._fullData
 # xbins/ybins) for normal, uniform, integer, constant, single-sample, scaled
@@ -23837,13 +23937,11 @@ function _stats_histogram2d!(
 		isempty(histnorm) || (fields[:histnorm] = histnorm)
 		trace = histogram2d(; fields...)
 	end
-	# User colorbar tick labels: math as Unicode with <sup>/<sub>
-	# (`_label_plain`; plotly.js 2.35.2 never finishes MathJax colorbar tick
-	# labels); the automatic decade labels of the log norm are plotly HTML
-	# and stay verbatim.
+	# The automatic decade labels of the log norm are plotly HTML and stay
+	# verbatim.
 	ticktext = mapped.ticktext
 	if o.colorbar_ticklabels !== nothing && ticktext !== nothing
-		ticktext = String[isempty(label) ? "" : _label_plain(label) for label in ticktext]
+		ticktext = String[_label_or_plain(label) for label in ticktext]
 	end
 	colorbar = _colorbar_attr(;
 		title = colorbar_title,
@@ -24116,8 +24214,8 @@ end
 
 # ── Annotations ──────────────────────────────────────────────────────
 
-# Attribute names of a plotly.js 2.35.2 `layout.annotations` item (the version
-# PlotlyBase's schema describes). Keyword arguments of `annotate!` are
+# Attribute names of a plotly.js `layout.annotations` item (compared with the
+# bundled plotly.js by test/export.jl). Keyword arguments of `annotate!` are
 # accepted when their first `_`-separated segment is one of these, so
 # `arrowhead = 2` and `hoverlabel_bgcolor = "white"` pass through while a
 # typo such as `arowhead` is an error instead of being silently ignored.
@@ -24139,7 +24237,7 @@ const _ANNOTATION_COORDS = (:data, :axes, :paper, :figure)
 # shift of `offset`), so `_figure_annotations_place!` can re-place it.
 const _FIGURE_ANNOTATION_PREFIX = "plotlysupply:figure:"
 
-# plotly.js 2.35.2 "auto" anchor of a paper- or domain-referenced annotation
+# plotly.js "auto" anchor of a paper- or domain-referenced annotation
 # without an arrow (annotations/draw.js: `t < 1/3 ? "left" : t > 2/3 ?
 # "right" : "center"` with t = x, and t = 1 - y for the vertical anchor).
 _annotation_auto_xanchor(fraction::Real) = fraction < 1 / 3 ? "left" : fraction > 2 / 3 ? "right" : "center"
@@ -24325,7 +24423,7 @@ function _annotation_anchor(anchor, who::AbstractString)
 	return pair
 end
 
-# plotly.js 2.35.2 axis defaults (plots/cartesian/tick_mark_defaults.js,
+# plotly.js axis defaults (plots/cartesian/tick_mark_defaults.js,
 # line_grid_defaults.js) for an axis that sets neither: `ticklen` 5 px,
 # `linewidth` 1 px.
 const _ANNOTATION_PLOTLY_TICKLEN = 5.0
@@ -25534,10 +25632,18 @@ function _sankey_trace(
 	_extended_check_numbers(who, "target", target; nonnegative = true, integer = true)
 	_extended_check_numbers(who, "value", value; nonnegative = true)
 	node = Dict{Symbol, Any}()
-	label === nothing || (node[:label] = _extended_plain_labels(label, who, "label"))
+	labels = label === nothing ? String[] : _extended_plain_labels(label, who, "label")
+	nodes = _sankey_node_count(label, source, target)
+	if nodes > length(labels)
+		label === nothing || @warn "$(who): `source` and `target` refer to a node without a name in `label`. The indices " *
+			"start at 0, so node 0 has the first of the $(length(labels)) names."
+		# plotly.js colours a node through its label and draws one without a label
+		# black. (Every node has a link: no index needs to exceed this count.)
+		labels = vcat(labels, fill("", Int(min(nodes, length(labels) + 2n)) - length(labels)))
+	end
+	node[:label] = labels
 	if node_color isa AbstractVector
 		if !isempty(node_color)
-			nodes = _sankey_node_count(label, source, target)
 			length(node_color) == nodes || throw(ArgumentError(
 				"$(who): `node_color` must have one colour per node ($(nodes) nodes: " *
 				"the labels and every index in `source`/`target`); got $(length(node_color)).",
@@ -25704,8 +25810,8 @@ end
 # One dimension: a `label => values` Pair (a non-vector iterable is
 # collected), or a raw plotly `attr(...)` passed through unchanged. Plotly
 # hands parcoords axis titles to MathJax, but places the typeset result at the
-# top tick label instead of above the axis (seen on 700x500 renders with
-# plotly.js 2.35.2), so labels take the Unicode `_label_plain` path.
+# top tick label instead of above the axis, so labels take the Unicode
+# `_label_plain` path.
 function _parcoords_dim(who::AbstractString, dimension, position::Integer)
 	if dimension isa Pair
 		label = first(dimension)
@@ -25777,23 +25883,6 @@ function _parcoords_trace(who::AbstractString, dimensions::AbstractVector; line_
 	return parcoords(; kw...)
 end
 
-# Parcoords draws its dimension labels above the plot area, in the band the
-# figure title uses. With a title, the top margin is raised to hold both: the
-# label line and the title line (font size `f`, default 12 px; the title is
-# drawn 1.4× larger by plotly's default template) plus padding. The values
-# were tuned on renders at 700×500 px with fontsize 12 and 20.
-function _parcoords_title_margin!(fig, fontsize::Real)
-	font = fontsize > 0 ? Float64(fontsize) : 12.0
-	needed = ceil(Int, 56 + 2 * font + 1.4 * font + 8)
-	layout = _plot_layout(fig)
-	margin = _symbol_dict(get(layout.fields, :margin, nothing))
-	current = get(margin, :t, nothing)
-	current isa Real && current >= needed && return nothing
-	margin[:t] = needed
-	relayout!(fig, margin = attr(; margin...))
-	return nothing
-end
-
 """
 	plot_parcoords(dimensions; line_color=nothing, colorscale="", title="",
 		width=0, height=0, fontsize=0, show=false)
@@ -25855,7 +25944,6 @@ function plot_parcoords(
 		fontsize = fontsize,
 		apply_template = true,
 	)
-	isempty(title_text) || _parcoords_title_margin!(fig, fontsize)
 	# The margins its decorations need (finalize.jl, vm-17/vm-18/style-07): settled when built.
 	_finalize_figure!(fig)
 	return _extended_maybe_show(fig, show, width, height, title)
@@ -25913,7 +26001,6 @@ function plot_parcoords!(
 		fontsize = fontsize,
 		apply_template = false,
 	)
-	isempty(title_text) || _parcoords_title_margin!(fig, fontsize)
 	_refresh!(fig)
 	return nothing
 end
@@ -26434,7 +26521,7 @@ function _image_flip(source, flip_rows::Bool, flip_columns::Bool)
 end
 
 # ── `interpolation = :bilinear` images (G67) ──
-# plotly.js 2.35.2 (traces/image/plot.js) smooths an image only when it is a
+# plotly.js (traces/image/plot.js) smooths an image only when it is a
 # `source` URL: its `_realImage` path needs zsmooth "fast", `!_hasZ`,
 # `_hasSource` and linear axes, and then lets the renderer scale one <image>.
 # A `z` image is always painted as one flat rectangle per pixel, whatever
@@ -26920,64 +27007,54 @@ function _require_equal_geo_lengths(
 end
 
 # Top-level trace attributes of the map trace types, as the bundled plotly.js
-# 2.35.2 (the `plotlyjs` artifact in Artifacts.toml) lists them in
-# `Plotly.PlotSchema.get().traces[kind].attributes` (`_deprecated` dropped).
-# The `trace` keyword of the map constructors and mutators holds raw trace
-# attributes; a name outside this list was silently ignored by plotly.js, so
-# a typo, a layout key or a keyword of another plotting function went
-# unnoticed. Keep the list in step with the bundled plotly.js when it is
-# upgraded.
+# lists them (`Plotly.PlotSchema.get().traces[kind].attributes`; compared with
+# it by test/export.jl). The `trace` keyword of the map constructors and
+# mutators holds raw trace attributes; plotly.js silently ignores a name
+# outside this list, so a typo, a layout key or a keyword of another plotting
+# function would go unnoticed.
 const _MAP_TRACE_ATTRIBUTE_NAMES = Dict{String,Set{String}}(
 	"choropleth" => Set{String}([
 		"autocolorscale", "coloraxis", "colorbar", "colorscale", "customdata",
-		"customdatasrc", "featureidkey", "geo", "geojson", "hoverinfo", "hoverinfosrc",
-		"hoverlabel", "hovertemplate", "hovertemplatesrc", "hovertext", "hovertextsrc",
-		"ids", "idssrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "locationmode", "locations", "locationssrc", "marker", "meta",
-		"metasrc", "name", "reversescale", "selected", "selectedpoints", "showlegend",
-		"showscale", "stream", "text", "textsrc", "transforms", "uid", "uirevision",
-		"unselected", "visible", "z", "zauto", "zmax", "zmid", "zmin", "zsrc",
+		"featureidkey", "geo", "geojson", "hoverinfo", "hoverlabel", "hovertemplate",
+		"hovertemplatefallback", "hovertext", "ids", "legend", "legendgroup",
+		"legendgrouptitle", "legendrank", "legendwidth", "locationmode", "locations",
+		"marker", "meta", "name", "reversescale", "selected", "selectedpoints",
+		"showlegend", "showscale", "text", "uid", "uirevision", "unselected", "visible",
+		"z", "zauto", "zmax", "zmid", "zmin",
 	]),
 	"scattergeo" => Set{String}([
-		"connectgaps", "customdata", "customdatasrc", "featureidkey", "fill",
-		"fillcolor", "geo", "geojson", "hoverinfo", "hoverinfosrc", "hoverlabel",
-		"hovertemplate", "hovertemplatesrc", "hovertext", "hovertextsrc", "ids",
-		"idssrc", "lat", "latsrc", "legend", "legendgroup", "legendgrouptitle",
-		"legendrank", "legendwidth", "line", "locationmode", "locations", "locationssrc",
-		"lon", "lonsrc", "marker", "meta", "metasrc", "mode", "name", "opacity",
-		"selected", "selectedpoints", "showlegend", "stream", "text", "textfont",
-		"textposition", "textpositionsrc", "textsrc", "texttemplate", "texttemplatesrc",
-		"transforms", "uid", "uirevision", "unselected", "visible",
+		"connectgaps", "customdata", "featureidkey", "fill", "fillcolor", "geo", "geojson",
+		"hoverinfo", "hoverlabel", "hovertemplate", "hovertemplatefallback", "hovertext",
+		"ids", "lat", "legend", "legendgroup", "legendgrouptitle", "legendrank",
+		"legendwidth", "line", "locationmode", "locations", "lon", "marker", "meta", "mode",
+		"name", "opacity", "selected", "selectedpoints", "showlegend", "text", "textfont",
+		"textposition", "texttemplate", "texttemplatefallback", "uid", "uirevision",
+		"unselected", "visible",
 	]),
 	"scattermap" => Set{String}([
-		"below", "cluster", "connectgaps", "customdata", "customdatasrc", "fill",
-		"fillcolor", "hoverinfo", "hoverinfosrc", "hoverlabel", "hovertemplate",
-		"hovertemplatesrc", "hovertext", "hovertextsrc", "ids", "idssrc", "lat",
-		"latsrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "line", "lon", "lonsrc", "marker", "meta", "metasrc", "mode",
-		"name", "opacity", "selected", "selectedpoints", "showlegend", "stream",
-		"subplot", "text", "textfont", "textposition", "textsrc", "texttemplate",
-		"texttemplatesrc", "transforms", "uid", "uirevision", "unselected", "visible",
+		"below", "cluster", "connectgaps", "customdata", "fill", "fillcolor", "hoverinfo",
+		"hoverlabel", "hovertemplate", "hovertemplatefallback", "hovertext", "ids", "lat",
+		"legend", "legendgroup", "legendgrouptitle", "legendrank", "legendwidth", "line",
+		"lon", "marker", "meta", "mode", "name", "opacity", "selected", "selectedpoints",
+		"showlegend", "subplot", "text", "textfont", "textposition", "texttemplate",
+		"texttemplatefallback", "uid", "uirevision", "unselected", "visible",
 	]),
 	"choroplethmap" => Set{String}([
 		"autocolorscale", "below", "coloraxis", "colorbar", "colorscale", "customdata",
-		"customdatasrc", "featureidkey", "geojson", "hoverinfo", "hoverinfosrc",
-		"hoverlabel", "hovertemplate", "hovertemplatesrc", "hovertext", "hovertextsrc",
-		"ids", "idssrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "locations", "locationssrc", "marker", "meta", "metasrc", "name",
-		"reversescale", "selected", "selectedpoints", "showlegend", "showscale",
-		"stream", "subplot", "text", "textsrc", "transforms", "uid", "uirevision",
-		"unselected", "visible", "z", "zauto", "zmax", "zmid", "zmin", "zsrc",
+		"featureidkey", "geojson", "hoverinfo", "hoverlabel", "hovertemplate",
+		"hovertemplatefallback", "hovertext", "ids", "legend", "legendgroup",
+		"legendgrouptitle", "legendrank", "legendwidth", "locations", "marker", "meta",
+		"name", "reversescale", "selected", "selectedpoints", "showlegend", "showscale",
+		"subplot", "text", "uid", "uirevision", "unselected", "visible", "z", "zauto",
+		"zmax", "zmid", "zmin",
 	]),
 	"densitymap" => Set{String}([
 		"autocolorscale", "below", "coloraxis", "colorbar", "colorscale", "customdata",
-		"customdatasrc", "hoverinfo", "hoverinfosrc", "hoverlabel", "hovertemplate",
-		"hovertemplatesrc", "hovertext", "hovertextsrc", "ids", "idssrc", "lat",
-		"latsrc", "legend", "legendgroup", "legendgrouptitle", "legendrank",
-		"legendwidth", "lon", "lonsrc", "meta", "metasrc", "name", "opacity", "radius",
-		"radiussrc", "reversescale", "showlegend", "showscale", "stream", "subplot",
-		"text", "textsrc", "transforms", "uid", "uirevision", "visible", "z", "zauto",
-		"zmax", "zmid", "zmin", "zsrc",
+		"hoverinfo", "hoverlabel", "hovertemplate", "hovertemplatefallback", "hovertext",
+		"ids", "lat", "legend", "legendgroup", "legendgrouptitle", "legendrank",
+		"legendwidth", "lon", "meta", "name", "opacity", "radius", "reversescale",
+		"showlegend", "showscale", "subplot", "text", "uid", "uirevision", "visible", "z",
+		"zauto", "zmax", "zmid", "zmin",
 	]),
 )
 
@@ -27204,11 +27281,8 @@ function _map_numeric_color(color)
 end
 
 # The `layout.geo.scope` and `layout.geo.projection.type` values of plotly's
-# schema (PlotlyBase's bundled one, plotly.js 2.3.0), plus the projection the
-# bundled plotly.js 2.35.2 added since (platform-deps-r2-01: read from its
-# `Plotly.PlotSchema.get()`; the scopes are unchanged); cached on first use.
+# schema, as PlotlyBase bundles it; cached on first use.
 const _GEO_ENUMERATIONS = Ref{Any}(nothing)
-const _GEO_PLOTLYJS_EXTRA_PROJECTIONS = ("equal earth",)
 
 function _geo_check_layout_options(who::AbstractString, scope::AbstractString, projection::AbstractString)
 	(isempty(scope) && isempty(projection)) && return nothing
@@ -27216,10 +27290,7 @@ function _geo_check_layout_options(who::AbstractString, scope::AbstractString, p
 		geo = PlotlyBase.get_plotschema().layout[:layoutAttributes][:geo]
 		_GEO_ENUMERATIONS[] = (
 			scope = String[string(v) for v in geo[:scope][:values]],
-			projection = unique!(String[
-				(string(v) for v in geo[:projection][:type][:values])...,
-				_GEO_PLOTLYJS_EXTRA_PROJECTIONS...,
-			]),
+			projection = String[string(v) for v in geo[:projection][:type][:values]],
 		)
 	end
 	known = _GEO_ENUMERATIONS[]
@@ -27295,6 +27366,7 @@ function _apply_geo_figure_options!(
 	options;
 	apply_template::Bool,
 )
+	legend_state = apply_template ? :none : _scat_legend_state(fig)
 	_apply_basic_plot_options!(
 		fig;
 		title = options.label,
@@ -27304,62 +27376,7 @@ function _apply_geo_figure_options!(
 		apply_template = apply_template,
 		who = options.who,
 	)
-	_geo_legend_clear_of_colorbar!(fig)
-	return nothing
-end
-
-const _GEO_SINGLE_TRACE_TYPES = ("scattergeo", "choropleth",
-	"scattermap", "choroplethmap", "densitymap")
-
-# Whether `p` draws a vertical colorbar (plotly puts it right of the plot
-# area): a trace whose own bar shows, or a shown coloraxis bar.
-function _geo_right_colorbar(p::Plot)
-	for (index, trace) in enumerate(p.data)
-		slot = _cbar_slot(trace, index)
-		slot === nothing && continue
-		bar = if slot.coloraxis === nothing
-			slot.shows || continue
-			_cbar_slot_bar(trace, slot)
-		else
-			axis = get(p.layout.fields, Symbol(slot.coloraxis), nothing)
-			_cmn_mapping_get(axis, :showscale) === false && continue
-			_cmn_mapping_get(axis, :colorbar)
-		end
-		_cmn_mapping_get(bar, :orientation) == "h" && continue
-		return true
-	end
-	return false
-end
-
-# Z49: the default legend of a figure is drawn inside the plot area at the
-# corner `set_default_legend_position!` names (top right by default), placed
-# by its right edge. On a single geo/map figure that corner is next to the
-# colorbar, and a legend name with typeset math is widened by MathJax after
-# plotly placed the box, so the box grows over the bar. On such a figure with
-# a vertical colorbar the default legend moves to the mirrored left corner,
-# anchored by its left edge, so it never reaches the bar. Only the default
-# placement moves (a legend placed elsewhere, or a figure without a bar, is
-# left as it is); a later `set_legend!` places it anywhere.
-function _geo_legend_clear_of_colorbar!(fig)
-	p = _plot_obj(fig)
-	legend = get(p.layout.fields, :legend, nothing)
-	legend === nothing && return nothing
-	p.layout.subplots.rows * p.layout.subplots.cols == 1 || return nothing
-	(!isempty(p.data) && all(trace -> trace isa GenericTrace &&
-		string(get(trace.fields, :type, "")) in _GEO_SINGLE_TRACE_TYPES, p.data)) || return nothing
-	position = _DEFAULT_LEGEND_POSITION[]
-	name = String(position)
-	(occursin("right", name) && !startswith(name, "outside")) || return nothing
-	inset = _DEFAULT_LEGEND_INSET[]
-	default = _legend_placement(position, (0.0, 1.0), (0.0, 1.0), inset; figure = true)
-	current = _symbol_dict(legend)
-	all(key -> isequal(get(current, key, nothing), default[key]), (:x, :y, :xanchor, :yanchor)) || return nothing
-	haskey(current, :xref) && return nothing
-	_geo_right_colorbar(p) || return nothing
-	mirrored = _legend_placement(Symbol(replace(name, "right" => "left")), (0.0, 1.0), (0.0, 1.0), inset; figure = true)
-	current[:x] = mirrored[:x]
-	current[:xanchor] = mirrored[:xanchor]
-	relayout!(fig; legend = attr(; current...))
+	_scat_place_legend!(fig, legend_state)
 	return nothing
 end
 
@@ -27611,9 +27628,11 @@ by the values `z`.
 
 # Keywords
 - `locationmode::Union{Nothing,AbstractString} = nothing`: how `locations` are
-  matched: `"country names"`, `"ISO-3"`, `"USA-states"` or `"geojson-id"`.
+  matched: `"country names"` (English names, also as the World Bank and the UN
+  write them, or ISO codes), `"ISO-3"`, `"USA-states"` or `"geojson-id"`.
   `nothing` selects `"geojson-id"` when `geojson` is given and
-  `"country names"` otherwise.
+  `"country names"` otherwise. Exports warn about names plotly.js does not
+  know; nothing is drawn for them.
 - `geojson = nothing`: a GeoJSON `FeatureCollection` (`Dict`, `attr` or
   `NamedTuple`) or a URL string; its features are matched by `locations`.
 - `featureidkey::AbstractString = ""`: the GeoJSON feature property matched by
@@ -27626,7 +27645,8 @@ by the values `z`.
 - `legend::AbstractString = ""`: legend name of the trace (mathtext); a
   name also shows the trace in the legend (plotly.js hides choropleth
   traces from the legend by default).
-- `scope::AbstractString = ""`: geo scope (`"world"`, `"europe"`, `"usa"`, ...).
+- `scope::AbstractString = ""`: geo scope (`"world"`, `"europe"`, `"usa"`, ...),
+  shown as a whole. Without it the map is zoomed to the data.
 - `projection::AbstractString = ""`: geo projection type (`"mercator"`, ...).
 - `title::AbstractString = ""`: figure title (mathtext, see `mathtext`).
 - `width::Real = 0`, `height::Real = 0`: figure size in pixels (0 = automatic,
