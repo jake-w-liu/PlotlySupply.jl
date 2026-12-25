@@ -198,6 +198,15 @@ end
     annotate!(f, 0, 1, "n"; ax = 20, ay = -20)
     a = only(layout(f)[:annotations])
     @test (a[:arrowhead], a[:arrowcolor], _model(f).data[1][:error_y][:color]) == (1, "#000000", "#000000")
+    # The texts of bars keep off the error bars, inside and outside, and stay in the plot.
+    for position in ("", "outside"), o in ("v", "h")
+        err = o == "v" ? (; error_y = [2, 3]) : (; error_x = [2, 3])
+        x, y = o == "v" ? (["a", "b"], [10, 14]) : ([10, 14], ["a", "b"])
+        b = boxes(plot_bar(x, y; text = ["10", "14"], textposition = position, orientation = o, err...), "text.bartext", "g.errorbar path")
+        @test length(b["text.bartext"]) == 2 && !any(_overlap(t, e, 0) for t in b["text.bartext"], e in b["g.errorbar path"])
+        plot = only(b["plot"])
+        @test all(t -> t[2] >= plot[2] && t[3] <= plot[3], b["text.bartext"])
+    end
     # An automatic legend moves off the curve that a new view brings under it.
     f = plot_scatter(0:0.1:10, 0:0.1:10; legend = "a")
     before = layout(f)[:legend][:xanchor]

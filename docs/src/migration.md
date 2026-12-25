@@ -197,13 +197,12 @@ title!(fig, "Run 3"; align = :left)       # or: flush with the plot area's left 
 - [`subplot_legends!`](@ref) keywords lost their `legend_` prefix (`inset`,
   `bgcolor`, `bordercolor`, `borderwidth`); the old names still work with a
   deprecation warning.
-- The default legend of line, marker, area, bar, box and violin figures (on
-  numeric, category or date axes) goes to the first free corner or edge while
+- The default legend of figures on x and y axes (numeric, category or date) goes to the first free corner or edge while
   the package default position is `:topright`, and outside the plot (right,
   or below a narrow plot) when none is free; a legend you place is never
-  moved. In 1.x it stayed at the top right; histograms that plotly.js bins
-  and the other trace types still keep it there (a histogram with `bins`
-  is drawn as bars and follows the rule). Polar figures follow the rule too.
+  moved. In 1.x it stayed at the top right; a figure with a trace whose shape the
+  rule does not know (such as a fill to another trace) still keeps it there. Polar
+  figures follow the rule too.
 - The default legend box follows the template (a dark box on dark
   templates).
 - Cell legends of a `SubplotFigure` at the default `:topright` also move to

@@ -468,6 +468,20 @@ const _PLOTLYJS_PATCHES = (
 	# 3-D framing, src/sci/scene3d.jl) and keeps the constants without it.
 	scene_pads = raw"""WWt.merge=function(e,t){for(var r=this,i=0;i<3;++i){var a=t[YWt[i]];if(!a.visible){""" =>
 		raw"""WWt.merge=function(e,t){var _g=e.meta&&e.meta["plotlysupply:gl3d"],_h=_g&&t._scene&&_g[t._scene.id];for(var r=this,i=0;i<3;++i){var a=t[YWt[i]];_h&&_h.length>=2&&isFinite(_h[0])&&isFinite(_h[1])&&_h[0]>=0&&_h[1]>=0&&(r.tickPad[i]=+_h[0],r.labelPad[i]=+_h[1]);if(!a.visible){""",
+	# gl-axes3d draws the labels of a scene axis along a box edge that hangs off
+	# the lowest corner on screen. Seen almost straight along an axis, that edge
+	# lies inside the outline of the box, or its labels are not pushed out of it,
+	# and the data covers the labels. Such an axis takes an edge on the outline,
+	# the one whose labels are pushed farthest out. Corners and faces that tie (a
+	# view straight along an axis) are taken in a fixed order, not by the rounding
+	# of the camera matrix.
+	# `_s3_cube_edges` (src/sci/scene3d.jl) is the same rule.
+	scene_face_tie = raw"""X?H=U:Z=U}if(Z>H){P|=1<<I;continue}}}for(var V=7^P,Y=-1,E=0;E<8;++E)E===P||E===V||(Y<0||p[Y][1]>p[E][1])&&(Y=E);""" =>
+		raw"""X?H=U:Z=U}if(Z>H*1.0001){P|=1<<I;continue}}}for(var V=7^P,Y=-1,E=0;E<8;++E)E===P||E===V||(Y<0||p[Y][1]>p[E][1]+1e-5)&&(Y=E);""",
+	scene_side_tie = raw"""G<0&&(G=j);var O=p[j];O[0]<p[G][0]&&(G=j)""" =>
+		raw"""G<0&&(G=j);var O=p[j];O[0]<p[G][0]-1e-5&&(G=j)""",
+	scene_label_edge = raw"""for(var ve=w,Pe=P,I=0;I<3;++I)Pe&1<<I?ve[I]=-1:ve[I]=1;return S}""" =>
+		raw"""for(var ve=w,Pe=P,I=0;I<3;++I)Pe&1<<I?ve[I]=-1:ve[I]=1;if(h.every(function(_c){return _c[3]>0})){var _a=Math.abs(y[5]/y[0])||1,_H=[],_i,_j,_n;for(_i=0;_i<8;++_i)for(_j=0;_j<8;++_j){var _x=p[_i][0]*_a,_y=p[_i][1],_u=p[_j][0]*_a-_x,_v=p[_j][1]-_y,_l=Math.hypot(_u,_v),_o=_l>1e-4;for(_n=0;_o&&_n<8;++_n)_u*(p[_n][1]-_y)-_v*(p[_n][0]*_a-_x)<-1e-5*_l&&(_o=!1);_o&&_H.push([_x,_y,_u/_l,_v/_l])}var _D=function(_x,_y){for(var _m=1/0,_k=0;_k<_H.length;++_k)_m=Math.min(_m,_H[_k][2]*(_y-_H[_k][1])-_H[_k][3]*(_x-_H[_k][0]));return _m},_M=function(_c,_d){var _q=p[_c],_r=p[_c|1<<_d];return _D((_q[0]+_r[0])/2*_a,(_q[1]+_r[1])/2)};var _P=function(_c){for(var _q=[0,0,0],_w=[0,0,0,0],_j=0;_j<3;++_j)_q[_j]=_j===I?(k[0][_j]+k[1][_j])/2:_c&1<<_j?k[1][_j]+(ve[_j]>0?0:.1/A[5*_j]):k[0][_j]-(ve[_j]>0?.1/A[5*_j]:0);g(_w,_q,f);return-_D(_w[0]/_w[3]*_a,_w[1]/_w[3])};for(I=0;I<3;++I)if(_M(ee[I],I)>.04||!(_P(ee[I])>.01)){var _b=-1/0,_e=ee[I];for(_i=0;_i<8;++_i)if(!(_i&1<<I||_M(_i,I)>.01||[0,1,2].filter(function(_o){return _o!==I&&(_i&1<<_o?ve[_o]<0:ve[_o]>0)}).length!==1)){var _s=_P(_i);_s>_b+1e-3&&(_b=_s,_e=_i)}ee[I]=_e}}return S}""",
 	# Power-format tick labels. plotly.js takes the common exponent of a linear
 	# axis from the larger END of its range, so ticks 2000 ... 8000 on a range
 	# that ends at 1.04e4 read "0.2×10^4" ... "0.8×10^4", and a tick below the
@@ -641,6 +655,12 @@ const _PLOTLYJS_PATCHES = (
 	# ... got the ticks 0.5, 1.5, ... instead of their edges.
 	offset_ticks = raw"""AA.minDtick(e,t.minDiff,t.distinctPositions[0],r);""" =>
 		raw"""AA.minDtick(e,t.minDiff,t.distinctPositions[0],r&&!i.every(function(q){return q[0].trace.offset!==void 0}));""",
+	# A text outside its bar stands beyond the error bar, not on it, and the
+	# axis keeps the room for it there.
+	bar_text_error = raw"""Y=ZLt(n,o,s,l,H,{""" =>
+		raw"""Y=(function(){var _e=(b?p:d).c2p(A[(b?"x":"y")+(A.s<0?"s":"h")],!0);_e!=null&&isFinite(_e)&&(b?o=_e:l=_e)}(),ZLt)(n,o,s,l,H,{""",
+	bar_text_error_room = raw"""y7t.extendFlat({tozero:g.opts.tozero},{padded:!0})""" =>
+		raw"""y7t.extendFlat({tozero:g.opts.tozero,ppadplus:g.opts.ppadplus,ppadminus:g.opts.ppadminus},{padded:!0})""",
 	# bar/layout_defaults.js chooses one bar gap for the whole figure, 0 as soon as
 	# one subplot has a histogram: the bars of a bar chart beside it touched. The
 	# same rule is applied to each subplot, unless the figure sets `bargap`.

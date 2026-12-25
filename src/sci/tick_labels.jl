@@ -210,11 +210,17 @@ function _fin_waterfall_levels(fields, letter::Symbol)
 	return levels
 end
 
-# The highest bar of a histogram trace, as plotly.js bins it (axes.js
-# `autoBin`: bins of 2 σ / n^0.4, rounded up to 1, 2 or 5 times a power of
+# The highest bar of a histogram trace, `nothing` when its bins are not known.
+function _fin_histogram_top(fields, samples)
+	bins = _fin_histogram_bins(fields, samples)
+	return bins === nothing ? nothing : maximum(bins[3])
+end
+
+# `(start, size, heights)` of the bars of a histogram trace, as plotly.js bins it
+# (axes.js `autoBin`: bins of 2 σ / n^0.4, rounded up to 1, 2 or 5 times a power of
 # ten; its shift of the bin edges is not followed). `nothing` for a trace that
 # adds up other values than counts, or without numbers.
-function _fin_histogram_top(fields, samples)
+function _fin_histogram_bins(fields, samples)
 	(samples isa AbstractVector{<:Real} && something(_fin_string(get(fields, :histfunc, nothing)), "count") == "count") || return nothing
 	extent = _fin_values_extent(samples, false)
 	extent isa Tuple || return nothing
@@ -240,11 +246,11 @@ function _fin_histogram_top(fields, samples)
 		total += 1
 	end
 	total == 0 && return nothing
-	cumulative = _cmn_mapping_get(get(fields, :cumulative, nothing), :enabled) === true
-	top = cumulative ? total : maximum(filled)
+	_cmn_mapping_get(get(fields, :cumulative, nothing), :enabled) === true && cumsum!(filled, filled)
 	norm = something(_fin_string(get(fields, :histnorm, nothing)), "")
-	return norm == "percent" ? 100 * top / total : norm == "probability" ? top / total :
-		norm == "density" ? top / size : norm == "probability density" ? top / total / size : Float64(top)
+	scale = norm == "percent" ? 100 / total : norm == "probability" ? 1 / total :
+		norm == "density" ? 1 / size : norm == "probability density" ? 1 / total / size : 1.0
+	return start, size, filled .* scale
 end
 
 # The standard deviation of the finite numbers of `samples` (Welford's update).

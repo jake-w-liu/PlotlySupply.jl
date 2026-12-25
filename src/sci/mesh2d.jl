@@ -1180,6 +1180,8 @@ function _mesh2d_finish!(
 	first_new::Int,
 	coloraxis = nothing,
 )
+	# (The new traces are in the figure already, but nothing has moved the legend yet.)
+	legend_state = constructor ? :none : _scat_legend_state(fig)
 	_apply_cartesian_plot_options!(
 		fig;
 		xlabel = fo.xlabel,
@@ -1219,6 +1221,7 @@ function _mesh2d_finish!(
 		_resolve_linked_limits!(fig, ((cell.xkey, (cell.xkey,)), (cell.ykey, (cell.ykey,))), who)
 	end
 	constructor || _apply_axis_grid!(fig, fo.grid, who)
+	_scat_place_legend!(fig, legend_state)
 	_field2d_finish!(fig, first_new; coloraxis = coloraxis)
 	constructor || _refresh!(fig)
 	return nothing

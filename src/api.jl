@@ -12106,7 +12106,85 @@ const _SCAT_LEGEND_BLOCK_LAYOUT = Dict(
 	"bar" => (:bargap, 0.2, :barmode, "group"),
 	"box" => (:boxgap, 0.3, :boxmode, "overlay"),
 	"violin" => (:violingap, 0.3, :violinmode, "overlay"),
+	"waterfall" => (:waterfallgap, 0.2, :waterfallmode, "group"),
+	"funnel" => (:funnelgap, 0.2, :funnelmode, "stack"),
+	"candlestick" => (:boxgap, 0.3, :boxmode, "overlay"),
 )
+const _SCAT_LEGEND_BLOCK_TYPES = ("bar", "box", "violin", "histogram", "waterfall", "funnel", "candlestick", "ohlc")
+
+# What `_scat_legend_block_series!` reads for a trace drawn as blocks: `(fields, type)`
+# pairs, or `nothing` when its blocks are not known. Bars, boxes and violins are read as
+# they are. The bins of a histogram, the steps of a waterfall and the stages of a funnel
+# become bars with a `base`; a candlestick becomes the bar between open and close and a
+# line from low to high.
+function _scat_legend_blocks(fields, type::String)
+	type in ("bar", "box", "violin") && return Tuple{Any, String}[(fields, type)]
+	block(horizontal::Bool, positions, values, base, more...) = Dict{Symbol, Any}(
+		:orientation => horizontal ? "h" : "v", (horizontal ? :y : :x) => positions,
+		(horizontal ? :x : :y) => values, :base => base,
+		:offsetgroup => get(fields, :offsetgroup, nothing), more...)
+	if type == "histogram"
+		horizontal = _scat_legend_horizontal(fields, type) || get(fields, :x, nothing) === nothing
+		bins = _fin_histogram_bins(fields, get(fields, horizontal ? :y : :x, nothing))
+		bins === nothing && return nothing
+		start, size, heights = bins
+		centres = Float64[start + (k - 0.5) * size for k in eachindex(heights)]
+		return Tuple{Any, String}[(block(horizontal, centres, heights, nothing, :width => size), "bar")]
+	elseif type == "waterfall"
+		horizontal = _scat_legend_horizontal(fields, type)
+		levels = _fin_waterfall_levels(fields, horizontal ? :x : :y)
+		measures = get(fields, :measure, nothing)
+		starts = Float64[levels[k] for k in 1:(length(levels) - 1)]
+		for k in eachindex(starts)
+			measure = measures isa AbstractVector && k <= length(measures) ? string(measures[k]) : "relative"
+			measure in ("absolute", "a", "total", "t") && (starts[k] = levels[1])
+		end
+		return Tuple{Any, String}[(block(horizontal, get(fields, horizontal ? :y : :x, nothing), levels[2:end] .- starts, starts), type)]
+	elseif type == "funnel"
+		horizontal = _scat_legend_funnel_horizontal(fields)
+		values = _scat_legend_coords(get(fields, horizontal ? :x : :y, nothing), false; strings = true)
+		values === nothing && return nothing
+		return Tuple{Any, String}[(block(horizontal, get(fields, horizontal ? :y : :x, nothing), values, values ./ -2), type)]
+	end
+	open, high, low, close = (_scat_legend_coords(get(fields, key, nothing), false; strings = true) for key in (:open, :high, :low, :close))
+	(open === nothing || high === nothing || low === nothing || close === nothing) && return nothing
+	length(open) == length(high) == length(low) == length(close) || return nothing
+	positions = get(fields, :x, nothing)
+	# (One group for both parts, in case the figure sets boxes side by side.)
+	group = :offsetgroup => something(get(fields, :offsetgroup, nothing), objectid(fields))
+	return Tuple{Any, String}[
+		(block(false, positions, abs.(close .- open), min.(open, close), group), "candlestick"),
+		(block(false, positions, high .- low, low, group, :width => 0.0), "candlestick")]
+end
+
+# plotly.js: a funnel is horizontal unless it has only `y`.
+function _scat_legend_funnel_horizontal(fields)
+	haskey(fields, :orientation) && return _scat_legend_horizontal(fields, "funnel")
+	return get(fields, :x, nothing) !== nothing || get(fields, :y, nothing) === nothing
+end
+
+# The totals `(xs, ys)` of a stack after the trace `(xs, ys)` is put on `below` (`nothing`
+# for the first one). A position only one of them has counts there with the value
+# interpolated from its neighbours (`interpolate`, plotly's `stackgaps`), else with 0.
+function _scat_legend_stack(below, xs::Vector{Float64}, ys::Vector{Float64}, interpolate::Bool)
+	complete = all(isfinite, xs) && all(isfinite, ys)
+	below === nothing && complete && issorted(xs) && return (xs, ys)
+	below !== nothing && complete && below[1] == xs && return (xs, below[2] .+ ys)
+	keep = sort!(filter(k -> isfinite(xs[k]) && isfinite(ys[k]), eachindex(xs, ys)); by = k -> xs[k])
+	above = (xs[keep], ys[keep])
+	(below === nothing || isempty(below[1])) && return above
+	isempty(keep) && return below
+	positions = sort!(unique!(vcat(below[1], above[1])))
+	return (positions, [_scat_legend_stack_value(below, x, interpolate) + _scat_legend_stack_value(above, x, interpolate) for x in positions])
+end
+function _scat_legend_stack_value((xs, ys), x::Float64, interpolate::Bool)
+	k = searchsortedfirst(xs, x)
+	k <= length(xs) && xs[k] == x && return ys[k]
+	interpolate || return 0.0
+	k == 1 && return ys[1]
+	k > length(xs) && return ys[end]
+	return ys[k - 1] + (ys[k] - ys[k - 1]) * (x - xs[k - 1]) / (xs[k] - xs[k - 1])
+end
 
 # plotly.js violin bandwidth (violin/calc.js): the trace's `bandwidth` (at
 # least a 1e-4 share of the range), else Silverman's rule (at least a 1e-2
@@ -12180,7 +12258,8 @@ end
 
 # The bars of one bar trace (plotly.js bar geometry: `base`, `width`,
 # `offset` per bar or for all, the "stack"/"relative" running sums of its
-# `group` in `stacked`, error bars past the bar end) pushed to `us`/`vs`. A
+# `group` in `stacked`, "centre" for the stages of funnels, error bars past the
+# bar end) pushed to `us`/`vs`. A
 # function barrier: every argument has its concrete type, so the loop over the
 # bars allocates only the rectangles (perf-blocklegend: ~700 B per bar before).
 function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_ScatLegendBlockGeometry,
@@ -12197,7 +12276,12 @@ function _scat_legend_bar_rects!(us::Vector{Float64}, vs::Vector{Float64}, g::_S
 		if !isempty(stack)
 			slot = (pos_key, val_key, group, position)
 			above, below = get(stacked, slot, (0.0, 0.0))
-			if stack == "stack" || value >= 0
+			if stack == "centre"
+				# The stack so far, centred on zero (a funnel).
+				value += above
+				base = -value / 2
+				stacked[slot] = (value, 0.0)
+			elseif stack == "stack" || value >= 0
 				base = above
 				stacked[slot] = (above + value, below)
 			else
@@ -12288,8 +12372,8 @@ function _scat_legend_sample_rects!(us::Vector{Float64}, vs::Vector{Float64}, g:
 	return nothing
 end
 
-# The rectangles the bar, box and violin traces `blocks` (`(fields, type,
-# ykey)` in trace order, all on x axis `xkey`) draw, pushed to `series` as one
+# The rectangles the traces `blocks` (`(fields, type, ykey)` of
+# `_scat_legend_blocks` in trace order, all on x axis `xkey`) draw, pushed to `series` as one
 # `:rects` series per trace (corner pairs: x a0 a1, y b0 b1, in axis
 # coordinates; `reaches` gets 0 for each). `pads` collects which y axes
 # plotly.js pads and `zero_keys` the y axes bars start from. Returns `(ok,
@@ -12307,6 +12391,7 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 	# without one has its own group in the "group" mode and shares one group
 	# in the other modes (plotly.js 4.4 draws groups side by side in each).
 	groups = Dict{Tuple{String, Symbol}, Dict{Any, Int}}()
+	bars(type) = !(type in ("box", "violin"))
 	block_mode(type) = (given = get(layout.fields, _SCAT_LEGEND_BLOCK_LAYOUT[type][3], nothing);
 		given isa Union{AbstractString, Symbol} && !isempty(String(given)) ? String(given) : _SCAT_LEGEND_BLOCK_LAYOUT[type][4])
 	parsed = Vector{Any}(undef, length(blocks))
@@ -12321,12 +12406,12 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		# placed in data units and their edges mapped; boxes and violins
 		# there are not read.
 		pos_log = pos_axis.kind === :log
-		pos_log && type != "bar" && return false, xpadded, xzero
+		pos_log && !bars(type) && return false, xpadded, xzero
 		values = _scat_legend_coords(get(fields, val_letter, nothing), false; strings = true)   # data units
 		values === nothing && return false, xpadded, xzero
 		raw_positions = _scat_legend_axis_values(fields, type, pos_letter)
 		positions = if raw_positions === nothing
-			type == "bar" && pos_axis.kind === :linear || return false, xpadded, xzero
+			bars(type) && pos_axis.kind === :linear || return false, xpadded, xzero
 			Float64.(0:(length(values) - 1))                     # plotly.js x0 = 0, dx = 1
 		else
 			pos_log ? _scat_legend_coords(raw_positions, false; strings = true) : _scat_legend_axis_coords(raw_positions, pos_axis)
@@ -12336,7 +12421,7 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		family = (type, pos_key)
 		push!(get!(Vector{Vector{Float64}}, slots, family), positions)
 		members = get!(Dict{Any, Int}, groups, family)
-		group = something(get(fields, :offsetgroup, nothing), type == "bar" && block_mode(type) != "group" ? "" : number)
+		group = something(get(fields, :offsetgroup, nothing), bars(type) && block_mode(type) != "group" ? "" : number)
 		haskey(members, group) || (members[group] = length(members))
 		parsed[number] = (horizontal, pos_key, val_key, val_axis.kind === :log, pos_log, values, positions, members[group])
 	end
@@ -12357,19 +12442,19 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		# Bars without a group of their own whose positions all differ keep the
 		# full width (plotly.js `setOffsetAndWidth`).
 		count = length(groups[family])
-		if count > 1 && type == "bar" && all(k -> k isa Int, keys(groups[family]))
+		if count > 1 && bars(type) && all(k -> k isa Int, keys(groups[family]))
 			get!(() -> allunique(reduce(vcat, slots[family])), apart, family) && ((group, count) = (0, 1))
 		end
-		side_by_side = type == "bar" || mode == "group"
+		side_by_side = (bars(type) && type != "candlestick") || mode == "group"
 		slot = side_by_side ? full / count : full
 		geometry = _ScatLegendBlockGeometry(side_by_side ? (group + 0.5) * slot - full / 2 : 0.0, slot,
 			log_values, pos_log, horizontal)
 		us, vs = Float64[], Float64[]
-		if type == "bar"
+		if bars(type)
 			error = _scat_legend_error_arrays(get(fields, horizontal ? :error_x : :error_y, nothing))
 			_scat_legend_bar_rects!(us, vs, geometry, values, positions, get(fields, :base, nothing),
 				get(fields, :width, nothing), get(fields, :offset, nothing), error,
-				mode in ("stack", "relative") ? mode : "", stacked, pos_key, val_key, group)
+				type == "candlestick" || !(mode in ("stack", "relative")) ? "" : type == "funnel" ? "centre" : mode, stacked, pos_key, val_key, group)
 			horizontal ? (xpadded = true; xzero = true) : (pads[val_key] = true; push!(zero_keys, val_key))
 		else
 			_scat_legend_sample_rects!(us, vs, geometry, fields, type, values, positions)
@@ -12412,6 +12497,8 @@ function _scat_legend_scores(
 	blocks = Tuple{Any, String, Symbol}[]
 	ypads = Dict{Symbol, Bool}()       # y axis => plotly.js pads its autorange
 	yzeros = Set{Symbol}()             # y axes bars start from
+	yfunnels = Dict{Symbol, Bool}()    # y axis => only horizontal funnels are on it
+	stacks = Dict{Tuple{String, Symbol}, Tuple{Vector{Float64}, Vector{Float64}}}()    # the totals so far
 	# Heatmaps, contours and images fill their area wherever the legend goes:
 	# they only widen the window, without the padding of curves.
 	field_x, field_y = Float64[], Dict{Symbol, Vector{Float64}}()
@@ -12429,10 +12516,15 @@ function _scat_legend_scores(
 		(visible === false || visible == "legendonly") && continue
 		type = string(get(fields, :type, "scatter"))
 		string(get(fields, :xaxis, "x")) == xref || return nothing
-		if type in ("bar", "box", "violin")
-			push!(blocks, (fields, type, _axis_layout_key(string(get(fields, :yaxis, "y")), :y)))
+		if type in _SCAT_LEGEND_BLOCK_TYPES
+			parts = _scat_legend_blocks(fields, type)
+			parts === nothing && return nothing
+			ykey = _axis_layout_key(string(get(fields, :yaxis, "y")), :y)
+			foreach(((block, kind),) -> push!(blocks, (block, kind, ykey)), parts)
+			yfunnels[ykey] = get(yfunnels, ykey, true) && type == "funnel" && _scat_legend_funnel_horizontal(fields)
 			continue
 		end
+		yfunnels[_axis_layout_key(string(get(fields, :yaxis, "y")), :y)] = false
 		if type in _FIN_NATIVE_FIELD_TYPES
 			ykey = _axis_layout_key(string(get(fields, :yaxis, "y")), :y)
 			for (key, letter, ends) in ((xkey, 'x', field_x), (ykey, 'y', get!(() -> Float64[], field_y, ykey)))
@@ -12445,10 +12537,13 @@ function _scat_legend_scores(
 			continue
 		end
 		type in ("scatter", "scattergl") || return nothing
-		# Stacked fills and fills to another trace or to x = 0 cover areas
-		# these scores do not model.
-		haskey(fields, :stackgroup) && return nothing
-		fill = string(get(fields, :fill, ""))
+		# Fills to another trace or to x = 0 cover areas these scores do not
+		# model; a stack is filled from its total down to zero.
+		stack = string(something(get(fields, :stackgroup, nothing), ""))
+		stacked = !isempty(stack)
+		stacked && (string(something(get(fields, :orientation, nothing), "v")) == "h" ||
+			!isempty(string(something(get(fields, :groupnorm, nothing), "")))) && return nothing
+		fill = stacked ? "tozeroy" : string(get(fields, :fill, ""))
 		fill in ("", "none", "tozeroy", "toself") || return nothing
 		ykey = _axis_layout_key(string(get(fields, :yaxis, "y")), :y)
 		ylog = _axis_type(layout, ykey) == "log"
@@ -12464,7 +12559,12 @@ function _scat_legend_scores(
 		# trace's own vectors; they are only read).
 		n == length(xs) || (xs = xs[1:n])
 		n == length(ys) || (ys = ys[1:n])
-		mode = string(get(fields, :mode, "lines+markers"))
+		if stacked
+			ylog && return nothing
+			xs, ys = stacks[(stack, ykey)] = _scat_legend_stack(get(stacks, (stack, ykey), nothing), xs, ys,
+				get(fields, :stackgaps, nothing) == "interpolate")
+		end
+		mode = string(get(fields, :mode, stacked ? "lines" : "lines+markers"))
 		shape = _cmn_mapping_get(get(fields, :line, nothing), :shape)
 		shape = shape isa AbstractString ? String(shape) : "linear"
 		# plotly.js scatter `calcAxisExpansion`: the x extremes are padded
@@ -12531,6 +12631,11 @@ function _scat_legend_scores(
 			date = is_date(key, :y),
 			shapes = get(shape_y, key, Float64[]),
 		)
+		# plotly.js draws the first stage of a funnel at the top.
+		if window !== nothing && get(yfunnels, key, false) && _cmn_mapping_get(get(layout.fields, key, nothing), :autorange) === nothing &&
+				!(_cmn_mapping_get(get(layout.fields, key, nothing), :range) isa AbstractVector)
+			window = reverse(window)
+		end
 		ywindows[key] = window === nothing ? nothing : (Float64(window[1]), Float64(window[2]))
 	end
 
@@ -12684,11 +12789,13 @@ function _scat_legend_shape_hits_box(shape::String, u1::Float64, v1::Float64, u2
 end
 
 # Add to `scores` the share of each candidate box the rectangle
-# [a0, a1] x [b0, b1] covers, counted as `samples` sample points of the box.
+# [a0, a1] x [b0, b1] covers, counted as `samples` sample points of the box. One of no
+# width (the line of a candlestick) counts as one point of the boxes it crosses.
 function _scat_legend_score_rect!(scores::Vector{Int}, boxes, a0::Float64, a1::Float64, b0::Float64, b1::Float64, samples::Int)
 	for (corner, (u0, u1, v0, v1)) in enumerate(boxes)
 		overlap = max(0.0, min(u1, a1) - max(u0, a0)) * max(0.0, min(v1, b1) - max(v0, b0))
 		overlap > 0 && (scores[corner] += ceil(Int, samples * overlap / ((u1 - u0) * (v1 - v0))))
+		a0 == a1 && u0 < a0 < u1 && min(v1, b1) > max(v0, b0) && (scores[corner] += 1)
 	end
 	return scores
 end
@@ -13500,6 +13607,8 @@ function _bar_trace(;
 	opacity === nothing || (kw[:opacity] = opacity)
 	error_x === nothing || (kw[:error_x] = error_x)
 	error_y === nothing || (kw[:error_y] = error_y)
+	# A text at the end of its bar would stand on the error bar.
+	text === nothing || (orientation == "h" ? error_x : error_y) === nothing || (kw[:insidetextanchor] = "middle")
 	return bar(; kw...)
 end
 
@@ -14863,7 +14972,8 @@ Bar chart. Returns a `PlotlyBase.Plot`, or a [`SyncPlot`](@ref) window when
   `\$…\$` math becomes Unicode/HTML, no MathJax); `nothing`/`missing` entries
   leave a bar unlabelled.
 - `textposition::AbstractString = ""`: `"inside"`, `"outside"`, `"auto"` or
-  `"none"` (`""` is plotly's `"auto"`).
+  `"none"` (`""` is plotly's `"auto"`). Beside error bars a text inside stands in
+  the middle of its bar, and one outside beyond the end of the error bar.
 - `texttemplate::AbstractString = ""`: plotly text template, e.g.
   `"%{y:.1f}"`, passed through verbatim.
 - `base = nothing`: where bars start on the value axis, a number or one number
@@ -19768,8 +19878,9 @@ Every keyword is validated before the figure changes. Returns `nothing` for a
 
 #### Example
 ```julia
-fig = plot_histogram(randn(500); legend = "reference")
-plot_histogram!(fig, [randn(500) .+ 1, randn(500) .- 1]; bins = (-5, 5, 0.25))
+fig = plot_histogram(randn(500); bins = (-5, 5, 0.25), legend = "reference")
+plot_histogram!(fig, [randn(500) .+ 1, randn(500) .- 1]; bins = (-5, 5, 0.25),
+	barmode = "overlay", legend = ["shifted up", "shifted down"])
 ```
 """
 function plot_histogram!(
@@ -21278,6 +21389,7 @@ function _extended_cartesian_plot(
 		ytickformat = ticks.ytickformat,
 		who = who,
 	)
+	_scat_place_legend!(fig, :none)
 	return _extended_maybe_show(fig, show, width, height, raw_title)
 end
 
@@ -21317,6 +21429,7 @@ function _extended_cartesian_append!(
 	)
 	_validate_tick_option(fig, :xaxis, ticks.xticks, ticks.xticklabels, xscale, who, "x")
 	_validate_tick_option(fig, :yaxis, ticks.yticks, ticks.yticklabels, yscale, who, "y")
+	legend_state = _scat_legend_state(fig)
 	push!(_plot_data(fig), trace)
 	_apply_axis_grid!(fig, grid, who)
 	settle_x!(fig)
@@ -21339,10 +21452,11 @@ function _extended_cartesian_append!(
 		yticks = ticks.yticks,
 		yticklabels = ticks.yticklabels,
 		ytickformat = ticks.ytickformat,
-		refresh = true,
 		apply_template = false,
 		who = who,
 	)
+	_scat_place_legend!(fig, legend_state)
+	_refresh!(fig)
 	return nothing
 end
 

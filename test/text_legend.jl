@@ -273,6 +273,31 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		set_legend!(sf; row = 1, col = 2, ncols = 1)
 		@test clicks() == [nothing, nothing]
 	end
+	@testset "an automatic legend keeps off marks of every kind" begin
+		place(f) = PlotlySupply._scat_legend_memo(f)
+		up = [10.0, 11, 12, 13, 14, 15]
+		tri = ([0.0, 1, 0, 1], [0.0, 0, 1, 1], [1 2 3; 2 4 3])
+		funnel = plot_funnel([100, 60, 30], ["A", "B", "C"]; legend = "a")
+		plot_funnel!(funnel, [90, 70, 40], ["A", "B", "C"]; legend = "b")
+		for (f, want) in (
+				(plot_area(1:6, [up, up]; stack = true, legend = ["a", "b"]), :topleft),
+				# the sum peaks at the right, neither series does
+				(plot_area(0:4, [[0, 0, 0, 4, 4], [0, 0, 0, 4, 4]]; stack = true, legend = ["a", "b"], yrange = [0, 14]), :topright),
+				(plot_area([0:2:10, 0:10], [0:5, (0:10) ./ 5]; stack = true, legend = ["a", "b"]), :topleft),
+				(plot_histogram(reduce(vcat, fill.(1:9, 1:9)); legend = "a"), :topleft),
+				(plot_waterfall(["a", "b", "c", "d"], [1, 2, 3, 4]; legend = "a"), :topleft),
+				(plot_candlestick(1:6, up, up .+ 2, up .- 1, up .+ 1; legend = "a"), :topleft),
+				(plot_ohlc(1:6, up, up .+ 2, up .- 1, up .+ 1; legend = "a"), :topleft),
+				(funnel, :bottomleft),                             # the first stage is at the top
+				(plot_triplot(tri...; legend = "a"), :right))
+			@test place(f) === want
+		end
+		# a legend placed by hand stays when a trace is added
+		f = plot_waterfall(["a", "b"], [1, 2]; legend = "a")
+		set_legend!(f; position = :bottomright)
+		plot_waterfall!(f, ["a", "b"], [2, 2]; legend = "b")
+		@test corner(f) == ("right", "bottom")
+	end
 	@testset "a legend lists each entry once" begin
 		@test !any(shown(plot_scatter(x, [x, 2x])))                            # unnamed: no entry
 		@test shown(plot_scatter(x, [x, 2x]; legend = ["a", ""])) == [true, false]

@@ -2001,6 +2001,7 @@ function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, sce
 		tick_size = _s3_number_field(_cmn_mapping_get(fields, :tickfont), :size, font; positive = true)
 		title = _cmn_mapping_get(fields, :title)
 		raw, own_title = _s3_title_source(scene, d)
+		titled = visible && !(own_title && (_s3_mark(scene)::_S3Mark).endon[d] == 1)
 		text = raw === nothing ? string("xyz"[d]) : string(raw)
 		title_font = title isa AbstractString ? nothing : _cmn_mapping_get(title, :font)
 		title_size = _s3_number_field(title_font, :size, _plotly_big_font(font); positive = true)
@@ -2019,7 +2020,7 @@ function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, sce
 			(!shown || tick_chars == 0 || (tick_override !== nothing && haskey(tick_override, d))) ? NaN :
 				_s3_tick_inner(p, scenekey, d, fields, tick_lo, tick_hi),
 			title_size,
-			visible ? maximum(_s3_visible_chars, lines) : 0,
+			titled ? maximum(_s3_visible_chars, lines) : 0,
 			length(lines),
 			_s3_js_length(text) > 4,
 			pads[1],
@@ -2043,7 +2044,14 @@ _s3_corner(box, index::Int) = ntuple(d -> (index >> (d - 1)) & 1 == 1 ? box[d] /
 # is on the face the eye is outside of, and when the eye is level with both
 # faces on the face whose clipped quad (gl-axes's vertex order) has the larger
 # fan area; the label edges hang off the lowest screen corner other than the
-# front and back corners.
+# front and back corners. The rest is PlotlySupply's own (the `scene_*` patches
+# of plotly.js): the fixed order of ties, and an edge on the outline of the box
+# for an axis whose edge lies inside it (`_s3_outline_edge`).
+const _S3_FACE_TIE = 1.0001      # relative, larger than Float32 rounding
+const _S3_CORNER_TIE = 1e-5      # in half viewport heights, like the depths below
+const _S3_EDGE_INSIDE = 0.04
+const _S3_EDGE_OUTLINE = 0.01
+const _S3_EDGE_PUSHED = 0.01
 function _s3_cube_edges(box, eye, project)
 	# gl-axes tests each face against the clip-space origin, the point on the
 	# view axis `2 zNear zFar / (zNear + zFar)` in front of the eye.
@@ -2065,24 +2073,24 @@ function _s3_cube_edges(box, eye, project)
 					(z, z + first_bit, z + second_bit, z + (1 << (m - 1)) + (1 << (s - 1))))
 				return _s3_gl_fan_area(quad)
 			end
-			face_area(0) > face_area(1) && (front |= 1 << (a - 1))
+			face_area(0) > _S3_FACE_TIE * face_area(1) && (front |= 1 << (a - 1))
 		elseif low_in
 			front |= 1 << (a - 1)
 		end
 	end
 	back = 7 ⊻ front
-	screen = [project(_s3_corner(box, i)) for i in 0:7]
+	screen = [project(_s3_corner(box, i)) ./ (project.height / 2) for i in 0:7]
 	lowest = -1
 	for i in 0:7
 		(i == front || i == back) && continue
-		(lowest < 0 || screen[lowest + 1][2] > screen[i + 1][2]) && (lowest = i)
+		(lowest < 0 || screen[lowest + 1][2] > screen[i + 1][2] + _S3_CORNER_TIE) && (lowest = i)
 	end
 	left = -1
 	for a in 0:2
 		n = lowest ⊻ (1 << a)
 		(n == front || n == back) && continue
 		left < 0 && (left = n)
-		screen[n + 1][1] < screen[left + 1][1] && (left = n)
+		screen[n + 1][1] < screen[left + 1][1] - _S3_CORNER_TIE && (left = n)
 	end
 	right = -1
 	for a in 0:2
@@ -2102,7 +2110,56 @@ function _s3_cube_edges(box, eye, project)
 	else
 		edges[axis_of(left ⊻ other)] = other & left
 	end
-	return edges, ntuple(a -> (front >> (a - 1)) & 1 == 1 ? -1 : 1, 3)
+	signs = ntuple(a -> (front >> (a - 1)) & 1 == 1 ? -1 : 1, 3)
+	outline = _s3_outline(screen)
+	for a in 1:3
+		edges[a] = _s3_outline_edge(box, project, screen, outline, signs, a, edges[a])
+	end
+	return edges, signs
+end
+
+# The sides of the convex outline of the corners `screen`, each as a point and
+# its unit direction, the corners on its left.
+function _s3_outline(screen)
+	sides = NTuple{4, Float64}[]
+	for (x, y) in screen, (x2, y2) in screen
+		u, v = x2 - x, y2 - y
+		len = hypot(u, v)
+		len > 1e-4 && all(q -> u * (q[2] - y) - v * (q[1] - x) >= -1e-5 * len, screen) &&
+			push!(sides, (x, y, u / len, v / len))
+	end
+	return sides
+end
+
+# How far point `(x, y)` lies inside the outline (negative outside).
+_s3_outline_depth(outline, (x, y)) =
+	minimum(side -> side[3] * (y - side[2]) - side[4] * (x - side[1]), outline; init = Inf)
+
+# The corner bits of the edge that carries the labels of axis `a`: `edge`, or,
+# when its middle lies more than `_S3_EDGE_INSIDE` inside the outline of the
+# box, or its labels are not pushed out of it (a view straight along an axis),
+# where the data covers the labels, the edge on the outline whose labels are
+# pushed farthest out. gl-axes turns tick labels only on an edge pushed along one
+# axis; on the others they can be missing.
+function _s3_outline_edge(box, project, screen, outline, signs, a::Int, edge::Int)
+	bit = 1 << (a - 1)
+	depth(c) = _s3_outline_depth(outline, (screen[c + 1] .+ screen[(c | bit) + 1]) ./ 2)
+	high(c, o) = (c >> (o - 1)) & 1 == 1
+	moves(c, o) = o != a && high(c, o) == (signs[o] < 0)
+	function pushed_out(c)
+		pushed = ntuple(3) do o
+			o == a ? 0.0 : (high(c, o) ? 1 : -1) * (box[o] / 2 + (moves(c, o) ? 0.1 : 0.0))
+		end
+		return -_s3_outline_depth(outline, project(pushed) ./ (project.height / 2))
+	end
+	depth(edge) <= _S3_EDGE_INSIDE && pushed_out(edge) > _S3_EDGE_PUSHED && return edge
+	best, found = -Inf, edge
+	for c in 0:7
+		(c & bit != 0 || depth(c) > _S3_EDGE_OUTLINE || count(o -> moves(c, o), 1:3) != 1) && continue
+		out = pushed_out(c)
+		out > best + 1e-3 && ((best, found) = (out, c))
+	end
+	return found
 end
 
 # A text rectangle as its four corners: centred on screen point `at`, running
@@ -3382,8 +3439,8 @@ end
 
 # Number of pairs of label rectangles of the drawing at camera centre `c`,
 # distance `distance`, that overlap where one of them is an axis title
-# (`_s3_title_collisions_gap`: and whether two titles come closer than
-# `_S3_TITLE_GAP_PX`).
+# (`_s3_title_collisions_gap`: and whether two titles, and whether a title and a
+# tick label, come closer than `_S3_TITLE_GAP_PX`).
 function _s3_title_collisions(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
 	return _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = own)[1]
 end
@@ -3391,14 +3448,14 @@ end
 function _s3_title_collisions_gap(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
 	_, quads, tags, _ = _s3_label_layout_tagged(box, c, frame, distance, width, height, labels, spans; own = own)
 	count = 0
-	close = false
+	close, tight = false, false
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		(tags[i][2] == :title || tags[j][2] == :title) || continue
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (count += 1)
-		(tags[i][2] == :title && tags[j][2] == :title) &&
-			_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_TITLE_GAP_PX) && (close = true)
+		_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_TITLE_GAP_PX) || continue
+		tags[i][2] == tags[j][2] ? (close = true) : (tight = true)
 	end
-	return count, close
+	return count, close, tight
 end
 
 # `(distance, camera centre, pads, own)` of `_s3_export_camera` with the best of
@@ -3424,23 +3481,20 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 	candidates = _S3_STOCK_PADS[] ? [_S3_GL_DEFAULT_PADS] :
 		_s3_pad_candidates(_s3_axis_labels(p, target.scenekey; pads = _S3_GL_DEFAULT_PADS))
 	# The first pads whose titles collide nowhere and keep `_S3_TITLE_GAP_PX`
-	# between them; when none do, the first that collide nowhere, else the
-	# fewest collisions.
+	# between them and to the tick labels; when none do, the first that keep it
+	# between the titles, the first that collide nowhere, else the fewest collisions.
 	best = nothing
+	best_rank = 0
 	close_best = false
 	for pads in candidates
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads)
 		labels = _s3_axis_labels(p, target.scenekey; pads)
-		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans)
-		if collisions == 0 && !close
-			best = (collisions, distance, c, pads, false)
-			close_best = false
-			break
+		collisions, close, tight = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans)
+		rank = collisions > 0 ? 2 + collisions : close ? 2 : tight ? 1 : 0
+		if best === nothing || rank < best_rank
+			best, best_rank, close_best = (collisions, distance, c, pads, false), rank, close
 		end
-		if best === nothing || collisions < best[1]
-			best = (collisions, distance, c, pads, false)
-			close_best = close
-		end
+		rank == 0 && break
 	end
 	overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, best[3], frame, best[2], width, height,
 		_s3_axis_labels(p, target.scenekey; pads = best[4]), spans)
@@ -3448,7 +3502,7 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 		own_pads = (candidates[1][1], _S3_GL_LABEL_PAD)
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads = own_pads, own = true)
 		labels = _s3_axis_labels(p, target.scenekey; pads = own_pads)
-		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = true)
+		collisions, close, _ = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = true)
 		own_overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, c, frame, distance, width, height, labels, spans; own = true)
 		better = if best[1] > 0
 			collisions < best[1]
@@ -3513,6 +3567,10 @@ function _s3_apply_titles!(p::Plot, target::_CellTarget, labels, placed)
 			titles[d] = labels[d].title_text
 			raw == _S3_TITLE_HIDDEN || (updates[axes[d]] = attr(title = attr(text = _S3_TITLE_HIDDEN)))
 		elseif raw == _S3_TITLE_HIDDEN && !isempty(mark.titles[d])
+			if mark.endon[d] == 1      # seen end-on: it stays hidden
+				titles[d] = mark.titles[d]
+				continue
+			end
 			updates[axes[d]] = attr(title = attr(text = mark.titles[d]))
 		end
 	end
@@ -4336,7 +4394,7 @@ function _s3_apply_view!(fig, target::_CellTarget, params::_S3ViewParams)
 		pan = owned_center,
 		eye = automatic ? written : nothing,
 		center = Tuple(c),
-		endon = _s3_hide_end_on_ticks!(p, key, direction),
+		_s3_hide_end_on_axis!(p, key, direction)...,
 		zoomed = zoomed,
 		prior_mode = prior_mode,
 		prior_ratio = prior_ratio,
@@ -4369,28 +4427,40 @@ end
 # The axis the camera looks along (the direction from the scene centre to the
 # eye within 0.8 degrees of an axis: the z axis of a top view, the x axis of
 # `elev = 0, azim = 0`) is seen end-on: its two ends project to one point, so
-# its tick labels (and its title) are drawn on top of each other there. Its
-# tick labels are hidden (`showticklabels = false`, unless the user set that
-# attribute), and shown again by a later view that is not end-on along it;
-# the mark records which axes were hidden here. Returns the new `endon`
-# record `(x, y, z)` of the mark (1: hidden by PlotlySupply).
-function _s3_hide_end_on_ticks!(p::Plot, key::Symbol, direction)
+# its tick labels are drawn on top of each other there and its title stands
+# beside nothing or under the data. Both are hidden (`showticklabels = false`,
+# unless the user set that attribute, and the title `_S3_TITLE_HIDDEN`, its
+# text kept in the mark), and shown again by a later view that is not end-on
+# along it; the mark records which axes were hidden here. A title written after
+# the view is shown. Returns the fields the mark gets: `endon`, `(x, y, z)`
+# (1: hidden by PlotlySupply), and `titles`.
+function _s3_hide_end_on_axis!(p::Plot, key::Symbol, direction)
 	mark = something(_s3_mark(get(p.layout.fields, key, nothing)), _S3_NEW_MARK)
 	flags = collect(mark.endon)
+	titles = collect(mark.titles)
 	for (d, axis) in enumerate((:xaxis, :yaxis, :zaxis))
-		fields = _cmn_mapping_get(get(p.layout.fields, key, nothing), axis)
+		scene = get(p.layout.fields, key, nothing)
+		fields = _cmn_mapping_get(scene, axis)
 		shown = _cmn_mapping_get(fields, :showticklabels)
+		title, hidden = _s3_title_source(scene, d)
 		if abs(direction[d]) >= 0.9999
 			if shown === nothing
 				_merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(showticklabels = false)))
 				flags[d] = 1
 			end
+			flags[d] == 1 && !hidden || continue
+			text = title === nothing ? string("xyz"[d]) : string(title)
+			isempty(strip(text)) && continue
+			_merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(title = attr(text = _S3_TITLE_HIDDEN))))
+			titles[d] = text
 		elseif flags[d] == 1
 			shown === false && _cmn_mapping_delete!(fields, (:showticklabels,))
+			hidden && _merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(title = attr(text = title))))
+			titles[d] = ""
 			flags[d] = 0
 		end
 	end
-	return Tuple(flags)
+	return (endon = Tuple(flags), titles = Tuple(titles))
 end
 
 function _s3_number_field_signed(mapping, key::Symbol)
@@ -4424,7 +4494,7 @@ you look along -x with +y to the right and +z up. As in matplotlib, `elev` is
 taken modulo 360 (in (-180, 180]) and beyond ±90 the scene is seen upside
 down (up vector `(0, 0, -1)`); near-vertical views (`elev` within 0.1 of ±90)
 use the horizontal up vector `∓(cosd(azim), sind(azim), 0)`, which gives
-exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels are hidden (`showticklabels = false`, unless you set that attribute) and shown again by a later view that is not end-on along it. `fig` is a `Plot` or `SyncPlot` with a 3-D
+exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels and its title are hidden (unless you set `showticklabels` of that axis) and shown again by a later view that is not end-on along it. A title set after the view is shown. `fig` is a `Plot` or `SyncPlot` with a 3-D
 scene, or a `SubplotFigure`. Every 3-D constructor and mutator also accepts
 `view = (elev, azim)`.
 

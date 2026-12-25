@@ -64,6 +64,8 @@
   contour or image, off a `vline!` or `hline!` beyond the data, and off the data
   of an image saved at another size (`savefig(fig, file; width, height)`). It goes
   beside the plot when a new range leaves it no free place inside.
+- The automatic legend also keeps off histograms, stacked areas, funnels, waterfalls,
+  candlesticks and 2-D meshes. It had stayed at the top right of such figures.
 - `copy` and `deepcopy` of a figure keep the place that `set_legend!` gave its legend.
 - The tick labels of a short horizontal colorbar stay level where they fit, also with
   powers of ten. They had stood upright in the title of the next panel.
@@ -106,6 +108,12 @@
 - `plot_candlestick` and `plot_ohlc` leave out plotly's range slider, which lay on
   the subplot below and pushed the x title off a small page.
   `update_xaxes!(fig; rangeslider_visible = true)` shows it.
+- The labels of a 3-D scene seen almost straight along an axis stand beside the box.
+  They could lie on the data. The title of the axis that points at the viewer is
+  hidden together with its tick labels until the view changes.
+- The texts of bars with error bars stand in the middle of the bar, or beyond the
+  end of the error bar with `textposition = "outside"`. The two were drawn on top
+  of each other.
 - The value axis of a `plot_funnel` with an `xlabel` has no numbers unless ticks are
   given. They counted from the middle of the bars: a stage of 1200 ended at 600.
 - Images show every entry of a long legend. plotly.js cuts a legend at the

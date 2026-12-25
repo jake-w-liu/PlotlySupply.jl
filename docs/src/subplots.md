@@ -308,12 +308,9 @@ neighbouring cells that would overlap alternate between below and above
 their cells; in a grid of several rows they stay below their cells and can
 overlap. To get the 1.x look back, place the
 legend yourself: `set_legend!(sf; position = :topright)` or
-`subplot_legends!(sf; position = :topright)`. Bars, boxes and violins, and
-category or date coordinates, are scored like the other data, and so are
-histograms with explicit `bins` or on a log axis (drawn as bars). Cells with
-histograms that plotly.js bins or other trace types (stacked areas, fills to
-another trace), and polar cells with sectors, a hole
-or fills to another trace, keep the top right.
+`subplot_legends!(sf; position = :topright)`. Cells with a trace whose shape the
+rule does not know (such as a fill to another trace), and polar cells with sectors,
+a hole or fills to another trace, keep the top right.
 
 `set_legend!(...; ncols = k)` lays the entries out in `k` columns (as
 legend groups named `plotlysupply:col:...`, so clicking an entry toggles that

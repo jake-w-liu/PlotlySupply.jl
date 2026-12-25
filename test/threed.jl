@@ -172,6 +172,44 @@ end
     @test_throws ArgumentError view!(plot_scatter(1:2, 1:2))
 end
 
+# The box edge and the side of each axis's labels, as plotly.js draws them.
+function _t3page(f)
+    js = """(async () => { const h = document.createElement("div"); h.style.cssText = "width:700px;height:500px";
+      document.body.appendChild(h);
+      try { const f = $(PlotlyBase.JSON.json(f)); await Plotly.newPlot(h, f.data, f.layout, {staticPlot: true});
+        const c = h._fullLayout.scene._scene.glplot.axes.lastCubeProps; return [Array.from(c.cubeEdges), Array.from(c.axis)]; }
+      finally { Plotly.purge(h); h.remove(); } })()"""
+    return PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, js))
+end
+
+@testset "views straight along an axis" begin
+    PS = PlotlySupply
+    for (elev, azim) in ((90, -90), (0, 0), (0, -90), (90, 0), (0, 180), (7, 8), (30, -60))
+        f = plot_surface(_T3_Z; zlabel = "height")
+        view!(f; elev, azim)
+        box, eye = PS._s3_drawn_box(f, :scene), _t3xyz(_t3cam(f)[:eye])
+        distance, center = _t3dist(f), _t3center(f)
+        frame = PS._s3_camera_frame(Tuple(_t3offset(f) ./ distance), PS._s3_camera_up(_t3cam(f)))
+        view = PS._S3Projector(Tuple(eye), frame..., tan(PS._S3_HALF_FOVY), 7 / 5, 700.0, 500.0)
+        edges, signs = PS._s3_cube_edges(box, Tuple(eye), view)
+        bits(e) = [Int(e[a]) & ~(1 << (a - 1)) for a in 1:3]
+        page = _t3page(f)
+        @test (bits(page[1]), Int.(page[2])) == (bits(edges), collect(signs))
+        # No label of the axes seen from the side stands on the box.
+        corners, quads, tags, _ = PS._s3_label_layout_tagged(box, Tuple(center), frame, distance, 700.0, 500.0,
+            PS._s3_axis_labels(f, :scene), PS._s3_scene_spans(f, :scene))
+        outline = PS._s3_outline(corners)
+        middle(quad) = reduce((a, b) -> a .+ b, quad) ./ 4
+        @test all(q -> PS._s3_outline_depth(outline, middle(q)) < 0, [q for (q, t) in zip(quads, tags) if abs(frame[1][t[1]]) < 0.9])
+    end
+    # The title of the axis seen end-on goes with its ticks, and comes back with them.
+    f = plot_surface(_T3_Z; zlabel = "height")
+    view!(f; elev = 90, azim = -90)
+    @test isempty(strip(_t3title(f, :zaxis))) && _t3ax(f, :zaxis)[:showticklabels] === false
+    view!(f; elev = 30, azim = -60)
+    @test _t3title(f, :zaxis) == "height" && !haskey(_t3ax(f, :zaxis), :showticklabels)
+end
+
 @testset "aspect and camera follow the data, keep user settings" begin
     d = plot_scatter3d([0.0, 2], [0.0, 1], [0.0, 1]; aspectmode = "data", zrange = (0, 4))
     @test _t3ratio(d) ≈ [2.125, 1.0625, 4.0] ./ 4
