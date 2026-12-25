@@ -31,7 +31,7 @@ first label that has math; to prepare an offline machine, see
 
 ## Quick tour
 
-Lines on logarithmic axes, with ranges in data units and ticks at powers of ten:
+Lines on logarithmic axes, with ranges in data units and y ticks at powers of ten:
 
 ```julia
 using PlotlySupply

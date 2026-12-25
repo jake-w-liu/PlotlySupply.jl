@@ -4954,6 +4954,32 @@ function _fin_tick_step(axis, lo::Float64, hi::Float64, len::Float64, vertical::
 	return _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), vertical)
 end
 
+# The outermost labels of log axis `axis` showing [`lo`, `hi`] (log10) over `len` px, as
+# `_fin_number_labels` gives them: decades, or with the digits plotly.js writes between them
+# on a short axis; `nothing` without a label.
+function _fin_log_end_labels(axis, lo::Float64, hi::Float64, len::Float64, font::Float64, faces, isx::Bool)
+	dtick = _cmn_mapping_get(axis, :dtick)
+	step = dtick in ("D1", "D2") ? Symbol(dtick) : dtick === nothing ? _axes_plotly_log_dtick(hi - lo, len, isx ? 'x' : 'y') : 1
+	if step === :linear
+		# plotly.js axes.js autoTicks: about as many steps of equal size as decades would give
+		a, b = exp10(lo), exp10(hi)
+		(isfinite(a) && isfinite(b) && b > a) || return nothing
+		count = 1.5 * (clamp(len / (isx ? 80.0 : 40.0), 4.0, 9.0) + 1.0)
+		labels = _fin_number_labels(axis, a, b, _fin_plotly_step((b - a) / count), font, faces)
+		labels === nothing && return nothing
+		at(share) = (log10(a + share * (b - a)) - lo) / (hi - lo)
+		return (first = labels.first, last = labels.last, low = at(labels.low), high = 1 - at(1 - labels.high), power = labels.power)
+	end
+	digits = step === :D1 ? (1:9) : step === :D2 ? (1, 2, 5) : (1,)
+	shown = [(n + log10(m), n, m) for n in floor(Int, lo):ceil(Int, hi) for m in digits if lo - 1e-9 <= n + log10(m) <= hi + 1e-9]
+	isempty(shown) && return nothing
+	digit = font * maximum(m -> _text_family_advance(m, '0', false), faces)
+	# a decade is "10<sup>n</sup>", drawn in 1.25 font sizes where no digits are labelled
+	width((_, n, m)) = m > 1 ? digit : (step isa Symbol ? 1.0 : 1.25) * digit * (2 + 0.7 * (ndigits(abs(n)) + (n < 0)))
+	return (first = width(first(shown)), last = width(last(shown)), low = (first(shown)[1] - lo) / (hi - lo),
+		high = (hi - last(shown)[1]) / (hi - lo), power = any(t -> t[3] == 1, shown))
+end
+
 # Px the tick labels of axis `key`, `len` px long, reach beyond its ends `(low, high)`
 # (left and right, or bottom and top): plotly.js pushes the margins at the page edges for
 # them. 0 where the labels are not known (dates).
@@ -4985,20 +5011,22 @@ function _fin_end_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
 				label = (texts isa AbstractVector || texts isa Tuple) ? (i <= length(texts) ? texts[i] : "") : v
 				push!(ends, ((x - lo) / (hi - lo), _text_extent(string(label), font; family)[1]))
 			end
-		elseif islog
-			# whole decades, written "10<sup>n</sup>" in 1.25 font sizes
-			low, high = ceil(lo - 1e-9), floor(hi + 1e-9)
-			_cmn_mapping_get(axis, :tickformat) === nothing && low <= high || return (0.0, 0.0)
-			digit = maximum(m -> _text_family_advance(m, '0', false), _text_family_candidates(something(family, _text_scope_family())))
-			width(n) = 1.25 * font * digit * (2 + 0.7 * (ndigits(abs(Int(n))) + (n < 0)))
-			append!(ends, (((low - lo) / (hi - lo), width(low)), ((high - lo) / (hi - lo), width(high))))
-			power = true
 		else
+			_cmn_mapping_get(axis, :tickformat) === nothing || !islog || return (0.0, 0.0)
 			faces = _text_family_candidates(something(family, _text_scope_family()))
-			labels = _fin_number_labels(axis, lo, hi, _fin_tick_step(axis, lo, hi, len, !isx), font, faces)
-			labels === nothing && return (0.0, 0.0)
-			append!(ends, ((labels.low, labels.first), (1 - labels.high, labels.last)))
-			power = labels.power
+			# The room for these labels shortens the axis, and plotly.js may then step
+			# differently and label nothing near the end: without the room the axis is
+			# longer, steps as before and the label is cut. So the steps of the longer
+			# axis count as well.
+			room = 0.0
+			for _ in 1:2
+				found = islog ? _fin_log_end_labels(axis, lo, hi, len + room, font, faces, isx) :
+					_fin_number_labels(axis, lo, hi, _fin_tick_step(axis, lo, hi, len + room, !isx), font, faces)
+				found === nothing && break
+				append!(ends, ((found.low, found.first), (1 - found.high, found.last)))
+				power |= found.power
+				room = isx ? (found.first + found.last) / 2 : font
+			end
 		end
 	end
 	isempty(ends) && return (0.0, 0.0)
@@ -8353,6 +8381,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	_FIN_LAST_ROUNDS[] = rounds
 	# M5: 3-D scenes are framed for the final domains and margins, at the
 	# export size when there is one (scene3d.jl; layout writes only).
+	_s3_arrow_heads!(ctx) && (wrote = true)
 	_s3_finalize_scenes!(p, ctx.size) && (wrote = true)
 	return wrote || hosts_written || keyed || !isequal(records, _fin_owned_meta_snapshot(p.layout))
 end
@@ -9129,7 +9158,7 @@ function _fin_overlay_domain_updates(p::Plot)
 		own = _layout_axis_domain(p.layout, key)
 		if own === nothing
 			domain === nothing && continue
-			used === nothing && (used = _fin_drawn_axes(p))
+			used === nothing && (used = _fin_drawn_axes(p.data))
 			(key in used && !(base in used)) || continue
 		end
 		domain === nothing && (domain = (0.0, 1.0))
@@ -9139,9 +9168,10 @@ function _fin_overlay_domain_updates(p::Plot)
 end
 
 # The keys of the axes with a trace plotly.js draws or lists.
-function _fin_drawn_axes(p::Plot)
+# The layout keys of the axes that hold a visible trace.
+function _fin_drawn_axes(data)
 	used = Set{Symbol}()
-	for trace in p.data
+	for trace in data
 		trace isa GenericTrace || continue
 		get(trace.fields, :visible, true) === false && continue
 		for (field, letter) in ((:xaxis, "x"), (:yaxis, "y"))

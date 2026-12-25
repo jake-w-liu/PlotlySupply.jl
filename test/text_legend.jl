@@ -50,7 +50,7 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 			@test mathtext(input) == want
 			@test mathtext(mathtext(input)) == mathtext(input)                  # converting twice is harmless
 		end
-		@test mathtext("a\n\$x\$"; align = :left) == "\$\\begin{array}{l}{\\text{a}}\\\\{x}\\end{array}\$"
+		@test mathtext("a\n\$x\$"; align = :left) == "\$\\begin{array}{@{}l@{}}{\\text{a}}\\\\{x}\\end{array}\$"
 		@test mathtext(L"Area $A$") == mathtext(SubString("xx Area \$A\$", 4)) == "\$\\text{Area }A\$"
 		@test mathtext("Time \$t\$"; size = "large") == "\$\\large{\\text{Time }t}\$"
 		@test mathtext("plain"; size = "large") == "plain"
@@ -199,6 +199,11 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test (a[:text], a[:x], a[:y], a[:ax], a[:ay]) == ("\$\\text{knee }k\$", 50, 3.0, 30, -20)
 		annotate!(f, 0.02, 0.95, "(a)"; coords = :axes, showarrow = false)
 		@test (annotations(f)[end][:xref], annotations(f)[end][:yref]) == ("x domain", "y domain")
+		# it keeps its data value when the axis becomes linear or logarithmic
+		update_yaxes!(f; type = "linear")
+		@test annotations(f)[1][:y] ≈ 1000
+		relayout!(f; yaxis_type = "log")
+		@test annotations(f)[1][:y] ≈ 3 && annotations(f)[2][:y] == 0.95
 		# anchored at an edge, the text clears the frame and its inward ticks
 		ieee = with_style(() -> plot_scatter([0.0, 1.0], [0.0, 1.0]), :ieee)
 		annotate!(ieee, 0, 0, "note"; coords = :axes, showarrow = false, anchor = :bottomleft)
@@ -214,6 +219,8 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		legend_entry!(fig, "marker"; mode = :markers, color = "0.5", marker_symbol = "s", marker_size = 10)
 		m = sd(fig.data[end].fields[:marker])
 		@test (m[:symbol], m[:size], m[:color]) == ("square", 10, "#808080")
+		# the lines of an entry begin below each other
+		@test occursin("{@{}l@{}}", plot_scatter(x, x; legend = "a \$x\$<br>b").data[1][:name])
 		@test shown(fig) == [false, false, true, true]
 		# the entry joins its cell's legend, or the one figure legend
 		sf = grid(2, 2)

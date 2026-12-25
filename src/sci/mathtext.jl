@@ -322,6 +322,9 @@ function _label(s::AbstractString; align::Symbol = :c)::String
 	return _mathtext(String(s), column, nothing)
 end
 
+# A legend entry: its lines begin below each other, like those of plain entries.
+_legend_label(text::AbstractString) = isempty(text) ? "" : _label(text; align = :l)
+
 """
 	mathtext(s::AbstractString; align::Symbol = :c, size::Union{Nothing,AbstractString} = nothing)
 
@@ -591,7 +594,7 @@ function _mathtext_compose(segments, label::String, column::Char, size::String)
 		# `[` as the optional `\\[<dimension>]` argument, which blanks the label
 		# (verified). A bare `\\{}` guard is not used because the empty group
 		# turns a leading `-` into a binary minus.
-		"\\begin{array}{$(column)}" * join(("{" * row * "}" for row in rows), "\\\\") * "\\end{array}"
+		"\\begin{array}{$(column == 'c' ? "c" : "@{}$(column)@{}")}" * join(("{" * row * "}" for row in rows), "\\\\") * "\\end{array}"
 	end
 	isempty(size) || (body = size * "{" * body * "}")
 	return "\$" * body * "\$"

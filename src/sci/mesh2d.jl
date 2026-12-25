@@ -448,7 +448,8 @@ end
 
 # Ring coordinates grouped by `groups[i]` (0 = not drawn): each ring is closed
 # by repeating its first vertex (so the stroke draws the last edge) and rings
-# are separated by `_GAP`. O(vertices).
+# are separated by `_GAP`. All rings run counter-clockwise: rings of opposite
+# directions in one path would cut holes into each other. O(vertices).
 function _mesh2d_group_coords(r::_Mesh2dRings, groups::AbstractVector{Int}, ngroups::Int)
 	counts = zeros(Int, ngroups)
 	lengths = zeros(Int, ngroups)
@@ -478,7 +479,14 @@ function _mesh2d_group_coords(r::_Mesh2dRings, groups::AbstractVector{Int}, ngro
 			Y[p] = _GAP
 		end
 		lo, hi = r.offsets[i], r.offsets[i + 1] - 1
-		for k in lo:hi
+		area = 0.0
+		for k in (lo + 1):(hi - 1)
+			area += (r.x[k] - r.x[lo]) * (r.y[k + 1] - r.y[lo]) - (r.x[k + 1] - r.x[lo]) * (r.y[k] - r.y[lo])
+		end
+		p += 1
+		X[p] = r.x[lo]
+		Y[p] = r.y[lo]
+		for k in (area < 0 ? (hi:-1:(lo + 1)) : ((lo + 1):1:hi))
 			p += 1
 			X[p] = r.x[k]
 			Y[p] = r.y[k]
@@ -489,6 +497,149 @@ function _mesh2d_group_coords(r::_Mesh2dRings, groups::AbstractVector{Int}, ngro
 		pos[g] = p
 	end
 	return xs, ys, counts
+end
+
+# Overlaps narrower than this share of the smaller cell are rounding.
+const _MESH2D_OVERLAP_TOL = 1e-6
+
+# Whether the point lies inside cell `i`, farther than `near` from its edges.
+function _mesh2d_inside(r::_Mesh2dRings, i::Int, px::Float64, py::Float64, near::Float64)
+	lo, hi = r.offsets[i], r.offsets[i + 1] - 1
+	inside = false
+	xa, ya = r.x[hi] - px, r.y[hi] - py
+	for k in lo:hi
+		xb, yb = r.x[k] - px, r.y[k] - py
+		dx, dy = xb - xa, yb - ya
+		len2 = dx * dx + dy * dy
+		t = len2 > 0 ? clamp(-(xa * dx + ya * dy) / len2, 0.0, 1.0) : 0.0
+		hypot(xa + t * dx, ya + t * dy) <= near && return false
+		(ya > 0) != (yb > 0) && xa - ya * dx / dy > 0 && (inside = !inside)
+		xa, ya = xb, yb
+	end
+	return inside
+end
+
+# Whether the line through a and b separates p and q by more than `near` each.
+function _mesh2d_separates(ax, ay, bx, by, px, py, qx, qy, near::Float64)
+	dx, dy = bx - ax, by - ay
+	limit = near * hypot(dx, dy)
+	p = dx * (py - ay) - dy * (px - ax)
+	q = dx * (qy - ay) - dy * (qx - ax)
+	return (p > limit && q < -limit) || (p < -limit && q > limit)
+end
+
+# Whether cell `j` covers a part of cell `i` that shows in a point of `i`: a
+# vertex, the middle of an edge, or a corner cut off between two neighbours.
+function _mesh2d_covers(r::_Mesh2dRings, j::Int, i::Int, near::Float64)
+	lo, hi = r.offsets[i], r.offsets[i + 1] - 1
+	for k in lo:hi
+		a, c = k == lo ? hi : k - 1, k == hi ? lo : k + 1
+		x, y = r.x[k], r.y[k]
+		_mesh2d_inside(r, j, x, y, near) && return true
+		_mesh2d_inside(r, j, (x + r.x[c]) / 2, (y + r.y[c]) / 2, near) && return true
+		mx, my = (r.x[a] + x + r.x[c]) / 3, (r.y[a] + y + r.y[c]) / 3
+		_mesh2d_inside(r, j, mx, my, near) && _mesh2d_inside(r, i, mx, my, near) && return true
+	end
+	return false
+end
+
+# Whether the line of an edge of cell `i` has all of `i` on one side and all
+# of `j` on the other (within `near`). It settles most neighbours in a mesh.
+function _mesh2d_apart(r::_Mesh2dRings, i::Int, j::Int, near::Float64)
+	lo, hi = r.offsets[i], r.offsets[i + 1] - 1
+	a = hi
+	for b in lo:hi
+		ax, ay = r.x[a], r.y[a]
+		dx, dy = r.x[b] - ax, r.y[b] - ay
+		a = b
+		dx == dy == 0 && continue
+		limit = near * hypot(dx, dy)
+		side(k) = dx * (r.y[k] - ay) - dy * (r.x[k] - ax)
+		left = right = true
+		for k in lo:hi
+			d = side(k)
+			left &= d >= -limit
+			right &= d <= limit
+		end
+		left || right || continue
+		sign = left ? -1.0 : 1.0
+		all(k -> sign * side(k) >= -limit, r.offsets[j]:(r.offsets[j + 1] - 1)) && return true
+	end
+	return false
+end
+
+# Whether the interiors of two cells overlap; cells that touch do not.
+function _mesh2d_overlap(r::_Mesh2dRings, i::Int, j::Int, near::Float64)
+	_mesh2d_apart(r, i, j, near) && return false
+	ilo, ihi = r.offsets[i], r.offsets[i + 1] - 1
+	jlo, jhi = r.offsets[j], r.offsets[j + 1] - 1
+	a = ihi
+	for b in ilo:ihi
+		ax, ay, bx, by = r.x[a], r.y[a], r.x[b], r.y[b]
+		c = jhi
+		for d in jlo:jhi
+			cx, cy, dx, dy = r.x[c], r.y[c], r.x[d], r.y[d]
+			_mesh2d_separates(ax, ay, bx, by, cx, cy, dx, dy, near) &&
+				_mesh2d_separates(cx, cy, dx, dy, ax, ay, bx, by, near) && return true
+			c = d
+		end
+		a = b
+	end
+	return _mesh2d_covers(r, j, i, near) || _mesh2d_covers(r, i, j, near)
+end
+
+# The layer of each cell. Cells of one colour (`bins`, 0 = not drawn) share a
+# trace and the traces follow the order of the colours. A cell that overlaps
+# an earlier one of a later colour must be drawn after it, in a later layer; so
+# must one of the same colour with `apart` (visible edges or transparency).
+# Cells that only touch, as in a mesh, all stay in layer 1.
+function _mesh2d_layers(r::_Mesh2dRings, bins::AbstractVector{Int}, apart::Bool)
+	n = _mesh2d_ncells(r)
+	layers = ones(Int, n)
+	drawn = findall(!=(0), bins)
+	length(drawn) < 2 && return layers
+	x0, x1, y0, y1 = (zeros(n) for _ in 1:4)
+	for i in drawn
+		cell = r.offsets[i]:(r.offsets[i + 1] - 1)
+		x0[i], x1[i] = extrema(view(r.x, cell))
+		y0[i], y1[i] = extrema(view(r.y, cell))
+	end
+	# Neighbours are looked up in buckets that hold about one cell each. Fewer
+	# buckets are used when large cells would fill too many of them.
+	xs = sort!([x0[i] / 2 + x1[i] / 2 for i in drawn])
+	ys = sort!([y0[i] / 2 + y1[i] / 2 for i in drawn])
+	slots = ceil(Int, sqrt(length(drawn)))
+	cuts(v) = Float64[v[(k * length(v)) ÷ slots + 1] for k in 1:(slots - 1)]
+	xcuts, ycuts = cuts(xs), cuts(ys)
+	span(cut, a, b) = (searchsortedfirst(cut, a)):(searchsortedfirst(cut, b))
+	while slots > 1 && sum(i -> length(span(xcuts, x0[i], x1[i])) * length(span(ycuts, y0[i], y1[i])), drawn) > 16 * length(drawn)
+		slots = (slots + 1) ÷ 2
+		xcuts, ycuts = cuts(xs), cuts(ys)
+	end
+	first_entry = zeros(Int, slots, slots)
+	next_entry, entry_cell = Int[], Int[]
+	for i in drawn
+		columns, rows = span(xcuts, x0[i], x1[i]), span(ycuts, y0[i], y1[i])
+		size_i = max(x1[i] - x0[i], y1[i] - y0[i])
+		for row in rows, column in columns
+			entry = first_entry[column, row]
+			while entry != 0
+				j = entry_cell[entry]
+				entry = next_entry[entry]
+				needed = layers[j] + (bins[i] < bins[j] || (apart && bins[i] == bins[j]))
+				needed > layers[i] || continue
+				near = _MESH2D_OVERLAP_TOL * min(size_i, max(x1[j] - x0[j], y1[j] - y0[j]))
+				(min(x1[i], x1[j]) - max(x0[i], x0[j]) > near && min(y1[i], y1[j]) - max(y0[i], y0[j]) > near) || continue
+				_mesh2d_overlap(r, i, j, near) && (layers[i] = needed)
+			end
+		end
+		for row in rows, column in columns
+			push!(entry_cell, i)
+			push!(next_entry, first_entry[column, row])
+			first_entry[column, row] = length(entry_cell)
+		end
+	end
+	return layers
 end
 
 # Unique undirected edges of the given cells as one `_GAP`-separated polyline
@@ -1340,13 +1491,15 @@ function _mesh2d_draw_cells!(
 			who,
 		)
 		bins, colours = _mesh2d_bins(cm, bins_count, who)
-		xs, ys, counts = _mesh2d_group_coords(rings, bins, length(colours))
-		group_bins = Int[]
+		# One trace per layer and colour that is in use.
+		layers = _mesh2d_layers(rings, bins, alpha < 1 || (!isempty(edge) && width > 0))
+		drawn_groups = sort!(unique!([(layers[i], bins[i]) for i in 1:ncells if bins[i] != 0]))
+		groups = Int[bins[i] == 0 ? 0 : searchsortedfirst(drawn_groups, (layers[i], bins[i])) for i in 1:ncells]
+		xs, ys, _ = _mesh2d_group_coords(rings, groups, length(drawn_groups))
+		group_bins = Int[last(g) for g in drawn_groups]
 		first_group = length(traces) + 1
-		for b in eachindex(colours)
-			counts[b] == 0 && continue
-			push!(traces, _mesh2d_fill_trace(xs[b], ys[b], colours[b], edge, width, alpha, pattern, "", tight))
-			push!(group_bins, b)
+		for (g, b) in enumerate(group_bins)
+			push!(traces, _mesh2d_fill_trace(xs[g], ys[g], colours[b], edge, width, alpha, pattern, "", tight))
 		end
 		# Cells without a colour (NaN) keep an explicit outline, as in
 		# matplotlib where only their face is masked.
@@ -1413,7 +1566,7 @@ function _mesh2d_fill_trace(xs, ys, fill::String, edge::String, width::Float64, 
 			simplify = false,
 		),
 		:hoverinfo => "skip",
-		:name => isempty(legend) ? "" : _label(legend),
+		:name => _legend_label(legend),
 		:showlegend => !isempty(legend),
 	)
 	alpha < 1 && (fields[:opacity] = alpha)
@@ -1635,8 +1788,8 @@ Colour (only with `values`):
 - `levels = nothing`: `k + 1` increasing boundaries for `k` discrete colour
   bands (matplotlib `BoundaryNorm`); excludes `crange` and `cmid`.
 - `ncolors::Integer = 256`: number of colour bins (1-1024) the values are
-  quantised into; each non-empty bin is one plotly trace. Ignored with `levels`
-  (the bands are the bins).
+  quantised into; each non-empty bin is one plotly trace (more where polygons
+  overlap). Ignored with `levels` (the bands are the bins).
 - `showscale::Union{Nothing,Bool} = nothing`: draw the colour bar (default on).
 - `colorbar_title::AbstractString = ""` (mathtext; a `\$...\$` title is drawn
   as a typeset annotation beside the bar), `colorbar_title_side = :top`
@@ -1697,8 +1850,11 @@ Figure:
 - `show::Bool = false`: open a window and return a `SyncPlot`.
 
 #### Plotly encoding
-Each non-empty colour bin is one `scatter` trace (`fill = "toself"`, rings
-separated by gaps); an invisible carrier `scatter` draws the colour bar with
+Polygons with `values` are drawn in the order given, so a later one covers an
+earlier one. Each non-empty colour bin is one `scatter` trace (`fill =
+"toself"`, rings separated by gaps), and more than one where polygons of
+different colours overlap in another order than their colours. Without
+`values` all polygons form one shape. An invisible carrier `scatter` draws the colour bar with
 the stops and limits the cells were coloured from. Values outside the limits
 take the end colours.
 
@@ -2166,7 +2322,7 @@ function _mesh2d_edges_trace(t::_Mesh2dTri; color::String, width::Float64, dash:
 		:mode => "lines",
 		:line => attr(line),
 		:hoverinfo => "skip",
-		:name => isempty(legend) ? "" : _label(legend),
+		:name => _legend_label(legend),
 		:showlegend => !isempty(legend),
 	)
 	opacity < 1 && (fields[:opacity] = opacity)
@@ -2174,10 +2330,13 @@ function _mesh2d_edges_trace(t::_Mesh2dTri; color::String, width::Float64, dash:
 end
 
 # Barycentric rasterisation of node values `v` (colour units, NaN allowed) over
-# the drawn triangles onto a grid of pixel centres whose longer side has
-# `resolution` pixels. Pixels outside every drawn triangle are NaN. Returns
-# `(xc, yc, Z)` with `Z[i, j]` the value at `(xc[i], yc[j])`.
-function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::Int, who::AbstractString)
+# the drawn triangles onto a grid of pixels: square ones with `resolution` of
+# them along the longer side (`square`), or `resolution` along both sides.
+# Pixels whose centre lies outside every drawn triangle are NaN. Returns
+# `(xe, ye, Z)` with the pixel edges and `Z[i, j]` the value at the centre of
+# pixel `(i, j)`. (plotly.js would guess the size of a single row or column from
+# its centre alone.)
+function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::Int, square::Bool, who::AbstractString)
 	xmin = ymin = Inf
 	xmax = ymax = -Inf
 	for i in 1:t.ntri
@@ -2204,9 +2363,11 @@ function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::I
 	(has_area && dx > 0 && dy > 0) || throw(ArgumentError(
 		"$(who): the drawn triangles have no area (every triangle is degenerate); shading = :gouraud cannot rasterise them.",
 	))
-	h = max(dx, dy) / resolution
-	nx = max(1, round(Int, dx / h))
-	ny = max(1, round(Int, dy / h))
+	nx = ny = resolution
+	if square
+		nx = max(1, round(Int, dx / max(dx, dy) * resolution))
+		ny = max(1, round(Int, dy / max(dx, dy) * resolution))
+	end
 	hx, hy = dx / nx, dy / ny
 	# Plain loops, not comprehensions: a closure capturing the reassigned
 	# `xmin`/`ymin` would box them and make this whole function type-unstable.
@@ -2241,7 +2402,7 @@ function _mesh2d_gouraud_raster(t::_Mesh2dTri, v::Vector{Float64}, resolution::I
 			Z[i, j] = l1 * va + l2 * vb + l3 * vc
 		end
 	end
-	return xc, yc, Z
+	return collect(range(xmin, xmax; length = nx + 1)), collect(range(ymin, ymax; length = ny + 1)), Z
 end
 
 # Flat colour of a triangle from its node values. Node values whose sum passes
@@ -2391,11 +2552,11 @@ function _mesh2d_tripcolor_impl!(
 		colorscale, crange, cmid, colornorm, levels, showscale, colorbar_title,
 		colorbar_title_side = title_side, colorbar_ticks, colorbar_ticklabels, coloraxis, who,
 	)
-	xc, yc, Z = _mesh2d_gouraud_raster(tri, cm.tvals, Int(resolution), who)
+	xe, ye, Z = _mesh2d_gouraud_raster(tri, cm.tvals, Int(resolution), fo.equalar, who)
 	traces = GenericTrace[]
-	if !isempty(xc)
+	if !isempty(xe)
 		raw = cm.log ? map(v -> isnan(v) ? NaN : exp10(v), Z) : nothing
-		push!(traces, _mesh2d_heatmap_trace(xc, yc, Z, raw, cm; opacity = alpha, hover = hover, tight = tight))
+		push!(traces, _mesh2d_heatmap_trace(xe, ye, Z, raw, cm; opacity = alpha, hover = hover, tight = tight))
 	end
 	if edges && edge_width > 0
 		push!(traces, _mesh2d_edges_trace(tri; color = isempty(edge) ? "rgba(0,0,0,0.35)" : edge, width = edge_width, dash = "", opacity = 1.0, legend = ""))
@@ -2438,9 +2599,9 @@ Pseudocolour plot of an unstructured triangular mesh (matplotlib `tripcolor`).
 - `mask = nothing`: `AbstractVector{Bool}` with one entry per triangle;
   `true` hides that triangle (no fill, no edges, and it does not set the
   automatic colour limits).
-- `resolution::Integer = 400`: gouraud raster size: pixels along the longer
-  side of the drawn mesh's bounding box (2-2048); the other side keeps square
-  pixels.
+- `resolution::Integer = 400`: gouraud raster size (2-2048): pixels along the longer
+  side of the drawn mesh's bounding box, the other side keeps square pixels;
+  with `equalar = false` pixels along both sides.
 - `values_at::Symbol = :auto`: `:nodes`, `:cells` (per triangle) or `:auto`
   (node values when the length equals the node count, else per triangle, as
   matplotlib).

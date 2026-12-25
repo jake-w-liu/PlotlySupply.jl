@@ -214,6 +214,56 @@ end
 	@test_throws InvalidStateException redraw!(sp)
 end
 
+@testset "a window shows its figure after every kind of update" begin
+	n = 60_000                                                       # long enough for typed arrays
+	long = collect(1.0:n)
+	line() = plot_scatter(1:20, (1:20) .^ 2; title = "Energy \$E_0\$")
+	far = [attr(type = "line", x0 = 0, x1 = 40, y0 = 0, y1 = 800)]
+	cases = (
+		"autorange" => (line, sp -> relayout!(sp; xaxis_autorange = "reversed"), sp -> relayout!(sp; xaxis_autorange = true)),
+		"size" => (line, sp -> relayout!(sp; width = 500, height = 400), sp -> relayout!(sp; width = nothing, height = nothing)),
+		"ticks" => (line, sp -> relayout!(sp; xaxis_dtick = 5), sp -> relayout!(sp; xaxis_tickvals = [1, 5, 10], xaxis_ticktext = ["one", "five", "ten"])),
+		"shapes" => (line, sp -> relayout!(sp; shapes = far), sp -> relayout!(sp; shapes = [])),
+		"axis without data" => (line, sp -> relayout!(sp; xaxis2 = attr(overlaying = "x", side = "top", range = [0, 1])), sp -> relayout!(sp; xaxis2_range = [0, 5])),
+		"title" => (line, sp -> title!(sp, "\$\\beta\$"), sp -> title!(sp, "")),
+		"extend" => (() -> plot_scatter(long, sin.(long)), sp -> xrange!(sp, (0, 70_000)), sp -> extendtraces!(sp, Dict(:x => [[n + 1.0]], :y => [[0.5]]), [1])),
+	)
+	for (name, (figure, updates...)) in cases
+		sp = to_syncplot(figure(); show = false)
+		div = "document.getElementById($(PlotlySupply._json_js(sp.divid)))"
+		state() = PlotlySupply._ec_run(PlotlySupply._syncplot_backend(sp), sp.window, """(function () {
+			const d = $div, f = d._fullLayout, drawn = e => getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0;
+			const text = Array.from(d.querySelectorAll('.gtitle, .gtitle-math-group svg, .xtick text')).filter(drawn).map(e => e.textContent);
+			return JSON.stringify([f.width, f.height, f.xaxis.range, f.yaxis.range, d._fullData[0].x.length, text]); })()""")
+		try
+			for update! in updates
+				update!(sp)
+				shown = state()
+				redraw!(sp)
+				@test (name, shown) == (name, state())
+			end
+		finally
+			close(sp)
+		end
+	end
+end
+
+@testset "a crashed page is reported at once and leaves the exports working" begin
+	sp = to_syncplot(plot_scatter(1:3, 1:3); show = false)
+	ec = PlotlySupply._syncplot_backend(sp)
+	try
+		PlotlySupply._ec_run(ec, sp.app, "(function () { const page = require('electron').BrowserWindow.fromId($(sp.window.id)).webContents;" *
+			" setTimeout(function () { page.forcefullyCrashRenderer(); }, 300); return 'ok'; })()")
+		seconds = @elapsed err = _lc_err(() -> PlotlySupply._ec_run(ec, sp.window, "new Promise(r => setTimeout(() => r('late'), 60000))"))
+		@test err !== nothing && occursin("crashed", sprint(showerror, err)) && seconds < 30
+		@test _wait_for_lifecycle(() -> !isopen(sp); timeout = 10.0)
+		@test_throws InvalidStateException xlabel!(sp, "x")
+		@test length(savefig(plot_scatter(1:3, 1:3); format = "png")) > 1000
+	finally
+		close(sp)
+	end
+end
+
 @testset "a session: no backend until the first export, no Electron left at exit" begin
 	mktempdir() do dir
 		script = joinpath(dir, "session.jl")

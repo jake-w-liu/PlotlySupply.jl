@@ -9665,7 +9665,7 @@ function _stats_apply_style!(fig, count::Int)
 end
 
 _stats_names(legend, count::Int) =
-	String[_stats_label(name) for name in _series_kwarg_vector(legend, count, "", String)]
+	String[_legend_label(name) for name in _series_kwarg_vector(legend, count, "", String)]
 
 _stats_showlegends(showlegend, count::Int) =
 	_series_kwarg_vector(showlegend, count, nothing, Union{Nothing, Bool})
@@ -11104,7 +11104,7 @@ function _scat_trace(
 	isempty(markevery) || (mode = _scat_add_mode_flag(mode, "markers"))
 	text === nothing || (mode = _scat_add_mode_flag(mode, "text"))
 	fields[:mode] = mode
-	fields[:name] = isempty(style.name) ? "" : _label(style.name)
+	fields[:name] = _legend_label(style.name)
 	line = Dict{Symbol, Any}()
 	isempty(series_color) || (line[:color] = String(series_color))
 	isempty(style.dash) || (line[:dash] = style.dash)
@@ -14355,7 +14355,7 @@ function _stem_impl!(
 		# so the series colour becomes the face colour.
 		(haskey(marker.fields, :color) || isempty(series_color)) ||
 			(marker.fields[:color] = String(series_color))
-		name = isempty(style.name) ? "" : _label(style.name)
+		name = _legend_label(style.name)
 		head = Dict{Symbol, Any}(
 			:x => xs[index],
 			:y => ys[index],
@@ -18676,7 +18676,7 @@ function _quiver_traces(
 		scale = glyph.scale,
 		headwidth = glyph.headwidth,
 	)
-	name = isempty(legend) ? "" : _label(legend)
+	name = _legend_label(legend)
 	group = isempty(legend) ? nothing : "plotlysupply:quiver:" * name
 	anchors = _quiver_anchor_extent(xp, yp, xlog, ylog)
 	if colorby === :none
@@ -22050,7 +22050,7 @@ function _extended_funnel_trace(who::AbstractString, x, y; color, legend::Abstra
 		colour = _extended_colour(who, "color", color)
 		isempty(colour) || (kw[:marker] = attr(color = colour))
 	end
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	_extended_name!(kw, name)
 	return funnel(; kw...)
 end
@@ -22470,7 +22470,7 @@ function _waterfall_trace(
 			String[_extended_measure_name(step) for step in measure] :
 			measure
 	end
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	_extended_name!(kw, name)
 	return waterfall(; kw...)
 end
@@ -22929,7 +22929,7 @@ function _area_impl!(
 			:x => xs[index],
 			:y => ys[index],
 			:mode => trace_mode,
-			:name => isempty(style.name) ? "" : _label(style.name),
+			:name => _legend_label(style.name),
 		)
 		isempty(style.color) || (fields[:line] = attr(color = style.color))
 		if stack
@@ -23228,7 +23228,7 @@ function _ohlc_trace(
 	log_x && _extended_check_numbers(who, "x", x; positive = true)
 	increasing = _extended_colour(who, "increasing_color", increasing_color)
 	decreasing = _extended_colour(who, "decreasing_color", decreasing_color)
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	kw = Dict{Symbol, Any}(:x => x, :open => open, :high => high, :low => low, :close => close)
 	isempty(increasing) || (kw[:increasing] = attr(line = attr(color = increasing)))
 	isempty(decreasing) || (kw[:decreasing] = attr(line = attr(color = decreasing)))
@@ -26303,7 +26303,7 @@ function _ternary_trace(
 		marker_size > 0 && (marker[:size] = marker_size)
 	end
 	isempty(marker) || (kw[:marker] = attr(; marker...))
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	_extended_name!(kw, name)
 	return scatterternary(; kw...)
 end
@@ -27663,7 +27663,7 @@ function _geo_scatter_trace(
 		"$(who): `colorscale` colours numeric `color` values; pass `color` as " *
 		"one number per point to use it.",
 	))
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	built = _map_base_trace(
 		who,
 		kind,
@@ -27737,7 +27737,7 @@ function _choropleth_trace(
 		"(locationmode=\"geojson-id\"); got locationmode=$(repr(mode)).",
 	))
 	scale = _map_colorscale(who, colorscale)
-	name = _extended_label(legend, who, "legend")
+	name = _extended_label(legend, who, "legend"; align = :l)
 	built = _map_base_trace(
 		who,
 		"choropleth",

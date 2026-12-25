@@ -49,6 +49,8 @@ const _T3_ONE = ([0.0], [0.0], [0.0], [1.0], [0.0], [0.0])
         @test_throws ArgumentError plot_surface(_T3_XS, _T3_YS, _T3_Z; kw...)
     end
     @test_throws ArgumentError plot_surface([0.0, 1, 3, 4], _T3_YS, _T3_Z; edges = true)   # non-uniform grid
+    single = Float32.(range(0, 10; length = 101))                                          # uniform up to rounding
+    @test plot_surface(single, single, single .* single'; edges = true) isa Plot
     @test_throws ArgumentError plot_surface(_T3_XS, [0.0, 1.0], _T3_Z)
 end
 
@@ -81,7 +83,19 @@ end
     shaft, heads = plot_quiver3d([0.0, 1, 5], [0.0, 0, 5], [0.0, 0, 5], [2.0, 0, 0], [0.0, 0, 0], [0.0, 4, 0];
         style = :arrow, color = "red", headsize = 0.25).data
     @test shaft.fields[:x] == [0.0, 1.5, nothing, 1.0, 1.0, nothing]
-    @test (heads.fields[:x], heads.fields[:anchor], heads.fields[:showscale]) == ([2.0, 1.0], "tip", false)
+    @test (heads.fields[:type], heads.fields[:color], heads.fields[:showlegend]) == ("mesh3d", shaft.fields[:line][:color], false)
+    # The heads are round cones on the screen: tip, base and rim of each arrow, scaled to the drawn axes.
+    for (p, scale) in ((plot_quiver3d([0.0, 0, 0], zeros(3), zeros(3), [800.0, 0, 0], [0.0, 0.8, 0], [0.0, 0, 80]; style = :arrow), (1 / 850, 1 / 0.85, 1 / 85)),
+            (plot_quiver3d([0.0, 0], zeros(2), zeros(2), [2.0, 0], [0.0, 1], [0.0, 0]; style = :arrow), (1, 1, 1)))
+        v = [p.data[2].fields[axis] for axis in (:x, :y, :z)]
+        point(k) = Tuple(v[d][k] * scale[d] for d in 1:3)
+        for k in 1:26:(length(v[1]) - 2)
+            len = hypot((point(k) .- point(k + 1))...)
+            @test all(m -> isapprox(hypot((point(m) .- point(k + 1))...), len / 4; rtol = 1e-6), (k + 2):(k + 25))
+        end
+        # The axes end near the arrows, and a scene of flat arrows is as deep as it is wide.
+        @test all(d -> 0.99 < -(-(extrema(v[d])...)) * scale[d] / maximum(-(-(extrema(v[k])...)) * scale[k] for k in 1:3) + (scale[1] == 1 && d == 2 ? 1 : 0) < 2.01, 1:3)
+    end
     # Vectors of one length get a colour range around that length.
     t = range(0, 2π; length = 20)
     cone = plot_quiver3d(cos.(t), sin.(t), zero(t), -sin.(t), cos.(t), zero(t)).data[1].fields
@@ -236,6 +250,16 @@ end
     @test _t3title(sf, :zaxis, :scene2) == "w" && length(_t3sc(sf, :scene2)[:annotations]) == 1
     @test _t3json.((:scene, :scene3), Ref(sf)) == before
     @test _t3atomic(sf, () -> plot_surface!(sf, _T3_Z; row = 2, col = 1))
+end
+
+@testset "tick labels at the corners and on a short z axis" begin
+    x = -3:0.1:3
+    peak = plot_surface(x, x, [5 * exp(-(a^2 + b^2)) for a in x, b in x])
+    @test _t3clear(peak)                                                # "0" of z and "-3" of y
+    # The numbers of an upright axis need a line of height, not their width.
+    a, b = range(0, 4; length = 31), range(0, 1; length = 21)
+    waves(s) = with_style(() -> plot_surface(a, b, [s * u * (1 - v) * sin(3u) for u in a, v in b]; zlabel = "z", view = (30, -60)), :aps)
+    @test _t3ax(waves(1e3), :zaxis)[:nticks] == _t3ax(waves(1e-3), :zaxis)[:nticks] == 4
 end
 
 @testset "a 3-D export draws, with typeset math" begin

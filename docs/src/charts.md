@@ -80,8 +80,8 @@ draw the same MapLibre maps as the functions without the suffix.
 
 A geographic map without `scope` is zoomed to its data. `scope = "europe"` shows
 the whole of Europe and `scope = "world"` the whole world, wherever the data lie.
-Countries can be given by name, and an export warns about names that plotly.js
-does not know.
+Countries can be given by name, and an export warns about names, codes and
+GeoJSON ids that plotly.js does not know.
 
 ```julia
 fig = plot_scattergeo([2.35, 13.40], [48.86, 52.52]; color = "red", marker_size = 10,

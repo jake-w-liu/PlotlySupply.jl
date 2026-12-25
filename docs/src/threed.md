@@ -129,7 +129,7 @@ the automatic framing.
 
 In a scene cell smaller than the plot area, axes with automatic ticks get
 about one tick per 40 px (2 to 9), raised until two ticks are labelled when
-they fit; axes under four ticks long (a single-column figure) get explicit
+the numbers fit beside each other, or above each other on the z axis; axes under four ticks long (a single-column figure) get explicit
 counts, because WebGL tick counts follow the export scale; `scene!(; nticks)`
 or tick values you set are kept.
 

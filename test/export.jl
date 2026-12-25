@@ -163,6 +163,13 @@ function _ex_printed(fig, format)
 	end
 end
 
+_EX_GS && @testset "EPS of a WebGL chart: the page stays white" begin
+	x = collect(1.0:200)
+	px = _ex_printed(Plot(scattergl(x = x, y = sin.(x ./ 9), mode = "lines", line_color = "red"), Layout(width = 400, height = 300)), "eps")
+	red = (px[1, :, :] .> 200) .& (px[2, :, :] .< 90)
+	@test sum(px) / length(px) > 220 && 300 < count(red) < length(red) ÷ 10
+end
+
 _EX_GS && @testset "printed colour bars: opacity, smooth steps, stop positions" for format in ("pdf", "eps")
 	# From transparent (bottom) to red: the green channel is the white page behind the bar.
 	fade = Plot(heatmap(z = [0 1; 0 1], colorscale = [[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]], colorbar = attr(thickness = 60, len = 1)),

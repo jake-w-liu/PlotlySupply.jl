@@ -572,6 +572,30 @@ const _PLOTLYJS_PATCHES = (
 	# whole domain, its line began outside the plot, and the export was refused.
 	overlaid_domain = raw"""Sve(l,f,r)}}}};$6.getAxisGroup""" =>
 		raw"""Sve(l,f,r)}}}if(i.length)for(var _q in r)/^[xy]axis[0-9]*$/.test(_q)&&r[_q].overlaying&&r[_q].range&&r[_q].setScale()};$6.getAxisGroup""",
+	# titles/index.js removes the text of a title that became empty, but not the
+	# typeset math of one that held a formula: it stayed on the page.
+	title_math_gone = raw"""Q.exit().remove()),!Y)return f;function ve""" =>
+		raw"""Q.exit().remove()),L||f.selectAll("."+ee+"-math-group").remove(),d||f.selectAll("."+t+"-math-group").remove(),!Y)return f;function ve""",
+	# plots.js autoMargin: the room for the last tick label can shorten an axis so
+	# that it steps differently and needs no room, and without the room the label
+	# is back. plotly.js redrew the figure 3 times per item with a margin and
+	# stopped in either state, with the label cut at the page edge. From the fifth
+	# redraw on, the room an item asks for may only grow.
+	margin_grows = raw"""if(!r)delete p[t],delete d[t];else{""" =>
+		raw"""if(!r)i._redrawFromAutoMarginCount>4||(delete p[t],delete d[t]);else{""",
+	margin_kept = raw"""p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}},d[t]=1}""" =>
+		raw"""var _k=i._redrawFromAutoMarginCount>4&&p[t],_n=p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}};if(_k)for(var _s in _n)_k[_s].size>_n[_s].size&&(_n[_s]=_k[_s]);d[t]=1}""",
+	# cartesian/axes.js formatLog writes the digits between the decades of a log
+	# axis at 0.75 and "10" at 1.25 times the tick font. All labels of such an
+	# axis get the font of the other axis; axes with decades only keep 1.25,
+	# which the finalizer allows for (`_AXES_LOG_DECADE_FONT`).
+	log_decade_size = raw"""+p+"</sup>"),t.fontSize*=1.25):""" => raw"""+p+"</sup>"),l==="D"||(t.fontSize*=1.25)):""",
+	log_digit_size = raw"""String(Math.round(Math.pow(10,Sa.mod(o,1)))),t.fontSize*=.75;else throw""" =>
+		raw"""String(Math.round(Math.pow(10,Sa.mod(o,1))));else throw""",
+	# It also moves "10" down and away from the "9" beside it. The label stays
+	# in its row where the two have room (a character is about 0.55 em wide).
+	log_decade_row = raw"""if(e.dtick==="D1"){var v=String(t.text).charAt(0);""" =>
+		raw"""if(e.dtick==="D1"&&e._id.charAt(0)==="x"&&.0458*Math.abs(e._m)<.3*t.fontSize*(1+String(t.text).replace(/<[^>]*>/g,"").length)){var v=String(t.text).charAt(0);""",
 	# sankey/render.js moves a diagram to its final size (known once the margins
 	# hold the title) in an animation of half a second: an image showed the nodes
 	# and links on their way. A static drawing is put in place at once.
@@ -804,7 +828,7 @@ function _plotlyjs_render_asset_path(;
 		license = read(license_path, String)
 		_plotlyjs_text_digest(license) == _PLOTLYJS_LICENSE_SHA256 ||
 			error("The Plotly.js license file is not the one of version $(_PLOTLYJS_VERSION)")
-		if state.asset !== nothing && !isfile(state.asset.path)
+		if state.asset !== nothing && !all(isfile, _plotlyjs_asset_files(state.asset))
 			# The asset is a cache derived from the read-only artifact: when a
 			# temp cleaner (macOS, systemd-tmpfiles, an HPC scratch purge) has
 			# removed it, it is rebuilt below instead of failing every later
@@ -817,9 +841,8 @@ function _plotlyjs_render_asset_path(;
 			asset.source == abspath(source_path) || error("Plotly.js compatibility source changed")
 			_plotlyjs_file_digest(asset.path) == asset.digest ||
 				error("The owned Plotly.js compatibility asset changed")
-			isfile(joinpath(asset.directory, "LICENSE")) &&
-				_plotlyjs_file_digest(joinpath(asset.directory, "LICENSE")) == _PLOTLYJS_LICENSE_SHA256 ||
-				error("The owned Plotly.js compatibility license changed or is missing")
+			_plotlyjs_file_digest(joinpath(asset.directory, "LICENSE")) == _PLOTLYJS_LICENSE_SHA256 ||
+				error("The owned Plotly.js compatibility license changed")
 			asset.stamp = _plotlyjs_stamp(_plotlyjs_asset_files(asset))
 			asset.script = nothing
 			return asset.path

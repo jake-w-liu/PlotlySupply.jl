@@ -81,8 +81,8 @@ An axis spanning less than two decades gets only one or two labels with
 tick setting of yours follows the style the figure was built under
 (`PlotStyle.log_ticks`): under `:default` it keeps plotly's labels, except where
 they would collide at the size the figure is drawn (a panel at journal column
-width), where every render, `savefig` included, labels decades only until the
-labels fit; under `:publication` and the journal presets an axis that shows two
+width), where every render, `savefig` included, labels 1, 2 and 5 of every
+decade, or decades only, until plotly's labels fit; under `:publication` and the journal presets an axis that shows two
 decade ticks (10ⁿ) or more labels decades only without any call (an axis over
 8 to 120 shows 10 and 10²). The figure remembers the
 rule of the style it was built under (`layout.meta.plotlysupply.log_ticks`), so
@@ -101,8 +101,8 @@ yticks!(f; subs = (1, 2, 5), minor = true)
 
 ## Long axis titles
 
-An axis title that would run off the figure is broken between words when the
-figure is finalized; the margin and the title standoff grow to hold the lines.
+An axis title longer than its axis is broken between words when the figure is
+finalized; the margin and the title standoff grow to hold the lines.
 `xlabel!(fig, text; wrap = false)` (and `ylabel!`) keep the title on one line.
 
 ## Tick values, labels and format
@@ -178,7 +178,7 @@ frame") and chooses where the ticks go with `ticks = :mirror`, `:primary` or
 ```julia
 fig = plot_scatter(1:10, (1:10) .^ 2)
 spines!(fig; top = false, right = false)       # left and bottom only
-spines!(fig; left = (1, 100), bottom = (1, 10)) # range frame: lines only over the data
+spines!(fig; style = :open, left = (1, 100), bottom = (1, 10)) # range frame: lines only over the data
 grid!(fig; axis = :y, which = :minor, alpha = 0.05)
 fig2 = plot_scatter(1:10, 1e5 .* (1:10))
 xticks!(fig2; direction = :none)               # no tick marks on x
@@ -203,7 +203,7 @@ sf = subplots(1, 1; sync = false)
 x = range(0, 10; length = 400)
 plot_scatter!(sf, x, sin.(2x) .* exp.(-x ./ 5); legend = "signal")
 xrange!(sf, (0, 10)); yrange!(sf, (-1, 1))
-k = inset!(sf, (5, 0.3, 4, 0.6); coords = :data, fontsize = 8)   # x 5..9, y 0.3..0.9
+k = inset!(sf, (5, 0.4, 4, 0.55); coords = :data, fontsize = 8)   # x 5..9, y 0.4..0.95
 plot_scatter!(sf, x, sin.(2x) .* exp.(-x ./ 5); inset = k, color = "crimson")
 xrange!(sf, (2, 3); inset = k)
 ```

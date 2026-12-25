@@ -820,15 +820,19 @@ function _math_environment!(s::_MathSetter)
 	table = get(_MATH_TABLES, name, nothing)
 	if name in ("array", "darray", "subarray", "alignedat", "alignat", "alignat*")
 		_math_option!(s)
-		_math_name!(s)                # the columns
+		columns = _math_name!(s)
+		# `@{}` at an end of the columns takes the space there away.
+		bare = count(end_ -> end_(columns, "@{}"), (startswith, endswith))
+	else
+		bare = 0
 	end
 	table === nothing && (table = _MATH_TABLES["matrix"])
 	name in ("smallmatrix", "subarray") && return _math_in_style(() -> _math_table!(s, table, '\0'), s, 2)
-	return _math_table!(s, table, '\0')
+	return _math_table!(s, table, '\0'; bare = bare)
 end
 
 # The rows up to `\end{…}` (or `stop`), centred on the axis.
-function _math_table!(s::_MathSetter, table::_MathTable, stop::Char)
+function _math_table!(s::_MathSetter, table::_MathTable, stop::Char; bare::Int = 0)
 	columns = Float64[]
 	heights = descent = 0.0              # (of all rows, of the last one)
 	rows = 0
@@ -870,7 +874,7 @@ function _math_table!(s::_MathSetter, table::_MathTable, stop::Char)
 		break
 	end
 	s.level, s.alphabet = level, alphabet
-	w = sum(columns) + sum(i -> table.columns[isodd(i) ? 1 : 2], 1:(length(columns) - 1); init = 0.0) + 2 * table.padding[1]
+	w = sum(columns) + sum(i -> table.columns[isodd(i) ? 1 : 2], 1:(length(columns) - 1); init = 0.0) + (2 - bare) * table.padding[1]
 	total = heights + 2 * table.padding[2]
 	depth = x * total / 2 - _MATH_AXIS
 	box = _MathBox(x * w, x * total / 2 + _MATH_AXIS, depth; last = rows > 1 ? depth - x * (descent + table.padding[2]) : 0.0)

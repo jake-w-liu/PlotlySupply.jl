@@ -2027,7 +2027,7 @@ const _CMN_PATCH_MARKER_SIZE = 12
 	_proxy_trace(label; mode="lines", color="", dash="", linewidth=0, marker_symbol="", marker_size=0, marker_color="", marker_line_color="", marker_line_width=0, patch=false, legendgroup="", opacity=1, who)::GenericTrace
 
 Legend-only scatter trace (spec F15): `x = y = [nothing]`, `name =
-_label(label)`, `showlegend = true`, `hoverinfo = "skip"`; it draws nothing in
+_legend_label(label)`, `showlegend = true`, `hoverinfo = "skip"`; it draws nothing in
 the plot area. `mode` is "lines", "markers" or "lines+markers". Line style
 comes from `color`/`dash`/`linewidth`; markers from [`_marker_attr`](@ref)
 with `color` as the series colour (and as the face colour when
@@ -2070,7 +2070,7 @@ function _proxy_trace(
 	fields = Dict{Symbol, Any}(
 		:x => Any[_GAP],
 		:y => Any[_GAP],
-		:name => _label(label),
+		:name => _legend_label(label),
 		:showlegend => true,
 		:hoverinfo => "skip",
 	)

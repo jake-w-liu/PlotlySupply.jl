@@ -384,7 +384,7 @@ function _band_impl!(
 			:fillcolor => _rgba(band_color, fill_opacity; who = who),
 			:line => attr(color = line_color, width = edge_width),
 			:hoverinfo => "skip",
-			:name => isempty(style.name) ? "" : _label(style.name),
+			:name => _legend_label(style.name),
 		)
 		pattern = _hatch_pattern(hatch; color = line_color, who = who)
 		pattern === nothing || (fields[:fillpattern] = pattern)

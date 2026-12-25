@@ -125,6 +125,24 @@ end
 	end
 end
 
+@testset "labels of a short log axis" begin
+	labels(f) = [(m.captures[2], m.captures[1]) for m in eachmatch(
+		r"class=\"xtick\"[^>]*><text[^>]* y=\"([0-9.]+)\"[^>]*>(.*?)</text>", String(savefig(f; format = "svg")))]
+	sizes(f) = unique(m.captures[1] for m in eachmatch(r"class=\"[xy]tick\"[^>]*><text[^>]*font-size: ([0-9.]+)px", String(savefig(f; format = "svg"))))
+	f = with_style(() -> plot_scatter([2.0, 10, 40], [0.5, 3, 12]; xscale = "log", yscale = "log"), :aps)
+	@test parse.(Float64, sizes(f)) == [12]                 # digits and decades alike
+	wide = plot_scatter([2.0, 10, 40], [1, 2, 3]; xscale = "log", width = 1000, height = 300)
+	@test first.(labels(wide)) == ["2", "3", "4", "5", "6", "7", "8", "9", "10", "2", "3", "4"]
+	@test allequal(last.(labels(wide)))                     # "10" stands in the row of the digits
+	# 1, 2, 5 where all digits would touch; plotly's labels again with more room or on a linear axis.
+	figsize!(wide, 300, 300)
+	@test (_a_ax(wide, :xaxis, :dtick), first.(labels(wide))) == ("D2", ["2", "5", "10", "2"])
+	figsize!(wide, 1000, 300)
+	@test _a_ax(wide, :xaxis, :dtick) === nothing
+	figsize!(wide, 300, 300); relayout!(wide; xaxis_type = "linear"); xlabel!(wide, "x")
+	@test _a_ax(wide, :xaxis, :dtick) === nothing
+end
+
 @testset "tick offset (×10^k)" begin
 	notes(p) = [_a_sd(a) for a in get(_a_layout(p), :annotations, Any[]) if startswith(string(_a_get(a, :name)), "plotlysupply:offset:")]
 	f = plot_scatter(1:10, 1e-6 .* (1:10))

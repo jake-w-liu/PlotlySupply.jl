@@ -141,6 +141,10 @@ end
     end
 end
 @testset "update_maps!, update_geos! and grid cells" begin
+    # A zoom without a centre shows the middle of the points, across 180° too.
+    centre(f) = (_mroot(f, :map, :center, :lon), _mroot(f, :map, :center, :lat))
+    @test all(centre(plot_scattermap([2.0, 14.0], [48.0, 52.0]; zoom = 4, style = "white-bg")) .≈ (8, 50))
+    @test abs(centre(plot_densitymap([179.0, -179.0], [1.0, 3.0], [1, 2]; zoom = 4, style = "white-bg"))[1]) ≈ 180
     f = plot_scattermap([1.0], [2.0]; center_lon = 1, center_lat = 2, style = "white-bg")
     @test update_maps!(f; zoom = 4, center_lat = 9) === f
     @test (_mroot(f, :map, :zoom), _mroot(f, :map, :center, :lat), _mroot(f, :map, :center, :lon)) == (4, 9, 1)

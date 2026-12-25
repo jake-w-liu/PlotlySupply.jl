@@ -1046,7 +1046,7 @@ function _streamlines_traces(
 		"seeds lie at stagnation points).",
 	)
 
-	name = isempty(legend) ? "" : _label(legend)
+	name = _legend_label(legend)
 	mode = arrows && arrowsize > 0 ? "lines+markers" : "lines"
 	# `linewidth = 0`: the style's width, else 1 px (thinner than plotly's
 	# 2 px line default, like matplotlib's streamplot).

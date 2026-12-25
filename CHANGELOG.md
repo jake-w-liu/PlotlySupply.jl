@@ -25,6 +25,41 @@
   `\frac{a+b}{c}` is (a+b)/c, and accents and bold letters are right.
 - Labels are typeset while plotly.js draws the figure, not afterwards. Math
   legends had moved the axes after the data was drawn.
+- A macro defined in one label (`\renewcommand`, `\def`) holds for its own figure
+  only. It had changed every later figure of the session.
+- A fraction written without MathJax keeps its grouping: `$\frac{1}{2}mv^2$` is
+  (1/2)mv² and no longer 1/2mv².
+- The lines of a legend entry with math begin below each other.
+
+### Layout
+
+- The margins are solved with the rules plotly.js uses, for the titles, tick
+  labels, legends and colorbars as they are drawn. Date labels, two-line labels,
+  bold and italic text and the numbers of the journal fonts are counted at their
+  real size. Labels no longer run off the page or into each other in cases where
+  the old estimate was too small.
+- The result no longer depends on the order of the calls. `figsize!`, `xrange!`,
+  `set_template!` and the other updaters settle panel sizes, colorbars, legends,
+  panel labels and insets as if the figure had been built that way.
+- Axis titles, panel titles, `row_titles` and the titles of colorbars are wrapped
+  when they are longer than their side, with math and markup as well.
+- Panel labels, titles, legends and insets of an equal-aspect cell stand at the
+  plot that is drawn, not at an estimate of it.
+- `shared_yaxes` and `shared_xaxes` line up the plots of a row or column that
+  holds an equal-aspect field.
+- `shared_colorbar!` works with filled contours and beside panels that do not use
+  the bar, and places its title at any side.
+- An `:outside_bottom` legend of a figure and a `caption!` keep clear of the axis
+  titles and of a horizontal colorbar.
+- An axis title without tick labels ("Intensity (arb. units)") stays on the page.
+- `secondary_xaxis!` keeps the padding of the primary axis; the first and last
+  markers were cut in half. It also works above an equal-aspect field.
+- `yticks!(...; offset = :auto)` takes only as many ticks as fit, and the "×10⁶"
+  keeps clear of panel labels and of a long axis title.
+- An automatic legend moves when `xrange!` or `yrange!` changes the view, and it
+  lists named curves only.
+- The "page too small" warning also covers panels that are crowded by their
+  neighbours, and it names a size that is large enough.
 
 ### Fixes
 
@@ -44,8 +79,8 @@
   could be taken for data.
 - An `:outside_right` legend of a 3-D scene or a map no longer lies on the
   colorbar.
-- An export warns about locations of a map that plotly.js does not know. They were
-  left out without a word.
+- An export warns about locations of a map that plotly.js does not know (names,
+  ISO codes and GeoJSON ids). They were left out without a word.
 - The nodes of a `plot_sankey` diagram without names have the colours of the other
   charts; they were black. Links to nodes beyond the names raise a warning: the
   indices start at 0.
@@ -78,6 +113,65 @@
   room settled when they act on a window.
 - A figure shown twice in a notebook is drawn twice.
 - `react!` and `purge!` on a window accept a `Layout` built from a `Dict`.
+- An open window always shows its Julia figure. It had kept an old axis range,
+  figure size, tick list or math title after some `relayout!` calls, and
+  `extendtraces!` failed on long traces after an axis range had been set.
+- A page that crashes is reported at once, its window is closed, and the next
+  export works. The session had waited for the dead page without end.
+- EPS files of `scattergl`, `splom`, `scatterpolargl` and parallel coordinates
+  show the chart. They were black.
+- EPS files keep the top right corner of the figure; a white box covered it.
+- PDF and EPS files show every entry of a long legend.
+- A Sankey diagram is exported in its final state, not in the middle of its
+  opening animation. Its links stay visible with `background = :transparent`.
+- An annotation keeps its data value when its axis becomes logarithmic or linear.
+  A value of 100 had moved to 10¹⁰⁰.
+- `plot_polygons` with `values` draws the polygons in the order given. They were
+  drawn in the order of their colours, so a background could hide what lay on it.
+- Polygons of one colour no longer cut holes into each other when their vertices
+  run in opposite directions.
+- `plot_tripcolor(...; shading = :gouraud)` fills exactly the mesh. A mesh more
+  than 267 times longer than wide was drawn as one flat strip outside itself.
+  With `equalar = false` the image has `resolution` pixels along both sides.
+- The arrow heads of `plot_quiver3d(...; style = :arrow)` are round for any axis
+  units. On axes of different units they had blown up the shortest axis.
+- The z axis of a small 3-D figure is numbered when its labels fit above each
+  other; it could show a single "0". The numbers of two axes keep a small distance
+  at their common corner.
+- `plot_surface(...; edges = true)` accepts uniform `Float32` grids.
+- Histograms with explicit `bins`, or on a log axis, that are added in separate
+  calls stand side by side as the bar mode asks for. The second one had hidden
+  the first. Their axis has the same space at both ends.
+- A figure with `equalar = true` and nothing to draw keeps its axes.
+- Exported streamlines are continuous behind their arrow heads.
+- `annotate!` with an arrow draws the arrow head, in the colour of the text, and
+  the error bars of bar charts are black in the journal styles; they were navy.
+- A heatmap reaches its frame on all sides; a white hairline was visible at some
+  sizes.
+- `plot_vlines` and `plot_hlines` leave room at both ends of the axis, so the
+  outer lines do not lie on the frame.
+- Charts such as `plot_waterfall`, `plot_funnel` and `plot_ohlc` have no legend
+  "trace 0", "trace 1" for series without names.
+- `plot_image(...; equalar = false)` fills the plot. A later map call replaces the
+  settings of an old `layout.mapbox`.
+- The numbers of a bullet gauge stay on the page, and those of an angular gauge
+  keep clear of the title.
+- An empty string in a vector of colours stands for the default colour; it was
+  drawn black.
+- `axis_off!` also removes the "×10⁶" text and the lines of `spines!`.
+- Frame lines and reference lines in the default colour follow `set_template!` to
+  a dark ground.
+- Log axes of `Float32` data are numbered up to both ends.
+- All numbers of a log axis with less than two decades have the size of the other
+  tick labels and stand in one row. plotly.js draws the digits at 0.75 and the
+  "10" at 1.25 times that size, lower than the digits. Where all digits do not
+  fit, the axis is labelled at 1, 2 and 5 of every decade, not at one number.
+- The last tick label of an axis is no longer cut at the page edge when the room
+  for it changes the tick step.
+- `plot_scattermap` and `plot_densitymap` with a `zoom` and no centre show the
+  middle of their points, not the sea at 0°, 0°.
+- `axis_equal!` throws an `ArgumentError` on axes of different types, where it had
+  no effect.
 
 ### Dependencies
 
@@ -98,8 +192,6 @@
   Computer Modern, `"STIX-Web"` (STIX Two Math) and `"Asana-Math"`.
   `"Gyre-Termes"` and `"Gyre-Pagella"` are replaced by STIX and Asana with a
   warning; `"Neo-Euler"` is an `ArgumentError`.
-- `\text{...}` inside math is read as LaTeX reads it: `%` starts a comment and
-  `\%` prints a percent sign.
 - A title given as a string is stored as `title = attr(text = "T")`, the only
   form plotly.js 4 reads. `fig.layout[:title_text]` returns the string.
 - TeX size switches have LaTeX's sizes: `\large` is 1.095 and `\Large` 1.2 times

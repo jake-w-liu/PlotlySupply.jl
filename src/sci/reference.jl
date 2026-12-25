@@ -1894,7 +1894,7 @@ function _ref_slope_guide!(
 	shift = _ref_pair(offset, who, "offset")
 	font_size = _ref_fontsize(fontsize, who)
 	legend_text = _ref_string(legend, who, "legend")
-	legend_name = isempty(legend_text) ? "" : _label(legend_text)
+	legend_name = _legend_label(legend_text)
 	label_html = isempty(label_text) ? "" : _label(label_text)
 	isempty(label_html) || _ref_check_layout_array(fig, :annotations, who)
 

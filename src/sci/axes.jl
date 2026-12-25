@@ -1330,9 +1330,10 @@ end
 # nt, the tick step is `ceil(e)` decades when e > 0.7, linear ticks ("L")
 # when less than one decade is shown, else "D2" (labels at 1, 2, 5 of every
 # decade) for e > 0.3 and "D1" (1, 2, ..., 9). Decade labels in the power
-# format are drawn at 1.25 x the tick font, the digit labels of "D1"/"D2" at
-# 0.75 x; under "D1" a decade label on an x axis moves right by 0.5
-# (negative exponent) or 0.25 of its font size. nt ignores the label widths,
+# format are drawn at 1.25 x the tick font when only decades are labelled, and
+# in the tick font beside digits ("D1"/"D2"; stock plotly.js: 1.25 x, the
+# digits 0.75 x), in their row (stock plotly.js lowers them under "D1"; the
+# patched copy only where a user's "D1" has no room). nt ignores the label widths,
 # so on a narrow axis (a journal column) the digit labels run into each
 # other and into the decade labels (publication-style rep/small/aps.png: the
 # "2" after 10⁻¹, "5678" read as one number).
@@ -1354,22 +1355,24 @@ end
 # those fields) once they fit again. An axis with any tick setting of the
 # user's, `xticks!(fig, :decades)` included, is never touched.
 #
+# On an axis of less than about three decades the labels 1, 2, 5 of every
+# decade (`dtick = "D2"`, step `_AXES_LOG_FIT_D2`) come first, where they fit:
+# decades alone would leave one number or two.
+const _AXES_LOG_FIT_D2 = 0
+_axes_fit_dtick(step::Int) = step == _AXES_LOG_FIT_D2 ? "D2" : step
+
 # Axis fields that place ticks or format their labels: an axis stating none
 # of them shows plotly's automatic ticks.
 const _AXES_TICK_PLACEMENT_KEYS = (
 	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :tickformat, :ticklabelstep, :minor,
 )
-# plotly.js log tick-label sizes relative to the tick font (formatLog).
+# Size of the decade labels relative to the tick font (formatLog).
 const _AXES_LOG_DECADE_FONT = 1.25
-const _AXES_LOG_DIGIT_FONT = 0.75
-# Clear space (px) plotly's labels need before they collide: on an x axis
-# their advance boxes (side bearings included) must not intersect; on a y axis
-# their ink may touch, as on plotly's own "D1" axes at the default size ("9"
-# just under "10"), but not overlap by more than 1 px. Checked against the
-# label boxes plotly.js renders (scratch v5/axes/v05.jl: the modelled gaps of
-# x labels are within 1.5 px of the rendered ones).
-const _AXES_TICK_COLLISION_CLEARANCE_X = 0.0
-const _AXES_TICK_COLLISION_CLEARANCE_Y = -1.0
+# Clear space (in tick-font sizes) plotly's labels need to read as separate
+# numbers: between their advance boxes on an x axis ("9" beside "10"), between
+# their ink on a y axis ("9" under "10").
+const _AXES_TICK_COLLISION_CLEARANCE_X = 0.25
+const _AXES_TICK_COLLISION_CLEARANCE_Y = 0.1
 # Space (in tick-font sizes) the decade labels the fit writes keep between
 # each other.
 const _AXES_DECADE_LABEL_GAP_EM = 0.5
@@ -1419,7 +1422,7 @@ _axes_is_whole_number(value, low::Real) =
 	value isa Real && !(value isa Bool) && isfinite(value) && isinteger(value) && value >= low
 
 # Whether the tick fields of `axis` are the signature `_axes_log_tick_updates!`
-# writes: `tick0 = 0` and an integer decade step `dtick` WITHOUT `tickmode`
+# writes: `tick0 = 0` and `dtick` an integer decade step or "D2" WITHOUT `tickmode`
 # (plotly.js then takes tickmode "linear"; the `:decades` preset of
 # `_apply_ticks!` states `tickmode = "linear"`, so a user's preset never
 # matches), and a minor placement `tickmode = "linear"`, `tick0 = 0`,
@@ -1428,7 +1431,8 @@ function _axes_is_fitted_decades(axis; linear_mode::Bool = false)
 	mode = _cmn_mapping_get(axis, :tickmode)
 	(mode === nothing || (linear_mode && mode == "linear")) || return false
 	_axes_real_value_or(_cmn_mapping_get(axis, :tick0), NaN) == 0 || return false
-	_axes_is_whole_number(_cmn_mapping_get(axis, :dtick), 1) || return false
+	dtick = _cmn_mapping_get(axis, :dtick)
+	(_axes_is_whole_number(dtick, 1) || dtick == "D2") || return false
 	for key in (:tickvals, :ticktext, :nticks, :tickformat, :ticklabelstep)
 		_cmn_mapping_get(axis, key) === nothing || return false
 	end
@@ -1532,60 +1536,42 @@ function _axes_tick_label_extent(text::AbstractString, s::Float64, letter::Char,
 	return reversed ? (above, below) : (below, above)
 end
 
-# The rows of labels (each: position px along the axis in increasing data
+# The labels (each: position px along the axis in increasing data
 # order, extent towards lower values, extent towards higher values) plotly
 # draws for `choice` (`_axes_plotly_log_dtick`, or an integer decade step)
 # on a log axis showing [a, b] (log10) over `len` px; `reversed` for a
-# reversed axis. Labels in different rows cannot collide: under "D1" plotly
-# lowers the decade labels of an x axis by half their font size, below the
-# digit labels, where only a superscript (the "−1" of 10⁻¹) reaches up into
-# the digits' row.
+# reversed axis.
 function _axes_log_tick_labels(choice, a::Float64, b::Float64, len::Float64, letter::Char,
 	f::Float64, exponentformat, reversed::Bool)
-	digits = NTuple{3, Float64}[]
-	decades = NTuple{3, Float64}[]
-	choice === :linear && return (digits, decades)
+	labels = NTuple{3, Float64}[]
+	choice === :linear && return labels
 	ppd = len / (b - a)
 	toward_high = reversed ? -1.0 : 1.0
-	lowered = choice === :D1 && letter == 'x'
 	for n in floor(Int, a):ceil(Int, b)
 		if a - 1e-9 <= n <= b + 1e-9 && (!(choice isa Integer) || mod(n, choice) == 0)
 			text = _axes_decade_label(n, exponentformat)
-			s = _axes_decade_font(n, exponentformat, f)
+			s = choice isa Integer ? _axes_decade_font(n, exponentformat, f) : f
 			lo, hi = _axes_tick_label_extent(text, s, letter, reversed)
-			# plotly formatLog under "D1": a decade label moves along an x axis
-			# by 0.5 s (negative exponent) or 0.25 s towards higher values, and
-			# a plain-number one up a y axis by s / 6.
-			shift = choice !== :D1 ? 0.0 :
-				letter == 'x' ? s * (n < 0 ? 0.5 : 0.25) :
-				_axes_power_decade(n, exponentformat) ? 0.0 : toward_high * s / 6
-			centre = (n - a) * ppd + shift
-			if lowered
-				push!(decades, (centre, lo, hi))
-				sup = match(r"<sup>(.*)</sup>", text)
-				if sup !== nothing
-					w = s * _TEXT_SCRIPT_SCALE * _text_plain_em(sup.captures[1])
-					push!(digits, (centre + hi - w / 2, w / 2, w / 2))
-				end
-			else
-				push!(digits, (centre, lo, hi))
-			end
+			# plotly formatLog under "D1": a plain-number decade label moves up
+			# a y axis by s / 6.
+			shift = choice === :D1 && letter == 'y' && !_axes_power_decade(n, exponentformat) ? toward_high * s / 6 : 0.0
+			push!(labels, ((n - a) * ppd + shift, lo, hi))
 		end
 		choice isa Integer && continue
 		for m in (choice === :D1 ? (2:9) : (2, 5))
 			position = n + log10(m)
 			a - 1e-9 <= position <= b + 1e-9 || continue
-			lo, hi = _axes_tick_label_extent(string(m), _AXES_LOG_DIGIT_FONT * f, letter, reversed)
-			push!(digits, ((position - a) * ppd, lo, hi))
+			lo, hi = _axes_tick_label_extent(string(m), f, letter, reversed)
+			push!(labels, ((position - a) * ppd, lo, hi))
 		end
 	end
-	return (sort!(digits; by = first), sort!(decades; by = first))
+	return sort!(labels; by = first)
 end
 
-# Whether neighbouring labels in a row of `rows` (`_axes_log_tick_labels`)
-# come closer than `clearance` px.
-function _axes_tick_labels_overlap(rows, clearance::Float64)
-	for labels in rows, i in 2:length(labels)
+# Whether neighbours of `labels` (`_axes_log_tick_labels`) come closer than
+# `clearance` px.
+function _axes_tick_labels_overlap(labels, clearance::Float64)
+	for i in 2:length(labels)
 		(p0, _, hi0), (p1, lo1, _) = labels[i - 1], labels[i]
 		p1 - p0 < hi0 + lo1 + clearance && return true
 	end
@@ -2259,6 +2245,8 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 		choices = Dict{Symbol, Any}()
 		want = false
 		step = 1
+		# plotly's labels collide on some member; 1, 2, 5 fit on all of them.
+		crowded, sparse = false, true
 		if view !== nothing
 			a, b = view
 			letter = String(root)[1]
@@ -2287,13 +2275,18 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 				if !want
 					choice = choices[m]
 					f_auto = own ? (choice isa Int && power ? tick / _AXES_LOG_DECADE_FONT : tick) : f
-					want = _axes_tick_labels_overlap(
-						_axes_log_tick_labels(choice, a, b, len, letter, f_auto, exponentformat, reversed),
-						letter == 'x' ? _AXES_TICK_COLLISION_CLEARANCE_X : _AXES_TICK_COLLISION_CLEARANCE_Y,
-					)
+					clear = letter == 'x' ? _AXES_TICK_COLLISION_CLEARANCE_X : _AXES_TICK_COLLISION_CLEARANCE_Y
+					overlap(c) = _axes_tick_labels_overlap(
+						_axes_log_tick_labels(c, a, b, len, letter, f_auto, exponentformat, reversed), clear * f_auto)
+					crowded |= overlap(choice)
+					sparse &= choice isa Symbol && !overlap(:D2)
 				end
 				f_decades = own && power ? tick / _AXES_LOG_DECADE_FONT : f
 				step = max(step, _axes_decade_step(a, b, len, letter, f_decades, exponentformat, reversed))
+			end
+			if crowded
+				want = true
+				sparse && (step = _AXES_LOG_FIT_D2)
 			end
 		end
 		for m in writable
@@ -2316,7 +2309,7 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			_axes_log_font_is_style(axis, tick) || continue
 			# The dtick the axis is drawn with after this pass.
 			dtick = if m in writable
-				want ? step : get(choices, m, nothing)
+				want ? _axes_fit_dtick(step) : get(choices, m, nothing)
 			else
 				_cmn_mapping_get(axis, :tickmode) == "array" ? nothing :
 					something(_cmn_mapping_get(axis, :dtick), get(choices, m, nothing))
@@ -2352,7 +2345,7 @@ function _axes_log_fit_record(layout::Layout)
 	out = Dict{String, Int}()
 	raw isa AbstractDict || return out
 	for (k, v) in raw
-		(v isa AbstractVector && length(v) == 1 && _axes_is_whole_number(v[1], 1)) || continue
+		(v isa AbstractVector && length(v) == 1 && _axes_is_whole_number(v[1], _AXES_LOG_FIT_D2)) || continue
 		out[String(k)] = Int(v[1])
 	end
 	return out
@@ -2372,13 +2365,11 @@ function _axes_exponentformat(layout::Layout, key::Symbol)
 end
 
 # style-02. plotly.js formatLog draws the decade labels of a power-format log
-# axis with a numeric dtick at 1.25 x the tick font ("D1"/"D2" axes: the
-# decades at 1.25 x, the digits at 0.75 x). Under a figure style with a tick
-# size (`:publication`, the journal presets, a `fontsize`-scaled one) the
+# axis with a numeric dtick at 1.25 x the tick font. Under a figure style with a
+# tick size (`:publication`, the journal presets, a `fontsize`-scaled one) the
 # finalizer gives such an axis `tickfont.size = tick / 1.25`, so its labels
 # come out at the style's size, and the style's size back once it shows other
-# labels (a "D1"/"D2" axis keeps plotly's mixed sizes: no single font size
-# serves both). Only an axis whose tick font is the style's size or its
+# labels. Only an axis whose tick font is the style's size or its
 # compensated size is the finalizer's; any other size is the user's
 # (`set_fonts!` on a cell, `relayout!`) and stays.
 function _axes_log_font_is_style(axis, tick::Float64)
@@ -2452,7 +2443,7 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
 		style === nothing && (style = something(_figure_recorded_style(layout), false))
 		step = get(record, String(key), nothing)
-		fitted = step !== nothing && _axes_is_fitted_decades(axis) && _cmn_mapping_get(axis, :dtick) == step
+		fitted = step !== nothing && _axes_is_fitted_decades(axis) && _cmn_mapping_get(axis, :dtick) == _axes_fit_dtick(step)
 		if fitted || _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
 			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
@@ -2505,7 +2496,8 @@ function _axes_log_view(layout::Layout, root::Symbol, members, accs)
 end
 
 # Add to `updates` what axis `key` (state `:auto` or `:fitted`) needs to show
-# decade labels every `step` decades with unlabelled minor ticks: the
+# decade labels every `step` decades (`_AXES_LOG_FIT_D2`: 1, 2, 5) with
+# unlabelled minor ticks: the
 # signature of `_axes_is_fitted_decades`, minor ticks in the direction of the
 # major ones (none when the axis has no tick marks). Only differences are
 # written.
@@ -2514,10 +2506,10 @@ function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axi
 	direction = _axes_tick_direction(layout, key)
 	want = Pair{Symbol, Any}[
 		:tick0 => 0,
-		:dtick => step,
+		:dtick => _axes_fit_dtick(step),
 		:minor_tickmode => "linear",
 		:minor_tick0 => 0,
-		:minor_dtick => step == 1 ? "D1" : 1,
+		:minor_dtick => step <= 1 ? "D1" : 1,
 		:minor_ticks => direction,
 	]
 	isempty(direction) || push!(want, :minor_ticklen => _cmn_minor_ticklen(axis, 0))

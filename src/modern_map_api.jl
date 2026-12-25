@@ -176,6 +176,26 @@ function _require_valid_map_layouts(layout::Layout)
 	return nothing
 end
 
+# The centre of a map that is zoomed in without one: the middle of its points
+# (plotly.js starts at 0°, 0°, in the sea). In longitude that is the middle of
+# the shortest arc that holds them all.
+function _map_data_centre(lon, lat, zoom, center_lon, center_lat)
+	(zoom isa Real && zoom > 0) || return center_lon, center_lat
+	finite(values) = Float64[v for v in values if v isa Real && !(v isa Bool) && isfinite(v)]
+	if center_lat === nothing
+		y = finite(lat)
+		isempty(y) || (center_lat = clamp(sum(extrema(y)) / 2, -85.0, 85.0))
+	end
+	if center_lon === nothing
+		x = sort!(mod.(finite(lon), 360.0))
+		if !isempty(x)
+			gaps = [k == length(x) ? x[1] + 360 - x[k] : x[k + 1] - x[k] for k in eachindex(x)]
+			center_lon = rem(x[argmax(gaps)] + maximum(gaps) / 2 + 180, 360.0, RoundNearest)
+		end
+	end
+	return center_lon, center_lat
+end
+
 function _map_layout(
 	style,
 	zoom,
@@ -416,7 +436,7 @@ Scatter points (or lines) on a MapLibre-backed tile map at `(lon, lat)`
   nonempty style object.
 - `zoom = 0`: initial zoom level (finite number).
 - `center_lon = nothing`, `center_lat = nothing`: initial map centre in
-  degrees (`nothing` keeps plotly.js' automatic centre).
+  degrees (`nothing`: the middle of the points when `zoom` is above 0).
 - `title::AbstractString = ""`: figure title (mathtext, see `mathtext`).
 - `width::Real = 0`, `height::Real = 0`: figure size in pixels (0 = automatic,
   otherwise at least 10; rounded to whole pixels).
@@ -472,6 +492,7 @@ function plot_scattermap(
 		height = height,
 		fontsize = fontsize,
 	)
+	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _geo_scatter_trace(
 		"scattermap",
@@ -612,7 +633,8 @@ Shade GeoJSON features on a MapLibre-backed tile map.
   name also shows the trace in the legend (plotly.js hides choropleth
   traces from the legend by default).
 - `style`, `zoom`, `center_lon`, `center_lat`: map view, as for
-  [`plot_scattermap`](@ref).
+  [`plot_scattermap`](@ref); give the centre with a `zoom`, as the regions do
+  not set it.
 - `title`, `width`, `height`, `fontsize`, `show`: as for [`plot_scattermap`](@ref).
 - `trace = nothing`: raw plotly.js `choroplethmap` trace attributes, the only
   raw pass-through, as for [`plot_scattermap`](@ref); it may not set
@@ -848,6 +870,7 @@ function plot_densitymap(
 		height = height,
 		fontsize = fontsize,
 	)
+	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _densitymap_trace(
 		lon,

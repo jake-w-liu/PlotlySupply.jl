@@ -1408,11 +1408,14 @@ end
 # react sends is the whole model, so its domains and ranges are the input:
 # the stale ones are dropped first. (Plotly.relayout/update keep them: their
 # input is the window's own layout, which plotly.js has rewritten with the
-# constrained domain.) The script holds no `$`: a script with a `$...$` pair
+# constrained domain.) It also keeps the size of the page's first draw: a window
+# whose `width` was removed stayed that wide. It is measured again. The script
+# holds no `$`: a script with a `$...$` pair
 # waits for MathJax (`_with_live_mathjax`), and a `$` here paired with a
 # single one of the figure's (a currency tick prefix).
 const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
   if (div._fullLayout) {
+    div._fullLayout._initialAutoSizeIsDone = false;
     for (const key of Object.keys(div._fullLayout)) {
       const axis = div._fullLayout[key];
       if (key.replace(/^[xy]axis\d*/, "") === "" && axis) {
@@ -2554,7 +2557,80 @@ function _merge_raw_setter_dict!(
 	return fields
 end
 
+# plotly.js places an annotation on a logarithmic axis by the log10 of its data
+# value. `f()`, which may change the type of an axis, keeps the annotations it does not
+# write at their data values, as Plotly.relayout does: one at y = 100 stood at 10^100
+# once its axis became logarithmic. A value a logarithmic axis cannot show hides its
+# annotation.
+function _with_annotations_kept(f, layout::Layout)
+	before = _annotation_coordinates(layout)
+	result = f()
+	isempty(before) && return result
+	after = get(layout.fields, :annotations, nothing)
+	(after isa AbstractVector && length(after) == length(before)) || return result
+	items = nothing
+	for (i, coordinates) in enumerate(before)
+		fields = nothing
+		now = _annotation_coordinates(layout, after[i])
+		for (key, (axis, value, was_log)) in coordinates
+			moved = get(now, key, nothing)
+			(moved !== nothing && moved[1] == axis && isequal(moved[2], value) && moved[3] != was_log) || continue
+			fields === nothing && (fields = _symbol_dict(after[i]))
+			get(fields, :visible, true) === false && break
+			if was_log
+				fields[key] = exp10(value)
+			elseif value > 0
+				fields[key] = log10(value)
+			else
+				fields[:visible] = false
+				@warn "The annotation $(repr(get(fields, :text, ""))) at $(key) = $(value) is hidden: " *
+					"a logarithmic axis cannot show it."
+				break
+			end
+		end
+		fields === nothing && continue
+		items === nothing && (items = collect(Any, after))
+		items[i] = attr(; fields...)
+	end
+	items === nothing || (layout.fields[:annotations] = items)
+	return result
+end
+
+# The coordinates of each annotation of `layout` given as numbers on an axis:
+# attribute => (axis key, value, whether the axis is logarithmic).
+function _annotation_coordinates(layout::Layout)
+	annotations = get(layout.fields, :annotations, nothing)
+	annotations isa AbstractVector || return Dict{Symbol, Tuple{Symbol, Float64, Bool}}[]
+	return [_annotation_coordinates(layout, item) for item in annotations]
+end
+function _annotation_coordinates(layout::Layout, item)
+	out = Dict{Symbol, Tuple{Symbol, Float64, Bool}}()
+	for (letter, ref_key, tail, tail_ref) in (("x", :xref, :ax, :axref), ("y", :yref, :ay, :ayref))
+		ref = something(_fin_string(_cmn_mapping_get(item, ref_key)), letter)
+		axis = _fin_axis_key(ref)
+		axis === nothing && continue
+		is_log = _fin_string(_cmn_mapping_get(get(layout.fields, axis, nothing), :type)) == "log"
+		# (An arrow's tail is in px unless it names the axis.)
+		keys = _fin_string(_cmn_mapping_get(item, tail_ref)) == ref ? (Symbol(letter), tail) : (Symbol(letter),)
+		for key in keys
+			value = _cmn_mapping_get(item, key)
+			_fin_isfinite_real(value) && (out[key] = (axis, Float64(value), is_log))
+		end
+	end
+	return out
+end
+
 function _apply_relayout_setters!(
+	layout::AbstractLayout,
+	args,
+	kwargs,
+	verb::Symbol,
+)
+	layout isa Layout || return _write_relayout_setters!(layout, args, kwargs, verb)
+	return _with_annotations_kept(() -> _write_relayout_setters!(layout, args, kwargs, verb), layout)
+end
+
+function _write_relayout_setters!(
 	layout::AbstractLayout,
 	args,
 	kwargs,
@@ -6204,10 +6280,12 @@ function _apply_layout_updater!(updater, layout::Layout, with::PlotlyBase.Plotly
 	prefix = String(family)
 	targets = Symbol[key for key in keys(layout.fields) if startswith(String(key), prefix)]
 	family in targets || pushfirst!(targets, family)
-	for key in targets
-		_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
+	return _with_annotations_kept(layout) do
+		for key in targets
+			_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
+		end
+		return layout
 	end
-	return layout
 end
 
 # ── Transactional renderer mutation helpers ────────────────────────
@@ -6651,19 +6729,49 @@ const _PLOTLY_COLORAXIS_BOUND_PATH = r"^coloraxis\d*\.(?:cmin|cmax)$"
 const _PLOTLY_COLORAXIS_SCALE_PATH = r"^coloraxis\d*\.colorscale$"
 const _PLOTLY_ASPECTRATIO_PATH = r"^(scene\d*)\.aspectratio(?:\.[xyz])?$"
 
+const _PLOTLY_TICKVALS_PATH = r"^(?:(?:marker|line)\.)?(?:[xy]axis\d*|scene\d*\.[xyz]axis|polar\d*\.(?:radialaxis|angularaxis)|ternary\d*\.[abc]axis|(?:coloraxis\d*\.)?colorbar|gauge\.axis)(?:\.minor)?\.tickvals$"
+
+# Whether `tickvals` written at `path` meet a `dtick` or `tick0`, which left the
+# window's axis at tickmode "linear" while the model's defaults to "array".
+_plotly_tickvals_overruled(fields, parent::AbstractString) =
+	_plotly_value_at(fields, _plotly_path_join(parent, "tickmode")) === _PLOTLY_ABSENT &&
+	any(leaf -> _plotly_has_value(fields, _plotly_path_join(parent, leaf)), ("dtick", "tick0"))
+
+# Whether plotly.js finds the range of a cartesian axis of `fields` from what is drawn.
+function _layout_has_automatic_range(fields)
+	fixed(axis) = _plotly_json_equal(_plotly_value_at(axis, "autorange"), false) ||
+		_is_valid_plotly_range(_plotly_value_at(axis, "range"))
+	return any(key -> !haskey(fields, key), (:xaxis, :yaxis)) ||
+		any(((key, axis),) -> occursin(_PLOTLY_CARTESIAN_AXIS_KEY, string(key)) && !fixed(axis), fields)
+end
+
 function _layout_delta_has_renderer_side_effects(
 	layout::AbstractLayout,
 	layout_delta::AbstractDict,
+	data,
 )
 	isempty(layout_delta) && return false
 	layout isa Layout || return true
 	fields = layout.fields
+	drawn = nothing
 	for (path, value) in layout_delta
 		leaf = _plotly_path_leaf(path)
 		# Axis `type` (any value, including removal) converts or autoranges the
-		# axis range; `reverse` flips it; width/height/autosize write each
-		# other; `allaxes` fans out to every axis.
-		(leaf == "type" || leaf == "reverse") && return true
+		# axis range; `reverse` flips it, and `autorange` keeps the direction
+		# of the range drawn; width/height/autosize write each other;
+		# `allaxes` fans out to every axis.
+		leaf in ("type", "reverse", "autorange") && return true
+		# plotly.js creates an axis with its first trace: a range written to the
+		# labelled axis of an empty grid cell was a JavaScript error.
+		root = first(eachsplit(path, '.'))
+		if occursin(_PLOTLY_CARTESIAN_AXIS_KEY, root)
+			drawn === nothing && (drawn = _fin_drawn_axes(data))
+			Symbol(root) in drawn || return true
+		end
+		# plotly.js widens an automatic range for new shapes only at a full draw.
+		root == "shapes" && _layout_has_automatic_range(fields) && return true
+		occursin(_PLOTLY_TICKVALS_PATH, path) &&
+			_plotly_tickvals_overruled(fields, _plotly_path_parent(path)) && return true
 		path in ("width", "height", "autosize") && return true
 		startswith(path, "allaxes") && return true
 		# Replacing a whole axis container converts annotation/image
@@ -6682,7 +6790,7 @@ function _layout_delta_has_renderer_side_effects(
 				occursin(_PLOTLY_COLORAXIS_BOUND_PATH, path) ||
 				occursin(_PLOTLY_COLORAXIS_SCALE_PATH, path) ||
 				occursin(_PLOTLY_ASPECTRATIO_PATH, path) ||
-				leaf in ("autorange", "cauto", "autocolorscale")) && return true
+				leaf in ("cauto", "autocolorscale")) && return true
 			continue
 		end
 		parent = _plotly_path_parent(path)
@@ -6803,6 +6911,8 @@ function _trace_delta_has_renderer_side_effects(
 		root in _PLOTLY_CLEAR_AXIS_TYPE_ROOTS &&
 			_layout_has_explicit_axis_type(layout_fields) &&
 			return true
+		occursin(_PLOTLY_TICKVALS_PATH, path) &&
+			_plotly_tickvals_overruled(fields, _plotly_path_parent(path)) && return true
 		# Removing an attribute does not undo the edit an earlier call implied
 		# (autocontour/zauto/cauto/autocolorscale/tickmode): send the model.
 		if value === nothing
@@ -6917,8 +7027,9 @@ function _incremental_renderer_side_effects(
 	deltas_by_trace::IdDict{AbstractTrace,Dict{String,Any}},
 	layout::AbstractLayout,
 	layout_delta::AbstractDict,
+	data,
 )
-	_layout_delta_has_renderer_side_effects(layout, layout_delta) &&
+	_layout_delta_has_renderer_side_effects(layout, layout_delta, data) &&
 		return true
 	layout_fields = layout isa Layout ? layout.fields : nothing
 	for (original, deltas) in deltas_by_trace
@@ -7586,6 +7697,7 @@ function _prepare_relayout_transaction(
 			deltas_by_trace,
 			staged_layout,
 			layout_delta,
+			p.data,
 		)
 		if side_effect_refresh
 			_plotlyjs_refresh_script(
@@ -7705,6 +7817,7 @@ function _prepare_restyle_transaction(
 			deltas_by_trace,
 			candidate_layout,
 			layout_delta,
+			p.data,
 		)
 		if side_effect_refresh
 			_plotlyjs_refresh_script(
@@ -7821,6 +7934,7 @@ function _prepare_update_transaction(
 			deltas_by_trace,
 			staged_layout,
 			layout_delta,
+			p.data,
 		)
 		side_effect_refresh ?
 		_plotlyjs_refresh_script(
@@ -8580,6 +8694,7 @@ function _prepare_full_model_mutation_transaction(
 				IdDict{AbstractTrace,Dict{String,Any}}(),
 				candidate.layout,
 				delta,
+				p.data,
 			) &&
 			(layout_delta = delta)
 	end
@@ -8999,6 +9114,7 @@ function _finish_high_level_plot_fast_transaction(
 		_layout_delta_has_renderer_side_effects(
 			context.staged_layout,
 			layout_delta,
+			candidate.data,
 		)
 	script = if sp === nothing
 		nothing
@@ -9559,9 +9675,17 @@ function _prepare_trace_splice_fast_transaction(
 		nothing
 	else
 		method = prepend ? "prependTraces" : "extendTraces"
+		# A refresh sends large arrays encoded (`_export_typed_arrays`), and
+		# plotly.js extends decoded arrays only.
 		_plotlyjs_delta_script(
 			sp,
 			[
+				"  for (const i of $(_json_js(indices .- 1))) {",
+				"    for (const key of $(_json_js(collect(keys(inserts))))) {",
+				"      const held = div.data[i][key];",
+				"      if (held && held.bdata !== undefined) div.data[i][key] = Array.from(div._fullData[i][key]);",
+				"    }",
+				"  }",
 				"  await Plotly.$method(div, $(_json_js(inserts)), " *
 				"$(_json_js(indices .- 1)), $(_json_js(limits)));",
 			],
@@ -10319,7 +10443,7 @@ function _prepare_modern_map_layout_transaction(
 	end
 	side_effect_refresh =
 		sp !== nothing &&
-		_layout_delta_has_renderer_side_effects(staged_layout, layout_delta)
+		_layout_delta_has_renderer_side_effects(staged_layout, layout_delta, p.data)
 	script = if sp === nothing
 		nothing
 	elseif side_effect_refresh

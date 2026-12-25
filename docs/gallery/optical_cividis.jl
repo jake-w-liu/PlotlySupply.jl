@@ -44,7 +44,7 @@ fig = with_style(:aps) do
 		edgecolor = orange), ((17, 2), (15, 3)))
 	vline!(sf, 11.5; row = 2, col = 2, color = "white", linewidth = 2)
 	xticks!(sf, [2, 4, 6, 8, 10, 13, 15, 17, 19, 21], string.([-4, -2, 0, 2, 4, -4, -2, 0, 2, 4]); row = 2, col = 2)
-	yticks!(sf, 1:4, ["(+,+)", "(+,-)", "(-,+)", "(-,-)"]; row = 2, col = 2)
+	yticks!(sf, 1:4, ["(+,+)", "(+,−)", "(−,+)", "(−,−)"]; row = 2, col = 2)
 	secondary_xaxis!(sf, identity, identity; row = 2, col = 2, side = :bottom, ticks = [6, 17],
 		ticklabels = ["backward (L)", "forward (R)"], title = "generated order")
 	ylabel!(sf, "input pair"; row = 2, col = 2)

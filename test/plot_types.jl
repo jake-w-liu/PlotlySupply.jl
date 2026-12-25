@@ -421,6 +421,22 @@ _pt_bar(fig) = _lookup(only(t for t in fig.data if get(t.fields, :x, nothing) ==
     @test (_lookup(bar, :cmin), _lookup(bar, :cmax)) == (0.2, 0.9) && _lookup(bar, :colorbar, :title, :text) == "T"
     bar = _pt_bar(plot_polygons(x, y, cells, [1.0, 100.0]; colornorm = :log))
     @test (_lookup(bar, :cmin), _lookup(bar, :cmax)) == (0.0, 2.0) && _lookup(bar, :colorbar, :ticktext) == ["1", "10", "10<sup>2</sup>"]
+    # Polygons lie on each other in the order given, whatever their values; a mesh keeps one trace per colour.
+    square(a, b) = ([a, b, b, a], [a, a, b, b])
+    stack = [square(0.0, 4.0), square(1.0, 3.0), square(1.5, 2.0), square(9.0, 10.0)]
+    for values in ([9.0, 1, 5, 5], [1.0, 9, 5, 5])
+        fills = _pt_fills(plot_polygons(first.(stack), last.(stack), values))
+        order = [k for t in fills for k in (0.0, 1.0, 1.5) if k in t[:x]]
+        @test order == [0.0, 1.0, 1.5]
+    end
+    quads = [[i + 11(j - 1), i + 1 + 11(j - 1), i + 1 + 11j, i + 11j] for i in 1:10 for j in 1:10]
+    @test length(_pt_fills(plot_polygons([Float64(i) for _ in 1:11 for i in 1:11], [Float64(j) for j in 1:11 for _ in 1:11], quads,
+        [mod(k, 7) for k in 1:100]))) == 7
+    # Polygons of one colour do not cut holes into each other, whatever their directions.
+    turned = _pt_fills(plot_polygons([stack[1][1], reverse(stack[2][1])], [stack[1][2], reverse(stack[2][2])]))[1]
+    ring(k) = (turned[:x][k:(k + 4)], turned[:y][k:(k + 4)])
+    area((px, py)) = sum(px[i] * py[i + 1] - px[i + 1] * py[i] for i in 1:4) / 2
+    @test (area(ring(1)), area(ring(7))) == (16.0, 4.0)
     C = reshape(collect(1.0:6.0), 2, 3)
     X, Y = [i + 0.1j for i in 0:2, j in 0:3], [j + 0.05i for i in 0:2, j in 0:3]
     @test plot_pcolormesh(X, Y, C; hover = true).data[end][:customdata] == 1:6
@@ -447,7 +463,15 @@ end
     lin(x, y) = 2 + 3x - 1.5y
     g = plot_tripcolor(tx, ty, tri, lin.(tx, ty); shading = :gouraud, resolution = 32).data[1]
     z = _pt_wire(g)["z"]
-    @test maximum(abs(z[j][i] - lin(g[:x][i], g[:y][j])) for j in eachindex(g[:y]), i in eachindex(g[:x]) if z[j][i] !== nothing) < 1e-12
+    centres(edges) = (edges[1:(end - 1)] .+ edges[2:end]) ./ 2
+    gx, gy = centres(g[:x]), centres(g[:y])
+    @test maximum(abs(z[j][i] - lin(gx[i], gy[j])) for j in eachindex(gy), i in eachindex(gx) if z[j][i] !== nothing) < 1e-12
+    # The raster ends at the mesh, also when the mesh is long and thin.
+    thin = [0.0, 1000, 1000, 0], [0.0, 0, 0.1, 0.1], [1 2 3; 1 3 4]
+    for (equalar, rows) in ((false, 32), (true, 1))
+        g = plot_tripcolor(thin..., thin[2]; shading = :gouraud, resolution = 32, equalar).data[1]
+        @test extrema(g[:y]) == (0.0, 0.1) && size(g[:z]) == (32, rows) && length(g[:y]) == rows + 1
+    end
     t = plot_triplot(tx, ty, tri).data[1]
     edges = Set(minmax((t[:x][k], t[:y][k]), (t[:x][k + 1], t[:y][k + 1])) for k in 1:3:length(t[:x]))
     @test length(edges) == 8                                                  # shared edges once

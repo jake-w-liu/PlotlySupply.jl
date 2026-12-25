@@ -861,8 +861,10 @@ const _BACKGROUND_SUBPLOT_TRACES = Dict{String,Tuple{Symbol,String}}(
 # clears the plot area and every 3-D scene, polar, ternary, geo and smith
 # background, so nothing opaque remains behind the data.
 function _apply_export_background!(layout::AbstractDict, data::AbstractVector, background::String)
+	transparent = background == _TRANSPARENT_BACKGROUND
+	transparent && (background = _clear_page_colour(layout))
 	_lowered_set!(layout, :paper_bgcolor, background)
-	background == _TRANSPARENT_BACKGROUND || return layout
+	transparent || return layout
 	_lowered_set!(layout, :plot_bgcolor, background)
 	subplots = Set{String}()
 	for key in keys(layout)
@@ -890,6 +892,21 @@ function _apply_export_background!(layout::AbstractDict, data::AbstractVector, b
 		end
 	end
 	return layout
+end
+
+# The colour of the page (the figure's, its template's, white) with alpha 0. plotly.js
+# picks ink by the page's colour also when nothing of it shows: on "rgba(0,0,0,0)" the
+# links of a Sankey diagram were white.
+function _clear_page_colour(layout::AbstractDict)
+	template = _lowered_get(_lowered_get(layout, :template, Dict()), :layout, Dict())
+	page = something(_lowered_get(layout, :paper_bgcolor), _lowered_get(template, :paper_bgcolor), "white")
+	colour = try
+		_parse_color(page, "savefig")
+	catch err
+		err isa ArgumentError || rethrow()
+		return "rgba(255,255,255,0)"      # plotly.js draws a colour it cannot read as white
+	end
+	return _rgba_string((colour[1], colour[2], colour[3], 0.0))
 end
 
 # plotly.js derives SVG ids and colorbar classes from each trace's random
@@ -1934,7 +1951,7 @@ const _PREPARE_PRINT_IMAGES_JS = _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBA
 # transparent pixels (NaN cells) the background colour. What is NOT
 # reproduced: translucent marks over other marks (they cover them instead of
 # letting them show through) and translucent gradient stops other than
-# colorbars. Elements in <defs>/<clipPath>/<mask>/<pattern>/<marker>/<symbol>
+# colorbars. What WebGL draws in a 2-D figure is a bitmap, as in every format. Elements in <defs>/<clipPath>/<mask>/<pattern>/<marker>/<symbol>
 # are never touched (MathJax glyph paths in <defs> take the colour of the
 # <use> that draws them).
 const _FLATTEN_TRANSLUCENCY_JS = """
@@ -2115,6 +2132,60 @@ $(_PREPARE_PRINT_IMAGES_JS)
         }
       }
       translucentNodes.forEach(function(node) { node.style.opacity = '1'; });
+      // The WebGL canvases of 2-D traces (parallel coordinates, scattergl, splom)
+      // cover the whole page, transparent where nothing is drawn: Ghostscript
+      // paints that black. The part they draw on becomes one opaque image, on top
+      // of a picture of the layer below them; the rest of the page stays vector.
+      var container = div.querySelector('.gl-container');
+      var layers = !container ? [] : Array.from(container.querySelectorAll('canvas')).filter(function(c) {
+        return !c.classList.contains('gl-canvas-pick') && c.width > 0 && c.height > 0;
+      });
+      if (layers.length === 0) return;
+      function sheet(w, h) {
+        var canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        return canvas.getContext('2d', {willReadFrequently: true});
+      }
+      async function picture(src) {
+        var img = new Image();
+        img.src = src;
+        await img.decode();
+        return img;
+      }
+      var W = layers[0].width, H = layers[0].height;
+      var drawn = sheet(W, H);
+      layers.forEach(function(c) { drawn.drawImage(c, 0, 0, W, H); });
+      var alpha = drawn.getImageData(0, 0, W, H).data;
+      var x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (var y = 0, at = 3; y < H; y++) {
+        for (var x = 0; x < W; x++, at += 4) {
+          if (alpha[at] === 0) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          y1 = y;
+        }
+      }
+      if (x1 >= 0) {
+        var w = x1 - x0 + 1, h = y1 - y0 + 1;
+        var below = full._paper.node().cloneNode(true);
+        below.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        below.setAttribute('width', W);
+        below.setAttribute('height', H);
+        below.setAttribute('viewBox', '0 0 ' + full.width + ' ' + full.height);
+        var page = sheet(w, h);
+        page.fillStyle = css(paper);
+        page.fillRect(0, 0, w, h);
+        page.drawImage(await picture('data:image/svg+xml;charset=utf-8,' +
+          encodeURIComponent(new XMLSerializer().serializeToString(below))), -x0, -y0);
+        page.drawImage(drawn.canvas, -x0, -y0);
+        var image = await picture(page.canvas.toDataURL('image/png'));
+        image.style.cssText = 'position: absolute; left: ' + x0 * full.width / W + 'px; top: ' + y0 * full.height / H +
+          'px; width: ' + w * full.width / W + 'px; height: ' + h * full.height / H + 'px;';
+        container.appendChild(image);
+      }
+      layers.forEach(function(c) { c.style.display = 'none'; });
     })();
 """
 

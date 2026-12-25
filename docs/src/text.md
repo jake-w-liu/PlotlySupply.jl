@@ -71,7 +71,8 @@ and the math italics come from the math font. You no longer have to call
 ```julia
 set_default_mathtext!(true; size = "\\large", font = "STIX-Web", inherit_text_font = true)
 fig = plot_scatter(1:3, [1, 4, 9]; xlabel = "Contrast \$\\lambda\$")
-set_default_mathtext!()
+savefig(fig, "contrast.pdf")
+set_default_mathtext!()                        # back to the defaults, for later exports
 get_default_mathtext()
 ```
 
@@ -95,8 +96,9 @@ there are advance tables for the families the presets use (Times New Roman,
 Arial and Helvetica, Verdana, DejaVu Sans, Computer Modern and STIX for math)
 and a conservative default for any other family. Under Times a title is
 therefore no longer wrapped, and no room reserved, for width it does not need
-(the estimate was 25 to 30 % too wide for Times before). The estimate is never
-more than 8 % above the drawn width and is not smaller than it.
+(the estimate was 25 to 30 % too wide for Times before). For plain text the
+estimate is up to 8 % wider than the drawn text; for text with `<i>`, `<sup>` or
+`<sub>` it can be 20 % wider.
 
 ## Titles
 

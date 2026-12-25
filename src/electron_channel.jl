@@ -71,10 +71,45 @@ function _default_electron_app(
 			rethrow()
 		end
 		_record_owned_electron_app!(app, profile)
+		_ec_is_real(ec) && _ec_run(ec, app, _CRASHED_PAGE_JS)
 		_DEFAULT_ELECTRON_APP[] = app
 		return app
 	end
 end
+
+# Electron never answers a script whose page has crashed (its process ran out of
+# memory, or was killed), and `_ec_run` waited for that answer with the connection
+# locked: every window and export of the session hung. Run in Electron's main process,
+# this makes the requests of a crashed page fail and closes its window, so that the
+# next export opens a new one.
+const _CRASHED_PAGE_JS = raw"""(function () {
+  const electron = require('electron');
+  electron.app.on('web-contents-created', function (event, contents) {
+    const waiting = new Set();
+    let crash = null;
+    contents.on('render-process-gone', function (event, details) {
+      if (details.reason === 'clean-exit') return;
+      crash = new Error('The page of this window crashed (' + details.reason + '). The window is closed.');
+      waiting.forEach(function (fail) { fail(crash); });
+      waiting.clear();
+      setImmediate(function () {
+        const window = electron.BrowserWindow.fromWebContents(contents);
+        if (window && !window.isDestroyed()) window.destroy();
+      });
+    });
+    for (const name of ['executeJavaScript', 'printToPDF']) {
+      const run = contents[name].bind(contents);
+      contents[name] = function (...args) {
+        if (crash) return Promise.reject(crash);
+        return new Promise(function (resolve, reject) {
+          waiting.add(reject);
+          run(...args).then(resolve, reject).finally(function () { waiting.delete(reject); });
+        });
+      };
+    }
+  });
+  return 'ok';
+})()"""
 
 # ── Child processes of this Julia process ───────────────────────────
 # libuv's handles of the running child processes (`uv_walk` over Julia's event
