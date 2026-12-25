@@ -205,9 +205,16 @@
   keep clear of the title.
 - An empty string in a vector of colours stands for the default colour; it was
   drawn black.
+- The "×10⁶" above a y axis stands clear of the numbers of an x axis on top, where
+  "×10⁻⁵" and "0" read as "×10⁻⁵0", and stays on the page on the right. Beside a panel
+  label it no longer takes a second row of room.
 - `axis_off!` also removes the "×10⁶" text and the lines of `spines!`.
-- Frame lines and reference lines in the default colour follow `set_template!` to
-  a dark ground.
+- Frame lines, reference lines, error bars and arrows in the default colour follow
+  `set_template!` to a dark ground. `with_style(:ieee; template = "plotly_dark")` has
+  light text; it was black on black.
+- `plot_histogram(x; bins = [0, 10, 20])` throws an `ArgumentError`: `bins` is
+  (start, stop, width). Three bin edges had been drawn as one bar.
+- The end of a long 3-D axis title is no longer cut at the edge of the scene.
 - Log axes of `Float32` data are numbered up to both ends.
 - All numbers of a log axis with less than two decades have the size of the other
   tick labels and stand in one row. plotly.js draws the digits at 0.75 and the

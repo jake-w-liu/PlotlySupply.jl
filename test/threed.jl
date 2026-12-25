@@ -294,6 +294,10 @@ end
     x = -3:0.1:3
     peak = plot_surface(x, x, [5 * exp(-(a^2 + b^2)) for a in x, b in x])
     @test _t3clear(peak)                                                # "0" of z and "-3" of y
+    # Two titles longer than their axes are broken in lines, clear of the numbers.
+    long = plot_scatter3d(0:1, 0:1, 0:1; xlabel = "Distance from the source plane along the optical axis (mm)",
+        zlabel = "Normalised transmitted power averaged over angles (a.u.)", width = 500, height = 400)
+    @test _t3clear(long) && count(a -> occursin("<br>", a[:text]), long.layout[:annotations]) == 2
     # The numbers of an upright axis need a line of height, not their width.
     a, b = range(0, 4; length = 31), range(0, 1; length = 21)
     waves(s) = with_style(() -> plot_surface(a, b, [s * u * (1 - v) * sin(3u) for u in a, v in b]; zlabel = "z", view = (30, -60)), :aps)

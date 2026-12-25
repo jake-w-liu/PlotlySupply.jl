@@ -10162,6 +10162,11 @@ function _stats_bins(bins, who::AbstractString)
 	values[3] > 0 || throw(ArgumentError(
 		"$(who): `bins` width must be positive; got $(repr(bins)).",
 	))
+	# Three bin edges ([0, 10, 20]) would be drawn as one bar without a message.
+	(values[3] > values[2] - values[1] || (bins isa AbstractVector && issorted(values))) && throw(ArgumentError(
+		"$(who): `bins` is (start, stop, width), not a list of bin edges, and the width must not exceed stop - start; " *
+		"got $(repr(bins)).",
+	))
 	# The work (here for log axes, in plotly.js otherwise) grows with the
 	# declared bin count, not the data: a width typo (1e-12) would hang
 	# (numerics-06). The bound is far beyond what a figure can show.
@@ -20862,16 +20867,18 @@ function _template_change_updates(layout::PlotlyBase.Layout, chosen::PlotlyBase.
 end
 
 # `items` (shapes or annotations) with the template's ink replaced in those the
-# package drew (`spines!`, `hline!`, `arrow!`, …: named "plotlysupply:…");
+# package drew (`spines!`, `hline!`, `arrow!`, …: named "plotlysupply:…") and in
+# the arrow of any annotation (`annotate!` gives it the ink of the text);
 # `colors` are (container or `nothing`, field). `nothing` when none has it.
 function _template_reinked(items, colors, old_ink, new_ink)
 	items isa AbstractVector || return nothing
 	out = nothing
 	for (index, item) in pairs(items)
 		name = _cmn_item_name(item)
-		(name isa AbstractString && startswith(name, "plotlysupply:")) || continue
+		own = name isa AbstractString && startswith(name, "plotlysupply:")
 		fields = nothing
 		for (container, field) in colors
+			own || field === :arrowcolor || continue
 			isequal(_cmn_mapping_get(container === nothing ? item : _cmn_mapping_get(item, container), field), old_ink) || continue
 			fields === nothing && (fields = _symbol_dict(item))
 			if container === nothing
@@ -20910,12 +20917,23 @@ function _apply_template_change!(fig, chosen::PlotlyBase.Template)
 	layout = _plot_layout(fig)
 	old_ink, new_ink = _set_template_old_ink(_figure_template(layout)), _template_ink(chosen)
 	inked = isequal(old_ink, new_ink) ? Int[] : _template_ink_traces(_plot_data(fig), old_ink)
+	# The error bars of bars, which a style draws in the ink of its text.
+	bars = isequal(old_ink, new_ink) ? Tuple{Int, Symbol}[] :
+		[(index, key) for (index, trace) in enumerate(_plot_data(fig)) for key in (:error_x, :error_y)
+			if get(trace.fields, :type, nothing) in _STYLE_ERRORBAR_INK_TYPES &&
+				isequal(_cmn_mapping_get(get(trace.fields, key, nothing), :color), old_ink)]
 	# The fast path shares the traces with the live figure: the call is staged
 	# again with traces of its own.
-	(isempty(inked) || !(fig isa _HighLevelStagedPlotMutation)) || throw(_FinNeedsFullStaging())
+	(isempty(inked) && isempty(bars) || !(fig isa _HighLevelStagedPlotMutation)) || throw(_FinNeedsFullStaging())
 	updates = _template_change_updates(layout, chosen)
 	relayout!(fig; template = chosen, updates...)
-	isempty(inked) || restyle!(fig isa SyncPlot ? fig : _plot_obj(fig), inked; line_color = new_ink)
+	target = fig isa SyncPlot ? fig : _plot_obj(fig)
+	isempty(inked) || restyle!(target, inked; line_color = new_ink)
+	for (index, key) in bars
+		container = _symbol_dict(_plot_data(fig)[index].fields[key])
+		container[:color] = new_ink
+		restyle!(target, index; key => attr(; container...))
+	end
 	return nothing
 end
 

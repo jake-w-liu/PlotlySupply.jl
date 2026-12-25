@@ -5036,8 +5036,14 @@ end
 function _fin_x_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = nothing)
 	axis = get(layout.fields, xkey, nothing)
 	_cmn_mapping_get(axis, :visible) === false && return 0.0
-	font = _fin_font_size(layout)
-	tickfont = _fin_mapping_font_size(axis, :tickfont, font)
+	return _fin_x_tick_labels_px(layout, xkey; accs, len) + _fin_title_push(axis, _fin_font_size(layout))
+end
+
+# `_fin_x_labels_px` without the axis title.
+function _fin_x_tick_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = nothing)
+	axis = get(layout.fields, xkey, nothing)
+	_cmn_mapping_get(axis, :visible) === false && return 0.0
+	tickfont = _fin_mapping_font_size(axis, :tickfont, _fin_font_size(layout))
 	labels = 0.0
 	if _cmn_mapping_get(axis, :showticklabels) !== false
 		turned = accs === nothing || len === nothing ? nothing : _fin_x_turned_labels_px(layout, xkey, accs, Float64(len))
@@ -5048,7 +5054,7 @@ function _fin_x_labels_px(layout::Layout, xkey::Symbol; accs = nothing, len = no
 			labels += maximum(t -> t isa AbstractString ? sum(_text_math_overhang(t, tickfont)) : 0.0, texts; init = 0.0)
 		end
 	end
-	return labels + _fin_tick_len(axis) + _fin_title_push(axis, font)
+	return labels + _fin_tick_len(axis)
 end
 
 # Px of `lines` level lines of tick labels below the ticks of x axis `key`: the
@@ -6037,13 +6043,17 @@ _room_sized_labels!(plan::_RoomPlan) = count(plan.area_order) do key
 	area.grid && _domain_cell(key) !== nothing && _room_sized_labels!(plan, area)
 end > 0
 
+# Whether `layout` is that of a figure without a grid. (A function of its own: where the
+# type of the layout is not known, every read of `layout.subplots` copies the whole grid
+# description.)
+_fin_no_grid(layout::Layout) = layout.subplots.rows * layout.subplots.cols == 1
+
 # Plot-area key of grid cell (`row`, `col`) of the plan's figure. PlotlyBase
 # gives a figure that is no grid one Cartesian cell, whatever it draws: the
 # legend of a scene or map stood in that cell and its colorbar in the subplot,
 # one over the other.
 function _room_cell_key(plan::_RoomPlan, row::Int, col::Int)
-	sub = plan.layout.subplots
-	own = sub.rows * sub.cols == 1 ? _fin_only_subplot(plan.p) : nothing
+	own = _fin_no_grid(plan.layout) ? _fin_only_subplot(plan.p) : nothing
 	return own === nothing ? _cell_area_key(plan.layout, row, col) : own
 end
 
@@ -7073,9 +7083,16 @@ end
 # for (`margin_pushed = false`) reaches past the paper edge; a margin already
 # large enough (the user's, or one this pass raises) is kept.
 function _room_margin_updates!(plan::_RoomPlan)
-	any(r -> !r.margin_pushed, plan.requests) || return plan
+	widths = get(plan.memo, :offset_width, ())
+	(any(r -> !r.margin_pushed, plan.requests) || !isempty(widths)) || return plan
 	base = _fin_margins_base(plan.layout)
 	need = Dict{Symbol, Float64}()
+	for (key, side, width) in widths
+		area = plan.areas[key]
+		_room_neighbour(plan, area, side) === nothing || continue
+		inside = abs(_room_edge(area.final, side) - (side === :right ? 1.0 : 0.0)) * _room_px(plan, side)
+		need[side] = max(get(need, side, 0.0), width - inside)
+	end
 	for request in plan.requests
 		request.margin_pushed && continue
 		for slot in _room_slots(plan, request.owner, request.key)
@@ -8107,31 +8124,16 @@ end
 # the tick labels beside it, it takes the rest on that side too (an :ieee
 # label reached 3.5 px past the page's left edge).
 function _room_requests!(plan, ::Val{:offset})
-	annotations = get(plan.layout.fields, :annotations, nothing)
-	annotations isa AbstractVector || return nothing
-	prefix = _AXES_OFFSET_NAME * ":"
-	for item in annotations
-		name = _cmn_mapping_get(item, :name)
-		(name isa AbstractString && startswith(name, prefix)) || continue
-		_cmn_mapping_get(item, :visible) === false && continue
-		yref = _fin_string(_cmn_mapping_get(item, :yref))
-		(yref !== nothing && occursin(r"^y\d* domain$", yref)) || continue
-		_fin_string(_cmn_mapping_get(item, :yanchor)) == "bottom" || continue
-		ykey = _fin_axis_key(first(split(yref)))
-		ykey === nothing && continue
-		over = _fin_axis_key(_fin_string(_cmn_mapping_get(get(plan.layout.fields, ykey, nothing), :overlaying)))
-		area = nothing
-		for key in plan.area_order
-			a = plan.areas[key]
-			(a.kind === :xy && (a.ykey === ykey || (over !== nothing && a.ykey === over))) || continue
-			area = key
-			break
+	for (item, name, area) in _fin_offset_labels(plan)
+		# The label stands beside the title line, whose own room it may use
+		# (a line it would run into is raised above it: `_lt_line_lift`): stacked
+		# on that line's request, it left an empty row above every panel.
+		taken = _room_label_px(plan.areas[area].own[:top])
+		for r in plan.requests
+			r.area === area && r.side === :top && r.px > 0 && (taken += r.px + _ROOM_GAP)
 		end
-		area === nothing && continue
-		shift = _cmn_mapping_get(item, :yshift, 0)
-		shift = _fin_isfinite_real(shift) ? max(Float64(shift), 0.0) : 0.0
-		_request_room!(plan, area, :top, shift + _fin_math_title_depth(item, plan.font); owner = :offset,
-			key = String(name), order = 90)
+		px = _fin_offset_shift(plan, area, item, name) + _fin_math_title_depth(item, plan.font) - taken
+		px > 0 && _request_room!(plan, area, :top, px; owner = :offset, key = name, order = 90)
 		x = _cmn_mapping_get(item, :x)
 		xanchor = _fin_string(_cmn_mapping_get(item, :xanchor))
 		side = x == 0 && xanchor == "right" ? :left : x == 1 && xanchor == "left" ? :right : nothing
@@ -8140,8 +8142,82 @@ function _room_requests!(plan, ::Val{:offset})
 		text isa AbstractString || continue
 		width = _text_extent(text, _fin_mapping_font_size(item, :font, plan.font))[1] + _TEXT_ANNOTATION_FRAME
 		px = width - _room_label_px(plan.areas[area].own[side]) - _ROOM_GAP
-		px > 0 && _request_room!(plan, area, side, px; owner = :offset, key = String(name) * ":side", order = 90)
+		if px > 0
+			_request_room!(plan, area, side, px; owner = :offset, key = name * ":side", order = 90)
+		else
+			# The tick labels are estimated wide enough for it, but the margin
+			# plotly.js makes for them has their drawn width: `_room_margin_updates!`.
+			push!(get!(() -> Tuple{Symbol, Symbol, Float64}[], plan.memo, :offset_width), (area, side, width))
+		end
 	end
+	return nothing
+end
+
+# (annotation, name, plot area key) of every shown "×10^k" above a y axis.
+function _fin_offset_labels(plan)
+	out = Tuple{Any, String, Symbol}[]
+	annotations = plan.annotations === nothing ? get(plan.layout.fields, :annotations, nothing) : plan.annotations
+	annotations isa AbstractVector || return out
+	for item in annotations
+		name = _cmn_mapping_get(item, :name)
+		(name isa AbstractString && startswith(name, _AXES_OFFSET_NAME * ":")) || continue
+		_cmn_mapping_get(item, :visible) === false && continue
+		yref = _fin_string(_cmn_mapping_get(item, :yref))
+		(yref !== nothing && occursin(r"^y\d* domain$", yref)) || continue
+		_fin_string(_cmn_mapping_get(item, :yanchor)) == "bottom" || continue
+		ykey = _fin_axis_key(first(split(yref)))
+		ykey === nothing && continue
+		over = _fin_axis_key(_fin_string(_cmn_mapping_get(get(plan.layout.fields, ykey, nothing), :overlaying)))
+		index = findfirst(plan.area_order) do key
+			a = plan.areas[key]
+			a.kind === :xy && (a.ykey === ykey || (over !== nothing && a.ykey === over))
+		end
+		index === nothing || push!(out, (item, String(name), plan.area_order[index]))
+	end
+	return out
+end
+
+# The `yshift` `_room_place!` last gave each factor it raised: `layout.meta`
+# `_FIN_OFFSET_SHIFT_KEY`, name => px.
+const _FIN_OFFSET_SHIFT_KEY = Symbol("plotlysupply:offset_shift")
+
+# Px between the plot area `area` and the factor `item` above its y axis: a
+# line of tick labels on top of the area (`secondary_xaxis!`) is passed, as
+# "×10⁻⁵" beside its first label "0" read "×10⁻⁵0". A shift that is neither
+# `yticks!`'s nor the one recorded is the user's and stays.
+function _fin_offset_shift(plan, area::Symbol, item, name::String)
+	shift = _cmn_mapping_get(item, :yshift, 0)
+	shift = _fin_isfinite_real(shift) ? Float64(shift) : 0.0
+	placed = _cmn_mapping_get(_fin_meta_get(plan.layout, _FIN_OFFSET_SHIFT_KEY), Symbol(name))
+	(shift == _AXES_OFFSET_GAP || (_fin_isfinite_real(placed) && abs(shift - placed) <= 0.005)) || return max(shift, 0.0)
+	a = plan.areas[area]
+	a.own[:top] > 0 || return _AXES_OFFSET_GAP
+	layout = plan.layout
+	len = _room_span(a.current[1]) * plan.Wp
+	keys = Symbol[key for (key, letter, over, side) in _room_overlays(plan)
+		if letter == 'x' && over == _fin_axis_ref(a.key) && side == "top"]
+	_fin_string(_cmn_mapping_get(get(layout.fields, a.key, nothing), :side)) == "top" && push!(keys, a.key)
+	labels = maximum(keys; init = 0.0) do key
+		_cmn_mapping_get(get(layout.fields, key, nothing), :showticklabels) === false ? 0.0 :
+			_fin_x_tick_labels_px(layout, key; accs = plan.accs, len)
+	end
+	return max(_AXES_OFFSET_GAP, round(labels; digits = 2))
+end
+
+function _room_place!(plan, ::Val{:offset})
+	labels = _fin_offset_labels(plan)
+	record = _fin_meta_get(plan.layout, _FIN_OFFSET_SHIFT_KEY)
+	isempty(labels) && record === nothing && return nothing
+	now = Dict{Any, Any}()
+	for (item, name, area) in labels
+		shift = _fin_offset_shift(plan, area, item, name)
+		_lt_update_annotation!(plan, name, Dict{Symbol, Any}(:yshift => shift))
+		shift == _AXES_OFFSET_GAP || (now[Symbol(name)] = shift)
+	end
+	was = record isa AbstractDict ? Dict{Any, Any}(Symbol(k) => v for (k, v) in record) : Dict{Any, Any}()
+	now == was && return nothing
+	_fin_meta_set!(plan.layout, _FIN_OFFSET_SHIFT_KEY, isempty(now) ? nothing : now)
+	plan.wrote = true
 	return nothing
 end
 

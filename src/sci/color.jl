@@ -344,24 +344,6 @@ not monotonic, so they invent bands and do not survive greyscale.
 """
 const COLORMAPS = Dict{String,Vector{String}}()
 
-# Print properties of the built-in maps, as the table of the COLORMAPS
-# docstring states them (test/color.jl checks the table, and the properties
-# on the colours). `uniform` identifies matplotlib's perceptually uniform
-# maps. `greyscale` means CIELAB L* is monotonic up to the 8-bit rounding of
-# the published (float) data: the rounding turns four steps of viridis back
-# by at most 0.032 L* and leaves three steps of cividis flat, so the test
-# allows a step back of at most 0.05 L* rather than strict monotonicity.
-const _COLORMAP_PRINT_CLASSES = Dict{String, NamedTuple{(:class, :uniform, :greyscale), Tuple{Symbol, Bool, Bool}}}(
-	(name => (class = :sequential, uniform = true, greyscale = true)
-		for name in ("viridis", "plasma", "inferno", "magma", "cividis"))...,
-	(name => (class = :sequential, uniform = false, greyscale = true)
-		for name in ("Greys", "gray", "grey", "Blues", "Greens", "Oranges", "Purples", "Reds", "YlGnBu", "YlOrRd", "hot"))...,
-	(name => (class = :diverging, uniform = false, greyscale = false)
-		for name in ("coolwarm", "seismic", "bwr", "RdBu", "PuOr", "RdYlBu", "Spectral", "PiYG", "PRGn", "RdGy", "BrBG"))...,
-	"twilight" => (class = :cyclic, uniform = true, greyscale = false),
-	(name => (class = :rainbow, uniform = false, greyscale = false) for name in ("turbo", "jet", "rainbow"))...,
-)
-
 # Canonical name => ColorSchemes.jl key, or the explicit colour list of a map
 # that matplotlib defines by a few evenly spaced anchors (matplotlib
 # lib/matplotlib/_cm.py: `_bwr_data`, `_seismic_data`, `_gray_data`; the

@@ -193,6 +193,28 @@ end
     PlotlySupply._finalize_figure!(sf)
     @test layout(sf)[:xaxis][:title][:text] == layout(sf)[:xaxis2][:title][:text]
     @test "0.4" in layout(sf)[:yaxis][:ticktext] && any(a -> occursin("10^{-4}", a[:text]), layout(sf)[:annotations])
+    # The powers of ten of two y axes: above the numbers of an x axis on top, on the page, and
+    # beside a panel label without a row of their own.
+    f = with_style(:nature) do
+        f = plot_scatter(X, 1e-5 .* X; ylabel = "E")
+        plot_scatter!(f, X, 1e6 .* X; secondary_y = true)
+        foreach(s -> yticks!(f; offset = :auto, secondary_y = s), (false, true))
+        secondary_xaxis!(f, z -> 2z, z -> z / 2)
+        f
+    end
+    b, W, _ = _svg_boxes(f, ["g.annotation", "g.x2tick text"])
+    @test length(b["g.annotation"]) == 2 && maximum(x -> x[4], b["g.annotation"]) <= minimum(x -> x[2], b["g.x2tick text"]) + 1
+    @test all(x -> x[1] >= -1 && x[3] <= W + 1, b["g.annotation"])
+    tops = map((false, true)) do power
+        sf = with_style(:ieee) do
+            _grid(1, 2) do sf
+                for j in 1:2; plot_scatter!(sf, X, 1e-5 .* X; row = 1, col = j); power && yticks!(sf; offset = :auto, row = 1, col = j); end
+                panel_labels!(sf)
+            end
+        end
+        minimum(x -> x[2], _svg_boxes(sf)[1]["plot"])
+    end
+    @test tops[1] ≈ tops[2] atol = 1
     # Notes and error bars: an arrow head, the ink of the style.
     f = with_style(() -> plot_bar(["a", "b"], [1, 2]; error_y = [0.1, 0.1]), :aps)
     annotate!(f, 0, 1, "n"; ax = 20, ay = -20)

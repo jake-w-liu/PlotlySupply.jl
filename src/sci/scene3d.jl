@@ -2368,14 +2368,10 @@ function _s3_label_layout_tagged(box, center, frame, distance::Float64, width::F
 		own && continue
 		offset .+= (label.label_pad * unit) .* minor
 		at = (low .+ high) ./ 2 .+ offset
-		# gl-axes turns a title of more than four characters along the
-		# projected edge of its axis (measured on renders: the title of a z
-		# axis leans like the edge, not like the axis direction at the
-		# title's own position, which can differ by 10 degrees).
-		edge_x, edge_y = geoms[a][2][1] - geoms[a][1][1], geoms[a][2][2] - geoms[a][1][2]
-		edge_len = hypot(edge_x, edge_y)
-		along = !label.title_along ? (1.0, 0.0) : edge_len > 1e-9 ? (edge_x / edge_len, edge_y / edge_len) :
-			screen_direction(at, a)
+		# gl-axes turns a title of more than four characters along its axis as seen at the
+		# title's own place, not along the edge of the box (measured in 18 views: within
+		# 0.05 degrees; the edge is up to 3 degrees off, which cut the end of a long title).
+		along = label.title_along ? screen_direction(at, a) : (1.0, 0.0)
 		thick = label.title_size * (1 + _S3_LINE_EM * (label.title_lines - 1))
 		push!(quads, _s3_text_quad(project(at), along, 0.5 * label.title_px, 0.5 * thick))
 		push!(tags, (a, :title))
@@ -3437,14 +3433,9 @@ function _s3_pad_candidates(labels)
 	return out
 end
 
-# Number of pairs of label rectangles of the drawing at camera centre `c`,
-# distance `distance`, that overlap where one of them is an axis title
-# (`_s3_title_collisions_gap`: and whether two titles, and whether a title and a
-# tick label, come closer than `_S3_TITLE_GAP_PX`).
-function _s3_title_collisions(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
-	return _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = own)[1]
-end
-
+# Of the drawing at camera centre `c`, distance `distance`: the number of pairs of label
+# rectangles that overlap where one of them is an axis title, and whether two titles, and
+# whether a title and a tick label, come closer than `_S3_TITLE_GAP_PX`.
 function _s3_title_collisions_gap(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
 	_, quads, tags, _ = _s3_label_layout_tagged(box, c, frame, distance, width, height, labels, spans; own = own)
 	count = 0

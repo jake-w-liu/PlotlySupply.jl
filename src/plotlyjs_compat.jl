@@ -401,8 +401,6 @@ _nonfinite_as_nothing(x::AbstractArray{<:Union{Integer,AbstractString,Nothing,Mi
 _nonfinite_as_nothing(x::Union{AbstractArray,Tuple}) = map(_nonfinite_as_nothing, x)
 _nonfinite_as_nothing(x) = x
 
-_symbol_fields(d::AbstractDict) = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(d))
-
 # Notebooks, Documenter pages and VS Code show a figure through the text/html MIME
 # type. The output is a fragment that loads the plotly.js version of this package
 # from its CDN, once per page. It is the stock plotly.js (`_stock_copy`). Every

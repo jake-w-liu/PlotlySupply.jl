@@ -466,7 +466,7 @@ end
 # left at `x` (no place keeps it on). Grid cell legends only.
 function _lt_on_paper_x(plan, id::String, x::Float64, anchor; page::Bool = false)
 	# A single plot's legend wider than its plot area is the user's to fix.
-	plan.layout.subplots.rows * plan.layout.subplots.cols == 1 && return x
+	_fin_no_grid(plan.layout) && return x
 	w = _lt_box_paper_width(plan, id)
 	w > 0 || return x
 	# plotly.js pushes a margin for the legend only when the box reaches
@@ -1810,19 +1810,10 @@ end
 # The "×10^k" above the y axis on `side` of area `a` (`yticks!(…; offset)`): its
 # width and the height of its top above the plot area (px); `nothing` without one.
 function _lt_offset_text(plan, a, side::Symbol)
-	items = _lt_items(plan)
-	items isa AbstractVector || return nothing
-	for item in items
-		name = _cmn_item_name(item)
-		(name isa AbstractString && startswith(name, _AXES_OFFSET_NAME * ":y")) || continue
-		(_cmn_mapping_get(item, :visible) !== false && _fin_string(_cmn_mapping_get(item, :yanchor)) == "bottom") || continue
-		_fin_string(_cmn_mapping_get(item, :xanchor)) == (side === :left ? "right" : "left") || continue
-		ykey = _fin_axis_key(name[(length(_AXES_OFFSET_NAME) + 2):end])
-		ykey === nothing && continue
-		over = _fin_axis_key(_fin_string(_cmn_mapping_get(get(plan.layout.fields, ykey, nothing), :overlaying)))
-		(a.ykey === ykey || (over !== nothing && a.ykey === over)) || continue
-		shift = something(_lt_real(_cmn_mapping_get(item, :yshift, 0)), 0.0)
-		return (width = _lt_annotation_width(plan, item), top = shift + _fin_math_title_depth(item, plan.font))
+	for (item, name, area) in _fin_offset_labels(plan)
+		(area === a.key && _fin_string(_cmn_mapping_get(item, :xanchor)) == (side === :left ? "right" : "left")) || continue
+		top = _fin_offset_shift(plan, area, item, name) + _fin_math_title_depth(item, plan.font)
+		return (width = _lt_annotation_width(plan, item), top = top)
 	end
 	return nothing
 end

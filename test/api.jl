@@ -251,6 +251,9 @@ end
     rgb = reshape(collect(0:11), 2, 2, 3)   # plotly reads z[row][col] = [r, g, b]
     @test _API_JSON.json(only(plot_image(rgb).data)[:z]) == _API_JSON.json([[[rgb[i, j, c] for c in 1:3] for j in 1:2] for i in 1:2])
     @test _api_throws(() -> plot_image(zeros(UInt8, 2, 2, 2)))
+    red, blue = (0xff, 0x00, 0x00), (0x00, 0x00, 0xff)
+    colours = [PlotlySupply.Colors.RGB(1, 0, 0) PlotlySupply.Colors.RGB(0, 0, 1)]
+    @test all(z -> _API_JSON.json(only(plot_image(z).data)[:z]) == "[[[255,0,0],[0,0,255]]]", (colours, [[red, blue]]))
 end
 
 @testset "add_trace! and addtraces! on SubplotFigure and Plot" begin

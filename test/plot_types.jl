@@ -267,7 +267,7 @@ end
     h = plot_histogram2d(d, d; colornorm = :log).data[1]
     @test h[:type] == "heatmap" && h[:z] == [Any[log10(3), nothing], Any[nothing, log10(2)]]
     @test h[:customdata] == [Any[3.0, 0.0], Any[0.0, 2.0]]
-    _pt_errors((() -> plot_histogram(data; bins = (1, 0, 0.1)), "bins"), (() -> plot_histogram(data; histnorm = "count"), "histnorm"),
+    _pt_errors((() -> plot_histogram(data; bins = (1, 0, 0.1)), "bins"), (() -> plot_histogram(data; bins = [0, 10, 20]), "bin edges"), (() -> plot_histogram(data; histnorm = "count"), "histnorm"),
             (() -> plot_histogram2d([1, 2], [1]), "plot_histogram2d"))
 end
 

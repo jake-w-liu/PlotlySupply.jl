@@ -316,6 +316,11 @@ end
 	# The frame and legend box follow the template; a colour the user chose stays.
 	@test (_a_ax(fig, :yaxis, :linecolor), _a_ax(fig, :xaxis, :linecolor)) == (ink, "red")
 	@test _a_ax(fig, :legend, :bgcolor) == "rgba(17,17,17,0.72)"
+	# So do the black arrows, error bars and text of a journal style.
+	bars = with_style(() -> plot_bar(["a", "b"], [1, 2]; error_y = [0.1, 0.1]), :ieee)
+	annotate!(bars, 0, 1, "n"); set_template!(bars, "plotly_dark")
+	@test (_a_data(bars)[1].fields[:error_y][:color], _a_layout(bars)[:annotations][1][:arrowcolor]) == (ink, ink)
+	@test _a_ax(with_style(() -> plot_scatter(1:3, 1:3), :ieee; template = "plotly_dark"), :font, :color) == ink
 	sf = _a_grid(1, 2); set_template!(sf, :plotly_dark)
 	@test _a_ax(sf, :xaxis2, :linecolor) == ink
 	@test_logs (:warn, r"unrecognized template \"nope\"") set_template!(fig, "nope")

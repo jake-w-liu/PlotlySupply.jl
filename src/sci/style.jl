@@ -1210,6 +1210,12 @@ function _style_with_overrides(base::PlotStyle, overrides, who::AbstractString)
 			))
 		setfield!(style, name, _style_validate_field(name, value, who))
 	end
+	# A preset's black text belongs to its light template: another template alone
+	# brings its own ink, as `set_template!` does on a finished figure.
+	if haskey(overrides, :template) && !haskey(overrides, :font_color) && !isempty(base.font_color)
+		ink(s) = _template_ink(_style_template(s))
+		style.font_color == ink(base) && (style.font_color = ink(style))
+	end
 	_style_check_figure_size(style.width, style.aspect, who)
 	return style
 end
