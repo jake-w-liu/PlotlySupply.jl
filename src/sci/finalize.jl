@@ -4652,7 +4652,7 @@ function _fin_bar_tick_change(layout::Layout, item::_FinBar, Wp::Float64, Hp::Fl
 		px = _fin_bar_axis_px(layout, item.bar, Wp, Hp)
 		values = _fin_bar_two_ticks(item.range[1], item.range[2], n, at -> begin
 			labels = _fin_bar_vertical(item.bar) ? nothing : _fin_hbar_labels(layout, item.bar, item.range, px; values = at)
-			labels === nothing || labels.pair + _FIN_AUTO_ANGLE_GAP < labels.spacing
+			labels === nothing || _fin_level(labels.pair, labels.spacing)
 		end)
 	end
 	values === nothing || return Dict{Symbol, Any}(:tickmode => "array", :tickvals => values, :nticks => n)
@@ -5075,6 +5075,11 @@ const _FIN_AUTO_ANGLES = (0.0, 30.0, 90.0)
 const _FIN_AUTO_ANGLE_GAP = 2.0
 const _FIN_AUTO_ANGLE_LINE_EM = 1.25
 
+# Whether plotly.js leaves neighbouring numbers `pair` px wide (their mean width) level
+# `spacing` px apart, on every system: Windows draws text with whole pixels per character,
+# up to 5 % wider at the usual sizes than the font says (Verdana and Arial at 12 px).
+_fin_level(pair::Real, spacing::Real) = 1.05 * pair + _FIN_AUTO_ANGLE_GAP < spacing
+
 # The one of `angles` it takes for ticks `spacing` px apart and labels `height` (f n) high.
 function _fin_auto_angle(angles, spacing::Float64, height::Float64)
 	limit = spacing / hypot(spacing, _FIN_AUTO_ANGLE_LINE_EM * height)
@@ -5174,7 +5179,7 @@ function _fin_x_ticks(layout::Layout, key::Symbol, accs, lo::Float64, hi::Float6
 		return (_fin_tick_step(get(layout.fields, key, nothing), lo, hi, len, false), nothing)
 	function level(step)
 		labels = _fin_axis_numbers(layout, key, accs, lo, hi, step, font)
-		return labels === nothing || labels.pair + _FIN_AUTO_ANGLE_GAP < step / (hi - lo) * len
+		return labels === nothing || _fin_level(labels.pair, step / (hi - lo) * len)
 	end
 	own = _fin_nice_step(hi - lo, max(len, 1.0), false)
 	level(own) && return (own, nothing)

@@ -125,6 +125,6 @@ update_maps!(sf; row = 1, col = 2, zoom = 4, center_lon = 13.40, center_lat = 52
 update_maps!(sf.fig; style = "carto-positron")
 ```
 
-The trace constructors [`scattermap`](@ref), [`choroplethmap`](@ref) and
-[`densitymap`](@ref) build MapLibre traces for the PlotlyJS-style
+The trace constructors `scattermap`, `choroplethmap` and
+`densitymap` build MapLibre traces for the PlotlyJS-style
 `plot(traces, layout)` API.

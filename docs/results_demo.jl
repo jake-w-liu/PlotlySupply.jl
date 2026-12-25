@@ -10,6 +10,9 @@ const RESULTS_DEMO_FIGURES = (
 	"topo_cutplanes",
 )
 
+# Where docs/results_demo.html takes the scripts that load MathJax.
+const RESULTS_DEMO_MATHJAX = "<!-- MathJax configuration -->"
+
 function build_results_demo(outdir::AbstractString)
 	mkpath(outdir)
 	mktempdir() do scratch
@@ -25,8 +28,10 @@ function build_results_demo(outdir::AbstractString)
 	cp(renderer, joinpath(outdir, "plotly.min.js"); force = true)
 	cp(joinpath(dirname(renderer), "LICENSE"), joinpath(outdir, "plotly-LICENSE.txt"); force = true)
 	page = read(joinpath(@__DIR__, "results_demo.html"), String)
-	write(joinpath(outdir, "index.html"),
-		replace(page, "<!-- MathJax configuration -->" => PlotlySupply._mathjax_head_html()))
+	mathjax = PlotlySupply._mathjax_loader_html() * "\n  <script>const mathReady = window.__plotlysupplyLoadMathJax(" *
+		PlotlySupply._mathjax_settings_js(; cdn = true) * ");</script>"
+	occursin(RESULTS_DEMO_MATHJAX, page) || error("docs/results_demo.html has no place for MathJax.")
+	write(joinpath(outdir, "index.html"), replace(page, RESULTS_DEMO_MATHJAX => mathjax))
 	return nothing
 end
 

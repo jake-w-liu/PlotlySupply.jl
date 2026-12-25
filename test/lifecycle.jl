@@ -281,9 +281,10 @@ end
 	ec = PlotlySupply._syncplot_backend(sp)
 	try
 		PlotlySupply._ec_run(ec, sp.app, "(function () { const page = require('electron').BrowserWindow.fromId($(sp.window.id)).webContents;" *
-			" setTimeout(function () { page.forcefullyCrashRenderer(); }, 300); return 'ok'; })()")
+			" setTimeout(function () { process.kill(page.getOSProcessId(), 'SIGKILL'); }, 300); return 'ok'; })()")
 		seconds = @elapsed err = _lc_err(() -> PlotlySupply._ec_run(ec, sp.window, "new Promise(r => setTimeout(() => r('late'), 60000))"))
-		@test err !== nothing && occursin("crashed", sprint(showerror, err)) && seconds < 30
+		@test occursin("crashed", err === nothing ? "no error" : sprint(showerror, err))
+		@test seconds < 30
 		@test _wait_for_lifecycle(() -> !isopen(sp); timeout = 10.0)
 		@test_throws InvalidStateException xlabel!(sp, "x")
 		@test length(savefig(plot_scatter(1:3, 1:3); format = "png")) > 1000

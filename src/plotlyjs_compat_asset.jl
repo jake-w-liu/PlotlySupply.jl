@@ -811,20 +811,25 @@ _plotlyjs_file_digest(path::AbstractString) =
 _remove_plotlyjs_compat_directory(path) = rm(path; recursive = true, force = true)
 
 function _patch_plotlyjs(source::AbstractString)
-	patches = values(_PLOTLYJS_PATCHES)
-	for (name, (seam, _)) in pairs(_PLOTLYJS_PATCHES)
-		found = count(seam, source)
-		found == 1 || error("Plotly.js patch `$name`: its seam must occur exactly once in the bundle, found $found")
+	# Each seam is searched once and the result put together from the places
+	# found, so nothing else can change (0.1 s; counting and replacing them
+	# separately took 0.4 s of the first export).
+	places = map(collect(pairs(_PLOTLYJS_PATCHES))) do (name, (seam, replacement))
+		at = findfirst(seam, source)
+		found = at === nothing ? 0 : findnext(seam, source, nextind(source, first(at))) === nothing ? 1 : 2
+		found == 1 || error("Plotly.js patch `$name`: its seam must occur exactly once in the bundle, found $(found == 2 ? "several" : "none")")
+		(name, at, replacement)
 	end
-	# Replace all disjoint seams in one pass to avoid copying the bundle once
-	# per patch. The inverse proves that the patches replaced only the seams.
-	patched = replace(source, patches...)
-	for (name, (_, replacement)) in pairs(_PLOTLYJS_PATCHES)
-		count(replacement, patched) == 1 || error("Plotly.js patch `$name`: its replacement must occur exactly once")
+	sort!(places; by = place -> first(place[2]))
+	out = IOBuffer(; sizehint = ncodeunits(source) + sum(place -> ncodeunits(place[3]), places))
+	from, before = firstindex(source), nothing
+	for (name, at, replacement) in places
+		first(at) >= from || error("Plotly.js patches `$before` and `$name`: their seams overlap")
+		write(out, SubString(source, from, prevind(source, first(at))), replacement)
+		from, before = nextind(source, last(at)), name
 	end
-	restored = replace(patched, map(p -> last(p) => first(p), patches)...)
-	restored == source || error("The Plotly.js patches could not be undone, so they changed more than their seams")
-	return patched
+	write(out, SubString(source, from))
+	return String(take!(out))
 end
 
 function _cleanup_plotlyjs_compat_asset!(

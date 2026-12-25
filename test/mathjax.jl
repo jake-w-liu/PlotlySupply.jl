@@ -66,8 +66,10 @@ end
 				family = _PSM._active_style().font_family
 				for (label, box) in zip(labels, drawn)
 					width, height = _PSM._text_extent(_PSM._label(label), 16.0; family)
-					@test width ≈ box.width rtol = 0.02
-					@test box.height - 0.5 <= height <= 1.2 * box.height
+					# Math takes the size of the text font, which a system without the
+					# fonts of the style replaces: up to 4 % on a plain Linux.
+					@test width ≈ box.width rtol = 0.05
+					@test box.height / 1.03 - 0.5 <= height <= max(1.2 * box.height, 1.31 * 16)
 				end
 			end
 		end

@@ -84,6 +84,7 @@ function _precompile_workload()
 	plot_heatmap!(fields, x, x, U; row = 1, col = 1, colorbar_title = "u")
 	plot_heatmap!(fields, x, x, U; row = 1, col = 2, colorbar_title = "u")
 	shared_colorbar!(fields; title = "u")
+	plot_heatmap!(subplots(1, 2; sync = false), x, x, U; row = 1, col = 2)   # without a title: other keyword types
 	figsize!(plot_scatter(x, y), :ieee)
 	plot_box(y)
 	plot_violin(y)
