@@ -648,17 +648,23 @@ end
 
 The clip `_finalize_figure!` wrote on an axis: its signature is an
 `autorangeoptions` holding exactly `clipmin = lo`, `clipmax = hi` and
-`include = [lo, hi]` (data units, also on a log axis). Any other
-`autorangeoptions` was set by the user and returns `nothing`.
+`include = [lo, hi]`, or on an equal-aspect axis only `include = [lo, hi, lo]`
+(data units, also on a log axis). Any other `autorangeoptions` was set by the
+user and returns `nothing`.
 """
 function _fin_sticky_clip(axis)
 	opts = _fin_field(axis, :autorangeoptions)
 	opts isa PlotlyBase.PlotlyAttribute && (opts = opts.fields)
 	opts isa AbstractDict || return nothing
+	include = _cmn_mapping_get(opts, :include)
+	if length(opts) == 1
+		(include isa AbstractVector && length(include) == 3 && all(_fin_isfinite_real, include) &&
+			include[1] == include[3] && include[1] < include[2]) || return nothing
+		return (Float64(include[1]), Float64(include[2]))
+	end
 	length(opts) == 3 || return nothing
 	lo = _cmn_mapping_get(opts, :clipmin)
 	hi = _cmn_mapping_get(opts, :clipmax)
-	include = _cmn_mapping_get(opts, :include)
 	(_fin_isfinite_real(lo) && _fin_isfinite_real(hi) && lo < hi) || return nothing
 	(include isa AbstractVector && length(include) == 2 &&
 		_fin_isreal(include[1]) && _fin_isreal(include[2]) &&
@@ -666,8 +672,12 @@ function _fin_sticky_clip(axis)
 	return (Float64(lo), Float64(hi))
 end
 
-_fin_sticky_signature(lo::Float64, hi::Float64) =
-	attr(clipmin = lo, clipmax = hi, include = [lo, hi])
+# On an equal-aspect axis the range itself is written and the signature only marks
+# it: with a clip there, Autoscale and a double click emptied the plot area or cut
+# off half of the data (plotly.js clips the range and then fits the axis to it).
+_fin_sticky_signature(lo::Float64, hi::Float64, aspect::Bool) =
+	aspect ? attr(include = [lo, hi, lo]) : attr(clipmin = lo, clipmax = hi, include = [lo, hi])
+_fin_sticky_clips(axis) = _cmn_mapping_get(_fin_field(axis, :autorangeoptions), :clipmin) !== nothing
 
 function _fin_range_pair(range)
 	(range isa AbstractVector || range isa Tuple) && length(range) == 2 || return nothing
@@ -771,7 +781,7 @@ end
 # the clip (probe p7: heatmap + one marker outside, clip [-0.05, 5.5] gave
 # x = [-0.05, 2.725]). There the root is pinned instead: `autorange = false`
 # and `range` = the clip (log10 on a log axis, descending when it was
-# reversed), next to the same signature, which marks the range as ours.
+# reversed), next to a signature without a clip, which marks the range as ours.
 #
 # A group that stops qualifying gets the signature removed and, if pinned, its
 # autorange back. User ranges and user `autorangeoptions` are never touched.
@@ -840,11 +850,13 @@ function _fin_sticky_updates!(updates::Dict{Symbol, Any}, p::Plot, accs = _fin_c
 			(!islog || acc.alo > 0)
 		if sticky
 			lo, hi = _fin_padded_extent(acc, islog)
+			pinned = any(in(aspect), members)
 			for member in members
-				_fin_sticky_clip(get(fields, member, nothing)) == (lo, hi) && continue
-				updates[Symbol(member, :_autorangeoptions)] = _fin_sticky_signature(lo, hi)
+				axis = get(fields, member, nothing)
+				_fin_sticky_clip(axis) == (lo, hi) && _fin_sticky_clips(axis) != pinned && continue
+				updates[Symbol(member, :_autorangeoptions)] = _fin_sticky_signature(lo, hi, pinned)
 			end
-			if any(in(aspect), members)
+			if pinned
 				l, h = islog ? (log10(lo), log10(hi)) : (lo, hi)
 				want = reversed ? [h, l] : [l, h]
 				_fin_field(root_axis, :autorange) === false ||

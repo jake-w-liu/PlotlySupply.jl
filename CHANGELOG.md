@@ -261,6 +261,10 @@
   `plot_surface` says when `Z` looks transposed.
 - `axis_equal!` and an explicit `equalar = true` throw an `ArgumentError` on axes of
   different types, such as a logarithmic and a linear one, where they had no effect.
+- Autoscale and a double click in a window show all of an equal-aspect figure again.
+  They emptied a quiver plot, and cut off half of a heatmap with arrows or markers.
+- In a notebook, the labels, legends and insets of an equal-aspect plot stand at it on
+  a wide page too. Such a figure keeps its own size there and does not fill the page.
 - Every plot function accepts arrays whose indices do not start at 1. Heatmaps,
   contours and meshes had failed with a `BoundsError`.
 
@@ -275,7 +279,8 @@
   MapLibre maps; figures that hold the other two are drawn as `heatmap` and
   `scattergl`. Titles written as plain strings (`Layout(title = "T")`), the old
   flat title attributes (`titlefont`, `titleside`) and country spellings that
-  plotly.js 4 dropped ("Korea, Rep.", "Czech Rep.") are still understood.
+  plotly.js 4 dropped ("Korea, Rep.", "Czech Rep.") are still understood, in
+  animation frames, buttons, slider steps and templates too.
 
 ### Changed behaviour
 

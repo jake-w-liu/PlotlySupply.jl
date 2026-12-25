@@ -548,9 +548,10 @@ end
 function _axis_group_view_extent(fig, key::Symbol, members, log_axis::Bool)
 	p = _cmn_plot(fig)
 	layout = p.layout
-	options = _cmn_mapping_get(get(layout.fields, key, nothing), :autorangeoptions)
-	clip_lo = _cmn_mapping_get(options, :clipmin)
-	clip_hi = _cmn_mapping_get(options, :clipmax)
+	axis = get(layout.fields, key, nothing)
+	options = _cmn_mapping_get(axis, :autorangeoptions)
+	clip_lo, clip_hi = something(_fin_sticky_clip(axis),
+		(_cmn_mapping_get(options, :clipmin), _cmn_mapping_get(options, :clipmax)))
 	if _is_plain_real(clip_lo) && _is_plain_real(clip_hi) && clip_lo < clip_hi &&
 		(!log_axis || clip_lo > 0)
 		return ((Float64(clip_lo), Float64(clip_hi)), false)
@@ -1013,6 +1014,21 @@ function _require_grid_option(grid, who::AbstractString)
 	return grid
 end
 
+# The lowest value that fields, arrows and lines have on axis `key` and those tied to it,
+# without the room `_fin_padded_extent` adds below it.
+function _axis_data_low(fig, key::Symbol)
+	fields = _cmn_layout(fig).fields
+	accs = _fin_collect_axes(_cmn_plot(fig))
+	root = _fin_match_root(fields, key)
+	low = Inf
+	for name in collect(keys(_fin_axis_records(accs)))
+		isequal(_fin_match_root(fields, name), root) || continue
+		acc = get(accs, name, nothing)
+		low = min(low, acc.tight ? acc.flo : acc.lo, acc.alo)
+	end
+	return low
+end
+
 # Range check that also knows the axis type the call will end up with: the
 # requested `scale` when one is given, otherwise the axis's current type.
 # A scale switch that would drop an explicit range (see `_apply_axis_scale!`)
@@ -1064,7 +1080,7 @@ function _require_axis_range_for_key(
 			# log view (the stored-range check above, for an autoranged axis).
 			clip = final_type == "log" && _axis_type(layout, key) != "log" ?
 				_fin_sticky_clip(get(layout.fields, key, nothing)) : nothing
-			(clip !== nothing && clip[1] <= 0) && throw(ArgumentError(
+			(clip !== nothing && clip[1] <= 0 && _axis_data_low(fig, key) <= 0) && throw(ArgumentError(
 				"$(who): the $(letter) axis shows a field over $(repr(clip)), which " *
 				"reaches values <= 0 and cannot be shown on a \"log\" axis; pass a " *
 				"positive `$(name)` in the same call, or draw the field on positive " *

@@ -141,6 +141,8 @@ end
         plot_scattermapbox!(sf, [1.0], [2.0]; row = 1, col = 2)
         update_mapboxes!(sf; row = 1, col = 2, zoom = 3)
         @test only(sf.plot.data)[:subplot] == "map2" && _mroot(sf, :map2, :zoom) == 3
+        add_trace!(sf, scattermapbox(lon = [1.0], lat = [2.0]); row = 1, col = 2)
+        @test last(sf.plot.data)[:type] == "scattermap" && last(sf.plot.data)[:subplot] == "map2"
     end
 end
 @testset "update_maps!, update_geos! and grid cells" begin

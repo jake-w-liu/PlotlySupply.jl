@@ -442,6 +442,16 @@ end
 	@test _a_rejects(() -> tight_layout!(fig; pad = -1), fig, "tight_layout!")
 end
 
+@testset "a log axis for lines with positive data" begin
+	f = plot_vlines([1.0, 10, 100], 0, [1, 2, 3])
+	plot_scatter!(f, [1, 10], [1, 2]; xscale = "log")               # the room below 1 is not data
+	@test _a_ax(f, :xaxis, :type) == "log" && 0.7 < _a_ax(f, :xaxis, :autorangeoptions, :clipmin) < 1
+	z = plot_vlines([-1.0, 10], 0, [1, 2])
+	@test _a_rejects(() -> plot_scatter!(z, [1], [1]; xscale = "log"), z, "reaches values <= 0")
+	line = match(r"class=\"js-line\" d=\"M([\d.]+)", String(savefig(f; format = "svg")))[1]
+	@test parse(Float64, line) > 5                                   # px from the frame
+end
+
 @testset "line plots: band, segments, vlines, hlines" begin
 	f = plot_band(0:2, [0, 0.5, 1], [1, 2, 3]; color = "steelblue"); t = only(f.data)
 	@test t[:x] == [0, 1, 2, 2, 1, 0] && t[:y] == [1, 2, 3, 1, 0.5, 0] && t[:fill] == "toself"

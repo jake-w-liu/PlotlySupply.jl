@@ -431,6 +431,11 @@ const _PLOTLYJS_PATCHES = (
 	figure_text = raw"""var o=e._fullLayout,s=e._fullLayout._size,l=e._context.edits,u,c;""" =>
 		raw"""var o=e._fullLayout,s=e._fullLayout._size,l=e._context.edits,u,c;(""" * _PLACE_FIGURE_TEXT_JS * raw""")(t,s,o);""",
 	insets = raw"""}}K5t(e)};cu.finalDraw""" => raw"""}}K5t(e),(""" * _PLACE_INSETS_JS * raw""")(e)};cu.finalDraw""",
+	# autorange.js takes the logarithm of an automatic range twice before it compares
+	# the range with `autorangeoptions.include`: a log axis never got a lower end below
+	# its data, and the first line of `plot_vlines` lay on the frame.
+	log_include = raw"""var n=t.d2l(r),o=t.d2l(i);jx.isArrayOrTypedArray(a)""" =>
+		raw"""var n=r,o=i;jx.isArrayOrTypedArray(a)""",
 	# An axis reserves the margin of its labels at the full domain of the axis
 	# it crosses. plotly.js took the domain an equal aspect ratio had narrowed,
 	# found room for the y labels beside the narrow plot, and gave the left

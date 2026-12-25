@@ -241,9 +241,29 @@ end
 	pages = [sprint(show, MIME"text/html"(), raw) for _ in 1:2]
 	@test all(occursin("\"text\":\"T\"", text) for text in (pages[1], repr(MIME("application/vnd.plotly.v1+json"), raw)))
 	@test allunique(match(r"id=\"([^\"]+)\"", page)[1] for page in pages) && raw.layout[:title] == "T"
+	# Old names in frames, buttons and templates; the frames given stay as they are.
+	old = [PlotlyBase.frame(name = "a", data = [heatmapgl(z = [[1, 2]])], layout = attr(title = "F", meta = attr(title = "M")))]
+	button(args; method = "relayout") = attr(label = "b", method = method, args = args)
+	buttons = [button(["title", "B"]), button([attr(var"xaxis.titlefont.size" = 9)]), button(["type", "heatmapgl"]; method = "restyle")]
+	raw = Plot([scatter(y = [1, 2])], Layout(title = "T", updatemenus = [attr(type = "buttons", buttons = buttons)],
+		template = Template(layout = Layout(titlefont = attr(size = 40)))), old)
+	for text in (String(savefig(raw; format = "json")), repr(MIME("application/vnd.plotly.v1+json"), raw))
+		page = _EX_JSON.parse(text)
+		@test page["frames"][1]["layout"] == Dict("title" => Dict("text" => "F"), "meta" => Dict("title" => "M"))
+		@test page["frames"][1]["data"][1]["type"] == "heatmap" && page["layout"]["template"]["layout"]["title"]["font"]["size"] == 40
+		@test [b["args"] for b in page["layout"]["updatemenus"][1]["buttons"]] ==
+			[["title.text", "B"], [Dict("xaxis.title.font.size" => 9)], ["type", "heatmap"]]
+	end
+	@test old[1].fields[:layout][:title] == "F" && raw.layout[:updatemenus][1][:buttons][1][:args] == ["title", "B"]
+	@test all(t -> !isempty(savefig(Plot(scatter(y = [1, 2]), Layout(template = t)); format = "json", background = :transparent)), (nothing, "plotly_dark"))
 	sf = subplots(1, 2; sync = false)
 	plot_scatter!(sf, 1:3, [1, NaN, 3])
 	@test json(sf) == json(sf.plot)
+	# A stock plotly.js cannot move labels with an equal-aspect plot: the page gets the computed size.
+	sized(f) = haskey(_EX_JSON.parse(repr(MIME("application/vnd.plotly.v1+json"), f))["layout"], "width")
+	@test !sized(sf.plot)
+	plot_heatmap!(sf, 1:3, 1:2, zeros(3, 2); row = 1, col = 2, equalar = true); panel_labels!(sf)
+	@test sized(sf.plot) && !haskey(sf.plot.layout.fields, :width)
 	mktempdir() do dir
 		path = joinpath(dir, "a.json")
 		@test savejson(q, path) === q && read(path, String) == text

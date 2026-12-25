@@ -276,6 +276,29 @@ end
 	end
 end
 
+@testset "Autoscale keeps an equal-aspect plot, and a frame shows its title" begin
+	run(sp, js) = PlotlySupply._ec_run(PlotlySupply._syncplot_backend(sp), sp.window,
+		"(async function (gd) { $js })(document.getElementById($(PlotlySupply._json_js(sp.divid))))")
+	x, y = 0:0.5:4, 0:0.5:3
+	field = [sin(a) * cos(b) for a in x, b in y]
+	arrows = plot_quiver(x, y, field, field)
+	both = plot_heatmap(x, y, field; equalar = true)
+	plot_quiver!(both, x, y, field, field)
+	for fig in (arrows, both)
+		sp = to_syncplot(fig; show = false)
+		now = "['xaxis', 'yaxis'].flatMap(k => [gd._fullLayout[k]._length].concat(gd._fullLayout[k].range))"
+		drawn = run(sp, "const a = $now; await Plotly.relayout(gd, {'xaxis.autorange': true, 'yaxis.autorange': true}); return a.concat($now);")
+		(wide, _, _, high, _, _, new_wide, left, right, new_high, bottom, top) = drawn
+		@test new_wide > 0.8wide && new_high > 0.8high
+		@test left < 0.5 && right > 4 && bottom < 0 && top > 3
+		close(sp)
+	end
+	frames = [PlotlyBase.frame(name = "a", data = [scatter(y = [2, 1])], layout = attr(title = "second"))]
+	sp = to_syncplot(Plot([scatter(y = [1, 2])], Layout(title = "first"), frames); show = false, autoplay = false)
+	@test run(sp, "await Plotly.animate(gd, null); return gd.querySelector('.gtitle').textContent;") == "second"
+	close(sp)
+end
+
 @testset "a crashed page is reported at once and leaves the exports working" begin
 	sp = to_syncplot(plot_scatter(1:3, 1:3); show = false)
 	ec = PlotlySupply._syncplot_backend(sp)

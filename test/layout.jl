@@ -20,8 +20,7 @@ _text(a) = (t = get(_lf(a), :title, nothing); t === nothing ? nothing : get(_lf(
 _annotations(fig) = [_lf(a) for a in get(_lay(fig), :annotations, Any[])]
 _annotation(fig, name) = only(a for a in _annotations(fig) if get(a, :name, "") == name)
 _argerr(f, fragment = "") = (e = _err(f); e isa ArgumentError && occursin(fragment, e.msg))
-_clip(fig, key) = (o = _axget(fig, key, :autorangeoptions); o === nothing ? nothing :
-    (_lf(o)[:clipmin], _lf(o)[:clipmax]))
+_clip(fig, key) = PlotlySupply._fin_sticky_clip(get(_lay(fig), key, nothing))
 
 const _HX, _HY = collect(0.0:0.5:4.0), collect(0.0:0.5:2.0)   # cell edges at -0.25 and 4.25 / 2.25
 const _HZ = [sin(a) * cos(b) for a in _HX, b in _HY]

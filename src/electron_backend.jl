@@ -359,7 +359,7 @@ function _plotlyjs_newplot_script(
 	data_js = _json_js(p.data)
 	layout_js = _json_js(p.layout)
 	config_js = _json_js(p.config)
-	frames_js = _json_js(p.frames)
+	frames_js = _json_js(_current_names(p.frames))
 	divid_js = _json_js(divid)
 	purge_js = purge ? "Plotly.purge(div);" : ""
 	autoplay_js = autoplay ? "true" : "false"
@@ -559,7 +559,7 @@ function _write_syncplot_model(path::AbstractString, p::Plot, mathjax = _mathjax
 		write(io, "window.__plotlysupply_model = ")
 		JSON.json(
 			io,
-			p;
+			_with_current_frames(p);
 			allownan = true,
 			bufsize = _SYNCPLOT_MODEL_JSON_BUFFER_BYTES,
 			_PLOTLY_JSON_STYLE...,
@@ -2676,20 +2676,24 @@ end
 # before the call, 0 for a new one.
 function _unmark_annotations!(layout::Layout, (; items, marked, coordinates))
 	now = get(layout.fields, :annotations, nothing)
-	if now === marked && length(now) == length(items) && all(now[i] === item for (i, item) in enumerate(marked))
+	now isa AbstractVector || return Int[]
+	origins = Int[something(_legend_real(_cmn_mapping_get(item, _ANNOTATION_MARK)), 0) for item in now]
+	current = Any[origin == 0 ? item : _unmarked_annotation(item, items[origin]) for (item, origin) in zip(now, origins)]
+	# The call can also have written into the marked list, so its entries are compared.
+	if now === marked && length(current) == length(items) && all(((new, old),) -> new === old, zip(current, items))
 		layout.fields[:annotations] = items
 		return collect(eachindex(coordinates))
 	end
-	now isa AbstractVector || return Int[]
-	origins = Int[something(_legend_real(_cmn_mapping_get(item, _ANNOTATION_MARK)), 0) for item in now]
-	all(iszero, origins) && return origins
-	layout.fields[:annotations] = Any[origin == 0 ? item : _unmarked_annotation(item, items[origin]) for (item, origin) in zip(now, origins)]
+	any(!iszero, origins) && (layout.fields[:annotations] = current)
 	return origins
 end
 
-# (A call inside another one gives the mark of the outer one back.)
+# `before` itself when the call left the annotation alone. (A call inside another one
+# gives the mark of the outer one back.)
 function _unmarked_annotation(item, before)
-	fields = _symbol_dict(item)
+	fields, old = _symbol_dict(item), _symbol_dict(before)
+	length(fields) == length(old) + !haskey(old, _ANNOTATION_MARK) &&
+		all(((key, value),) -> key === _ANNOTATION_MARK || get(fields, key, nothing) === value, old) && return before
 	outer = _cmn_mapping_get(before, _ANNOTATION_MARK)
 	outer === nothing ? delete!(fields, _ANNOTATION_MARK) : (fields[_ANNOTATION_MARK] = outer)
 	return attr(; fields...)
@@ -2735,6 +2739,9 @@ function _take_axis_ticks!(layout::Layout)
 	(_is_layout_mapping(record) && !isempty(record)) || return nothing
 	ticks = Dict{Symbol, Any}()
 	for (key, n) in _symbol_dict(record)
+		axis = get(layout.fields, key, nothing)
+		# An axis read from JSON has String keys, and `Dict(:nticks => 2)` holds numbers only.
+		axis isa AbstractDict && !(axis isa AbstractDict{Symbol, Any}) && (layout.fields[key] = _symbol_dict(axis))
 		fields = _axis_fields(layout, key)
 		(fields === nothing || !isequal(get(fields, :nticks, nothing), n)) && continue
 		fields[:nticks] = nothing
@@ -5780,7 +5787,7 @@ function _expand_staged_alias_roots!(
 			),
 			frames = staged_frames === nothing ?
 				nothing :
-				_json_js(staged_frames),
+				_json_js(_current_names(staged_frames)),
 		) :
 		nothing
 

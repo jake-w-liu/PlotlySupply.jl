@@ -315,8 +315,9 @@ function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
 		labels = _stock_bar_labels(foldl(_cmn_mapping_get, path; init = trace.fields))
 		labels === nothing || push!(trace_updates, (index, Symbol(join(path, "_"), :_ticktext), labels))
 	end
+	stock = _with_current_frames(stock)
 	isempty(layout_updates) && isempty(trace_updates) && return stock
-	stock === p && (stock = Plot(copy(p.data), deepcopy(p.layout), p.frames; config = p.config))
+	stock.layout === p.layout && (stock = Plot(copy(p.data), deepcopy(p.layout), stock.frames; config = p.config))
 	for (name, value) in layout_updates
 		stock.layout[name] = value
 	end
@@ -387,7 +388,24 @@ end
 # plotly.js.
 function _notebook_copy(p::Plot)
 	settled = _settled_commit_copy(p, p.data, p.layout)
-	return _stock_copy(settled === nothing ? p : settled)
+	stock = _stock_copy(settled === nothing ? p : settled)
+	_has_placed_boxes(stock.layout) || return stock
+	size = Dict(zip((:width, :height), _fin_layout_size(stock.layout)))
+	filter!(((name, _),) -> get(stock.layout.fields, name, nothing) === nothing, size)
+	isempty(size) && return stock
+	layout = _clone_layout_for_mutation(stock.layout, IdDict{Any, Any}())
+	merge!(layout.fields, size)
+	return Plot(stock.data, layout, stock.frames; config = stock.config)
+end
+
+# Whether texts, legends or insets stand at an equal-aspect plot. That plot has the
+# computed place only at the computed figure size. A stock plotly.js, which cannot
+# move them with it, therefore gets that size and does not fill the page.
+function _has_placed_boxes(layout::Layout)
+	record = _fin_meta_get(layout, _LT_BOXES_KEY)
+	record isa AbstractDict && !isempty(record) && return true
+	return _fin_meta_get(layout, _FIN_INSET_KEY) !== nothing &&
+		any(((key, axis),) -> _fin_is_axis_key(key) && _fin_field(axis, :scaleanchor) !== nothing, layout.fields)
 end
 
 Base.show(io::IO, ::MIME"application/vnd.plotly.v1+json", p::_GenericTracePlot) =
@@ -896,7 +914,9 @@ end
 # picks ink by the page's colour also when nothing of it shows: on "rgba(0,0,0,0)" the
 # links of a Sankey diagram were white.
 function _clear_page_colour(layout::AbstractDict)
-	template = _lowered_get(_lowered_get(layout, :template, Dict()), :layout, Dict())
+	# plotly.js draws a template given as a name as no template.
+	template = _lowered_get(layout, :template)
+	template = template isa AbstractDict ? something(_lowered_get(template, :layout), Dict()) : Dict()
 	page = something(_lowered_get(layout, :paper_bgcolor), _lowered_get(template, :paper_bgcolor), "white")
 	colour = try
 		_parse_color(page, "savefig")
@@ -1204,7 +1224,7 @@ function _html_figure(p::Plot; background::Union{Nothing,String} = nothing)
 	get!(config, :responsive, true)
 	background === nothing || _apply_export_background!(lowered[:layout], lowered[:data], background)
 	return (divid = string(p.divid), data = lowered[:data], layout = lowered[:layout],
-		frames = lowered[:frames], config = config)
+		frames = _current_names(lowered[:frames]), config = config)
 end
 
 function _html_figure_div(figure)
@@ -3152,13 +3172,7 @@ Base.size(sp::SyncPlot) = size(sp.plot)
 function _add_trace_subplot_kind(trace::GenericTrace)
 	type = get(trace.fields, :type, "scatter")
 	(type isa AbstractString || type isa Symbol) || return nothing
-	return try
-		kind = PlotlyBase.get_subplotkind_from_trace_type(Symbol(type))
-		kind isa AbstractString ? String(kind) : nothing
-	catch err
-		err isa KeyError || rethrow()
-		nothing
-	end
+	return _subplot_kind_of_trace_type(Symbol(type))
 end
 
 # add_trace!(p, trace; row, col) into a cell of another kind (a Cartesian
@@ -3176,7 +3190,7 @@ function _check_add_trace_cell(p::Plot, trace::GenericTrace, row, col)
 	(row isa Integer && col isa Integer) || return nothing
 	checkbounds(Bool, grid, row, col) && isassigned(grid, row, col) && !isempty(grid[row, col]) ||
 		return nothing   # PlotlyBase reports a cell outside the grid
-	cell = grid[row, col][1].subplot_kind
+	cell = _current_subplot_id(grid[row, col][1].subplot_kind)
 	kind = _add_trace_subplot_kind(trace)
 	(kind === nothing || kind == cell) && return nothing
 	throw(ArgumentError(

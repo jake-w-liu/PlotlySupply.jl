@@ -148,10 +148,20 @@ end
     annotate!(c, 2, 100, "A"; row = 1, col = 1)
     plot_heatmap!(c, 1:3, [1, 10, 100], [1 2 3; 4 5 6; 7 8 9]; row = 1, col = 1, yscale = "log", colorbar_title = raw"$u$")
     @test only(a[:y] for a in c.fig.layout[:annotations] if a[:text] == "A") == 2
+    # A call for one cell writes into the list of annotations it finds.
+    annotate!(c, 2, 100, "B"; row = 1, col = 2)
+    update_annotations!(c; row = 1, col = 2, text = "new", font_size = 30)
+    @test [(a[:text], PlotlySupply._cmn_mapping_get(PlotlySupply._cmn_mapping_get(a, :font), :size) == 30) for a in c.fig.layout[:annotations] if a[:text] in ("A", "B", "new")] ==
+        [("A", false), ("new", true)]
     # a number of ticks equal to the one the layout wrote is the user's
     w = plot_scatter(range(1e6, 1.2e6; length = 9), 1:9; width = 200, height = 200)
     own = w.layout[:xaxis][:nticks]
     figsize!(w, 900, 400)
+    @test !haskey(w.layout[:xaxis], :nticks)
+    # also on an axis read from JSON, whose keys are strings
+    w = plot_scatter(range(1e6, 1.2e6; length = 9), 1:9; width = 200, height = 200)
+    w.layout.fields[:xaxis] = Dict{String, Any}(String(key) => value for (key, value) in PlotlySupply._symbol_dict(w.layout.fields[:xaxis]))
+    relayout!(w; title = "t"); figsize!(w, 900, 400)
     @test !haskey(w.layout[:xaxis], :nticks)
     figsize!(w, 200, 200)
     update_xaxes!(w; nticks = own)
