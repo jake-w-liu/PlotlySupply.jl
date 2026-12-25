@@ -540,8 +540,8 @@ savefig(fig, "default.png"; width = 700, height = 500)
   `ArgumentError`.
 - `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts the math fonts of
   [`set_default_mathtext!`](@ref): `Latin-Modern`, `TeX`, `STIX-Web` and
-  `Asana-Math`. `Gyre-Termes` and `Gyre-Pagella` are replaced by `STIX-Web` and
-  `Asana-Math`, with a warning.
+  `Asana-Math`. `Gyre-Termes`, `Gyre-Pagella` and `Neo-Euler` are replaced by `STIX-Web`,
+  `Asana-Math` and `Latin-Modern`, with a warning.
 - New polar plots put the radial tick labels at 22.5° with at most 6 ticks
   (`rlabel_angle` changes the angle).
 

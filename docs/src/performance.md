@@ -16,7 +16,7 @@ side of every export. It starts no window, touches no network and no file, and
 changes no package setting. `ElectronCall` stays lazily loaded: `using
 PlotlySupply` does not start or load the export backend.
 
-| In a fresh process | 2.1.0 | now |
+| In a fresh process | 2.1.0 | 2.2.0 |
 |---|---:|---:|
 | `using PlotlySupply` | 1.02 s | 1.30 s |
 | first `plot_scatter` | 0.37 s | 0.21 s |

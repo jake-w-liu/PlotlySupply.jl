@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 (2026-12-26)
 
 ### Math in labels
 
@@ -281,8 +281,8 @@
 
 - The math fonts are `"Latin-Modern"` (default) and `"TeX"`, both drawn with New
   Computer Modern, `"STIX-Web"` (STIX Two Math) and `"Asana-Math"`.
-  `"Gyre-Termes"` and `"Gyre-Pagella"` are replaced by STIX and Asana with a
-  warning; `"Neo-Euler"` is an `ArgumentError`.
+  `"Gyre-Termes"`, `"Gyre-Pagella"` and `"Neo-Euler"`, which MathJax 4 lacks or draws
+  wrongly, are replaced by STIX, Asana and the default font, with a warning.
 - The plot functions and mutators store a title given as a string as
   `title = attr(text = "T")`, the only form plotly.js 4 reads, and
   `fig.layout[:title_text]` returns the string. A string in your own

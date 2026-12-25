@@ -99,6 +99,8 @@ end
 		set_default_mathtext!()
 	end
 	@test_throws ArgumentError set_default_mathtext!(; font = "Comic")
+	# A retired font is replaced, with a warning.
+	@test (@test_logs (:warn, r"Neo-Euler") PlotlySupply._mathjax_font_name("neo-euler", "font")) == "Latin-Modern"
 end
 
 @testset "a math title stands on the line of a plain one" begin

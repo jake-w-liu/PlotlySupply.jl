@@ -29,8 +29,12 @@ const _MATHJAX_FONT_NAMES = map(first, _MATHJAX_FONTS)
 const _MATHJAX_FONT_DEFAULT = "Latin-Modern"
 const _MATHJAX_FONT_ENV_VAR = "PLOTLYSUPPLY_MATHJAX_SVG_FONT"
 
-# Fonts of MathJax 2 that are drawn with another font of the same typeface.
-const _MATHJAX_FONT_SUCCESSORS = ("Gyre-Termes" => "STIX-Web", "Gyre-Pagella" => "Asana-Math")
+# Fonts of MathJax 2 that are drawn with another font, and why.
+const _MATHJAX_FONT_SUCCESSORS = (
+	"Gyre-Termes" => ("STIX-Web", ", the same typeface, because MathJax $(_MATHJAX_VERSION) misplaces accents with \"Gyre-Termes\""),
+	"Gyre-Pagella" => ("Asana-Math", ", the same typeface, because MathJax $(_MATHJAX_VERSION) misplaces accents with \"Gyre-Pagella\""),
+	"Neo-Euler" => (_MATHJAX_FONT_DEFAULT, ", because MathJax $(_MATHJAX_VERSION) has no version of it"),
+)
 
 # The spelling of a math font name used in this package (names match without
 # regard to case). `who` names the setting in the error for any other name.
@@ -39,17 +43,12 @@ function _mathjax_font_name(name::AbstractString, who::AbstractString)
 	for font in _MATHJAX_FONT_NAMES
 		lowercase(font) == wanted && return font
 	end
-	for (font, successor) in _MATHJAX_FONT_SUCCESSORS
+	for (font, (successor, reason)) in _MATHJAX_FONT_SUCCESSORS
 		lowercase(font) == wanted || continue
-		@warn "$who: the math font \"$font\" is drawn with \"$successor\", the same typeface, because " *
-			"MathJax $(_MATHJAX_VERSION) misplaces accents with \"$font\"." maxlog = 1
+		@warn "$who: the math font \"$font\" is drawn with \"$successor\"$reason." maxlog = 1 _id = Symbol(font)
 		return successor
 	end
 	names = join(_MATHJAX_FONT_NAMES, ", ")
-	wanted == "neo-euler" && throw(ArgumentError(
-		"$who: the math font \"Neo-Euler\" is not available, because MathJax 4 has no " *
-		"version of it; use one of $names.",
-	))
 	throw(ArgumentError("$who: unknown math font $(repr(String(name))); use one of $names."))
 end
 
