@@ -92,7 +92,14 @@
   and what they draw outside their area, such as the labels of small slices.
 - The legend of a pie, a funnel area or a map stands beside or below the chart. It
   had covered part of the chart, and on a tile map in a journal style its markers
-  could be taken for data.
+  could be taken for data. The legend of a ternary plot stands beside the top of the
+  triangle, or outside where it does not fit there.
+- An `:outside_bottom` legend of a polar or ternary plot stands below its labels, and
+  a ternary plot in a journal style fills the page better.
+- A legend stands clear of the bar that `colorbar!` gives coloured map points, and the
+  bars of two such traces stand beside each other.
+- Hovering an empty cell of a heatmap or contour with `colornorm = :log` shows nothing.
+  It showed the value 0.00.
 - An `:outside_right` legend of a 3-D scene or a map no longer lies on the
   colorbar.
 - An export warns about locations of a map that plotly.js does not know (names,
@@ -133,7 +140,10 @@
   the plot.
 - `update_xaxes!`, `relayout!` and the other layout updaters keep titles and
   room settled when they act on a window. A window also gives back the room of a
-  title, an axis or an outside legend that is removed.
+  title, an axis, an outside legend or outside pie labels that are removed.
+- The first Cartesian trace added to a window no longer erases its polar, ternary, Smith
+  or map panels.
+- `set_legend!(fig; ncols = 2)` leaves the legend of a pie as it is, as documented.
 - `relayout!(fig; title = "...")` keeps the font, the position and the room of the
   title. In the journal styles the text was cut at the top of the page.
 - An axis label emptied with `xlabel!(fig, "")` leaves no blank line.
@@ -262,8 +272,10 @@
   Computer Modern, `"STIX-Web"` (STIX Two Math) and `"Asana-Math"`.
   `"Gyre-Termes"` and `"Gyre-Pagella"` are replaced by STIX and Asana with a
   warning; `"Neo-Euler"` is an `ArgumentError`.
-- A title given as a string is stored as `title = attr(text = "T")`, the only
-  form plotly.js 4 reads. `fig.layout[:title_text]` returns the string.
+- The plot functions and mutators store a title given as a string as
+  `title = attr(text = "T")`, the only form plotly.js 4 reads, and
+  `fig.layout[:title_text]` returns the string. A string in your own
+  `Layout(title = "T")` or `relayout!` call is converted when the figure is drawn.
 - TeX size switches have LaTeX's sizes: `\large` is 1.095 and `\Large` 1.2 times
   the normal size (1.2 and 1.44 before).
 - The second y axis of a grid cell (`Spec(secondary_y = true)`) draws no grid

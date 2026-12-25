@@ -30,7 +30,9 @@ update functions applied to a `SyncPlot` (or to a `SubplotFigure` created with
 the Julia figure is left unchanged. `relayout!`, `restyle!`, `update!`,
 `react!(sp, data, layout)`, `addtraces!` and `deletetraces!` leave the figure
 of a window settled, as the PlotlySupply mutators do: its axes fitted to its
-fields, and room for its colorbars and legends at its size.
+fields, and room for its colorbars and legends at its size. `extendtraces!` and
+`prependtraces!` only add the points, which keeps streaming fast: an automatic
+legend or a fitted limit follows with the next mutator call, and in every export.
 
 ```julia
 # fragment: needs an open window

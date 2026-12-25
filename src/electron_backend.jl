@@ -1458,13 +1458,24 @@ _plotlyjs_react_js(data, layout, config) = """
   const links = layout => JSON.stringify(Object.keys(layout || {}).sort().map(key => [key, layout[key]])
     .filter(([key, axis]) => /^[xy]axis/.test(key) && axis && axis.scaleanchor)
     .map(([key, axis]) => [key, axis.scaleanchor, axis.scaleratio, axis.constrain]));
-  if (links(div.layout) !== links(figure[1])) {
+  const anew = async (...figure) => {
     const frames = ((div._transitionData || {})._frames || []).slice();
     await Plotly.newPlot(div, ...figure);
     if (frames.length > 0) await Plotly.addFrames(div, frames);
+  };
+  if (links(div.layout) !== links(figure[1])) {
+    await anew(...figure);
   } else {
 $(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
+    // The margin a pie once needed for outside labels goes with those labels.
+    const pushed = (div._fullLayout || {})._pushmargin || {};
+    Object.keys(pushed).filter(id => /^pie[.].*[.]automargin/.test(id)).forEach(id => delete pushed[id]);
+    // Plotly.react erases the other panels (polar, geo, ...) when the first trace on x and
+    // y axes joins them: that figure is drawn anew.
+    const drawn = kind => !!(div._fullLayout && div._fullLayout._has && div._fullLayout._has(kind));
+    const layout = div._fullLayout && !drawn("cartesian") ? structuredClone(figure[1]) : null;
     await Plotly.react(div, ...figure);
+    if (layout && drawn("cartesian")) await anew(figure[0], layout, figure[2]);
   }"""
 
 function _plotlyjs_refresh_script(

@@ -395,6 +395,29 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		narrow = width()
 		set_legend!(sf; showlegend = false)
 		@test width() > narrow + 0.02
+		# the place does not depend on the room it took itself, and `ncols` is not for slices
+		f = with_style(pie, :ieee)
+		place = copy(lg(f))
+		foreach(_ -> PS._finalize_figure!(f), 1:3)
+		@test lg(f) == place
+		set_legend!(f; ncols = 2)
+		@test get(lg(f), :orientation, "v") == "v"
+	end
+	@testset "legends of ternary and polar plots and of coloured map points" begin
+		labels = ["g.xtick text", "g.ytick text", "g.ztick text", "g.angularaxistick text", ".atitle", ".btitle", ".ctitle", "g.colorbar"]
+		clear(f) = (boxes = _svg_boxes(f, [_LEGENDS; labels])[1];
+			!any(_overlap(only(boxes[_LEGENDS]), b) for name in labels for b in boxes[name]))
+		soil() = (f = plot_ternary([0.6, 0.2], [0.3, 0.5], [0.1, 0.3]; alabel = "Sand", blabel = "Silt", clabel = "Clay", legend = "signal A");
+			plot_ternary!(f, [0.5, 0.3], [0.3, 0.4], [0.2, 0.3]; legend = "measured data"); f)
+		disc() = plot_scatterpolar(0:30:330, 1:12; legend = "measured data")
+		for style in (:default, :nature)
+			@test clear(with_style(soil, style))
+			@test all(f -> clear(set_legend!(with_style(f, style); position = :outside_bottom)), (soil, disc))
+		end
+		@test corner(soil()) == ("right", "top")        # free beside the top of the triangle
+		stations = with_style(() -> plot_scattergeo([2.35, 13.4], [48.86, 52.52]; color = [1.0, 2], scope = "europe", legend = "stations"), :ieee)
+		colorbar!(stations; title = "Ozone")
+		@test clear(stations)
 	end
 	@testset "the default legend keeps off the data" begin
 		sf = subplots(1, 2; sync = false)

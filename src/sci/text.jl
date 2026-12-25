@@ -1291,7 +1291,7 @@ function _legend_options(
 end
 
 """
-	_legend_layout_ext(opts; span = 1.0)::Dict{Symbol,Any}
+	_legend_layout_ext(p, legend_id, opts; span = 1.0)::Dict{Symbol,Any}
 
 Legend fields of the F15/A3 keywords (validated by `_legend_options`):
 `orientation` (explicit, or "h" when `ncols > 0`), `entrywidth` +
@@ -1302,12 +1302,13 @@ the existing `title`/`font`. `ncols` itself is laid out by
 [`_legend_apply_columns!`](@ref) (legend groups, one per column), which needs
 the entries; `span` is accepted for the callers' convenience and unused.
 """
-function _legend_layout_ext(opts; span::Real = 1.0)
+function _legend_layout_ext(p::Plot, legend_id::AbstractString, opts; span::Real = 1.0)
 	ext = Dict{Symbol, Any}()
 	if opts.orientation !== nothing
 		ext[:orientation] = opts.orientation
 	elseif opts.ncols > 1
-		ext[:orientation] = "h"
+		# Entries of slices are not laid out in columns: such a legend stays as it is.
+		_legend_lists_slices(p, legend_id) || (ext[:orientation] = "h")
 	elseif opts.ncols == 1
 		ext[:orientation] = "v"  # one column: plotly's vertical legend
 	end
@@ -1486,31 +1487,48 @@ end
 
 # Width over height of the chart legend `legend_id` belongs to when that chart
 # is drawn as large as its plot area of `w` x `h` px allows, so that a legend
-# inside would cover it: 1 for a pie, a funnel area or a Smith chart, the shape
-# of an outline map, and the plot area's own for a tile map, which fills it.
-# `nothing` for every other legend.
+# inside would cover it: 1 for a pie, a funnel area or a Smith chart, that of the
+# triangle of a ternary plot, the shape of an outline map, and the plot area's own for
+# a tile map, which fills it. `nothing` for every other legend.
 function _legend_chart_aspect(p::Plot, legend_id::AbstractString, w::Real, h::Real)
 	_legend_lists_slices(p, legend_id) && return 1.0
 	chart = nothing
 	for trace in p.data
 		(trace isa GenericTrace && _legend_trace_legend_id(trace) == legend_id) || continue
 		kind = _subplot_kind_of_trace_type(Symbol(get(trace.fields, :type, "scatter")))
-		kind in ("geo", "map", "smith") || return nothing
+		kind in ("geo", "map", "smith", "ternary") || return nothing
 		key = string(get(trace.fields, kind == "geo" ? :geo : :subplot, kind))
 		(chart === nothing || chart == key) || return nothing
 		chart = key
 	end
 	chart === nothing && return nothing
 	return startswith(chart, "geo") ? _geo_aspect(get(p.layout.fields, Symbol(chart), nothing)) :
-		startswith(chart, "map") ? w / h : 1.0
+		startswith(chart, "map") ? w / h : startswith(chart, "ternary") ? 2 / sqrt(3) : 1.0
 end
 
-# Where the legend of such a chart goes in a plot area of `w` x `h` px: right
+# Whether the legend box of `size` px fits beside the top corner of the triangle of a
+# ternary plot in a plot area of `w` x `h` px, clear of the tick labels on its edge.
+function _legend_beside_triangle(p::Plot, legend_id::AbstractString, w::Real, h::Real, size)
+	index = findfirst(t -> t isa GenericTrace && _legend_trace_legend_id(t) == legend_id, p.data)
+	(index !== nothing && get(p.data[index].fields, :type, nothing) == "scatterternary") || return false
+	key = Symbol(string(get(p.data[index].fields, :subplot, "ternary")))
+	lookup(k) = get(p.layout.fields, k, nothing)
+	tick = _fin_domain_tick_font(lookup, (key,), _tight_root_font_size(lookup))
+	inset = _DEFAULT_LEGEND_INSET[]
+	high = min(h, w * sqrt(3) / 2)
+	down = inset[2] * h + size[2] + tick - (h - high) / 2
+	edge = w / 2 + clamp(down, 0.0, high) / sqrt(3) + _text_extent("0.8", tick)[1] + _ROOM_LABEL_PAD
+	return edge + _ROOM_GAP <= w * (1 - inset[1]) - size[1]
+end
+
+# Where the legend of such a chart goes in a plot area of `w` x `h` px: beside the top
+# corner of a triangle when it fits there; else right
 # of the chart as a column of `size` px, or below it when that leaves the
 # larger chart: as one row, else (a row wider than the plot area) as `below` px
 # of rows.
 function _legend_chart_side(p::Plot, legend_id::AbstractString, w::Real, h::Real, size, aspect::Real;
 		before::Integer = 0, below::Real = size[2])
+	_legend_beside_triangle(p, legend_id, w, h, size) && return :topright
 	_legend_row_width(p, legend_id, before) <= w &&
 		(below = _legend_box_size(p, legend_id; before = before, orientation = "h", wrap = Inf)[2])
 	beside = min(w - size[1] - _ROOM_GAP, aspect * h)

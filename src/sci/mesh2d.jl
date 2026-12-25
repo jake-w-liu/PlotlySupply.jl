@@ -314,6 +314,7 @@ end
 
 # Explicit polygons: `px[i]`, `py[i]` are the vertex coordinates of polygon i.
 function _mesh2d_rings_from_polygons(px::AbstractVector, py::AbstractVector, who::AbstractString)
+	px, py = _one_based(px), _one_based(py)
 	length(px) == length(py) || throw(ArgumentError(
 		"$(who): `px` has $(length(px)) polygons but `py` has $(length(py)).",
 	))
@@ -1455,6 +1456,7 @@ function _mesh2d_draw_cells!(
 			"$(who): `color` is the fill of a uniform-colour mesh; with `values` the " *
 			"colours come from `colorscale` (drop `color` or `values`).",
 		))
+		values = _one_based(values)
 		_mesh2d_check_values(values, ncells, who, "cells")
 		cm = _mesh2d_colour(
 			fig,
@@ -2474,6 +2476,7 @@ function _mesh2d_tripcolor_impl!(
 	_mesh2d_tri_check_log(tri, xtype, ytype, who)
 	nnodes = length(tri.x)
 	(values isa AbstractVector) || throw(ArgumentError("$(who): `values` must be a vector; got $(typeof(values))."))
+	values = _one_based(values)
 	at = if values_at === :auto
 		length(values) == nnodes ? :nodes :
 		length(values) == tri.ntri ? :cells :
@@ -2531,7 +2534,6 @@ function _mesh2d_tripcolor_impl!(
 		_mesh2d_tri_drawn(tri, i) || continue
 		used[tri.indices[3i - 2]] = used[tri.indices[3i - 1]] = used[tri.indices[3i]] = true
 	end
-	values = _one_based(values)
 	used_values = Any[used[i] ? values[i] : NaN for i in 1:nnodes]
 	cm = _mesh2d_colour(
 		fig, target, used_values;

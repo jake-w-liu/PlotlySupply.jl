@@ -248,6 +248,21 @@ end
 	end
 end
 
+@testset "a window keeps its panels, and no margin of labels that are gone" begin
+	drawn(sp) = PlotlySupply._ec_run(PlotlySupply._syncplot_backend(sp), sp.window, "(function (d) { return JSON.stringify([d._fullLayout._size," *
+		" d.querySelectorAll('.polarsublayer path').length]); })(document.getElementById($(PlotlySupply._json_js(sp.divid))))")
+	specs = [Spec(kind = "polar") Spec()]
+	panels() = (sf = subplots(1, 2; specs, show = false); plot_scatterpolar!(sf, 0:30:330, 1:12; row = 1, col = 1); sf.fig)
+	pie() = with_style(() -> to_syncplot(plot_pie([96, 1, 1, 1, 1]; labels = ["a", "b", "c", "d", "e"], width = 300, height = 300); show = false), :publication)
+	for (figure, update!) in ((panels, sp -> addtraces!(sp, scatter(x = 1:3, y = 1:3))), (pie, sp -> restyle!(sp, 1; values = [[1, 1, 1, 1, 1]])))
+		sp = figure()
+		update!(sp)
+		fresh = to_syncplot(deepcopy(sp.plot); show = false)
+		@test drawn(sp) == drawn(fresh)
+		close(sp); close(fresh)
+	end
+end
+
 @testset "a window redraws the margins and equal axes that a call changes" begin
 	place(sp) = PlotlySupply._ec_run(PlotlySupply._syncplot_backend(sp), sp.window,
 		"(function (f) { return JSON.stringify([f._size, f.xaxis.domain, f.yaxis.range]); })(document.getElementById($(PlotlySupply._json_js(sp.divid)))._fullLayout)")

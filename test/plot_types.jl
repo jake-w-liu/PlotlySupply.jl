@@ -489,7 +489,8 @@ Base.similar(::Type{A}, inds::Tuple{I, Vararg{I}}) where {A <: Array, I <: Base.
     for (plot, args) in ((plot_scatter, (_PT_X, _PT_X)), (plot_bar, (_PT_X, _PT_X)), (plot_box, (_PT_X,)), (plot_pie, (_PT_Y,)),
         (plot_heatmap, (_PT_X, _PT_Y, _PT_U)), (plot_contour, (_PT_X, _PT_Y, _PT_U)), (plot_streamlines, (_PT_X, _PT_Y, _PT_U, V)),
         (plot_pcolormesh, (_PT_X, _PT_Y, C)), (plot_tripcolor, (_PT_TX, _PT_TY, _PT_TRI, _PT_TX)), (plot_triplot, (_PT_TX, _PT_TY, _PT_TRI)),
-        (plot_segments3d, (_PT_TX, _PT_TY, _PT_TX, _PT_TRI[:, 1:2])))
+        (plot_segments3d, (_PT_TX, _PT_TY, _PT_TX, _PT_TRI[:, 1:2])), (plot_tripcolor, (_PT_TX, _PT_TY, _PT_TRI, _PT_TX[1:4])),
+        (plot_polygons, ([[0, 1, 1], [2, 3, 3]], [[0, 0, 1], [0, 0, 1]], [1.0, 2])), (plot_violin, ([_PT_X, _PT_X],)))
         @test wire(plot(map(_ZeroBased, args)...)) == wire(plot(args...))
     end
 end

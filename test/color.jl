@@ -109,6 +109,7 @@ end
 	raw = [1e-3 1e2; 1.0 10.0]
 	lg = plot_heatmap(raw; colornorm = :log)
 	@test _c_trace(lg)[:z] == [-3.0 0.0; 2.0 1.0] && _c_trace(lg)[:customdata] == raw
+	@test _c_trace(lg)[:hoverongaps] == false        # an empty cell shows no "0.00"
 	@test _c_bar(lg)[:tickvals] == -3.0:2.0
 	@test _c_bar(lg)[:ticktext][[1, 4, 6]] == ["10<sup>−3</sup>", "1", "10<sup>2</sup>"]
 	clipped = plot_heatmap([1e-3 1e2; 1.0 0.0]; colornorm = :log, crange = (1e-2, 1e2))

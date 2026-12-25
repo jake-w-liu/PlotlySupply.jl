@@ -5980,7 +5980,7 @@ function _room_ternary_own!(plan::_RoomPlan, area)
 	corner = _fin_ternary_corners(get(plan.layout.fields, area.key, nothing), plan.font)
 	line = _fin_outside_label_room(key -> get(plan.layout.fields, key, nothing), (area.key,), plan.font).line
 	area.own[:left], area.own[:right] = max(line, corner[:l]), max(line, corner[:r])
-	area.own[:top], area.own[:bottom] = line + corner[:t], line + corner[:b]
+	area.own[:top], area.own[:bottom] = max(line, corner[:t]), max(line, corner[:b])
 	return area
 end
 
@@ -9016,24 +9016,30 @@ function _fin_outside_label_room(lookup, keys, root::Float64)
 	return (line = line, beside = max(line, ceil(widest + 8)))
 end
 
-# Px of the corner titles of the ternary subplot `ternary` beyond the triangle and
-# its tick labels: the a title above the top corner, the b and c titles below the
-# bottom corners, centred on them. Without a title text plotly.js draws "Component
-# A/B/C" (ternary/layout_defaults.js).
+# Px the corner titles of the ternary subplot `ternary` reach beyond the triangle: the a
+# title above the top corner, the b and c titles below the bottom corners, centred beside
+# them. Without a title text plotly.js draws "Component A/B/C" (ternary/layout_defaults.js).
 function _fin_ternary_corners(ternary, root::Float64)
 	corner = Dict(:l => 0.0, :r => 0.0, :b => 0.0, :t => 0.0)
-	# plotly.js moves the bottom titles outward by the b tick labels (ternary.js, `bpad`).
-	baxis = _cmn_mapping_get(ternary, :baxis)
-	out = 3.0 + (_cmn_mapping_get(baxis, :showticklabels) === false ? 0.0 : _fin_mapping_font_size(baxis, :tickfont, root)) +
-		(_fin_string(_cmn_mapping_get(baxis, :ticks)) == "outside" ? something(_lt_real(_cmn_mapping_get(baxis, :ticklen)), 5.0) : 0.0)
-	for (name, below, beside) in ((:aaxis, :t, nothing), (:baxis, :b, :l), (:caxis, :b, :r))
+	# How far plotly.js moves the titles away from the corners (ternary.js, `apad`, `bpad`).
+	tick(name, share) = (axis = _cmn_mapping_get(ternary, name);
+		_cmn_mapping_get(axis, :showticklabels) === false ? 0.0 : share * _fin_mapping_font_size(axis, :tickfont, root))
+	ticks(name) = (axis = _cmn_mapping_get(ternary, name);
+		_fin_string(_cmn_mapping_get(axis, :ticks)) == "outside" ? something(_lt_real(_cmn_mapping_get(axis, :ticklen)), 5.0) : 0.0)
+	above = max(tick(:aaxis, 0.5), tick(:caxis, 0.75) + 0.87 * ticks(:caxis))
+	out = 3.0 + tick(:baxis, 1.0) + ticks(:baxis)
+	for (name, vertical, beside) in ((:aaxis, :t, nothing), (:baxis, :b, :l), (:caxis, :b, :r))
 		title = _cmn_mapping_get(_cmn_mapping_get(ternary, name), :title)
 		text = title isa AbstractString ? title : _cmn_mapping_get(title, :text)
 		text === nothing && (text = "Component " * uppercase(String(name)[1:1]))
 		(text isa AbstractString && !isempty(text)) || continue
 		size = _fin_mapping_font_size(title, :font, _plotly_big_font(root))
-		corner[below] = max(corner[below], ceil(_FIN_LINE_EM * size + 4))
-		beside === nothing || (corner[beside] = max(corner[beside], ceil(_text_extent(text, size)[1] / 2 + out + 4)))
+		wide, high = _text_extent(text, size)
+		# The baseline of the a title is a third of its font above `above`, that of the
+		# others 0.83 of it below `out`; a line reaches 0.95 above and 0.45 below it.
+		reach = vertical === :t ? above + (1 / 3 + 0.95) * size : out + (0.83 + 0.45) * size
+		corner[vertical] = max(corner[vertical], ceil(reach + max(high - _FIN_LINE_EM * size, 0.0) + 2))
+		beside === nothing || (corner[beside] = max(corner[beside], ceil(wide / 2 + out + 4)))
 	end
 	return corner
 end
@@ -9086,8 +9092,8 @@ function _fin_domain_margin_needs(p::Plot, height::Float64,
 	end
 	cap = _TIGHT_MAX_MARGIN_FRACTION * height
 	for (side, room) in ((:l, max(labels.beside, corner[:l])), (:r, max(labels.beside, corner[:r])),
-			(:b, labels.line + corner[:b]),
-			(:t, labels.line + corner[:t] + (title_room > 0 ? title_room + 4 : 0)))
+			(:b, max(labels.line, corner[:b])),
+			(:t, max(labels.line, corner[:t]) + (title_room > 0 ? title_room + 4 : 0)))
 		out[side] = min(room, cap)
 	end
 	base = _fin_margins_base(p.layout)

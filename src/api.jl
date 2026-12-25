@@ -2849,7 +2849,7 @@ function _apply_subplot_legends!(
 			placement = placement,
 			colors = colors,
 			ext = ext_opts === nothing ? nothing :
-				_legend_layout_ext(ext_opts; span = xdom[2] - xdom[1]),
+				_legend_layout_ext(p, legend_id, ext_opts; span = xdom[2] - xdom[1]),
 			replace_placement = replace_placement || reassigned,
 			replace_colors = replace_colors || reassigned,
 			fresh = fresh,
@@ -3121,7 +3121,7 @@ function _legend_apply_plot!(fig, opts; traces::Bool)
 		:legend;
 		placement = placement,
 		colors = _legend_call_colors(opts, _legend_default_colors(p), exists),
-		ext = _legend_layout_ext(opts),
+		ext = _legend_layout_ext(p, "legend", opts),
 		replace_placement = true,
 		replace_colors = true,
 	)
@@ -3430,7 +3430,7 @@ function _legend_set_figure_mode!(sf::SubplotFigure, p::Plot, opts)
 		fresh = was_per,
 		xanchor = opts.xanchor,
 		yanchor = opts.yanchor,
-		ext = _legend_layout_ext(opts),
+		ext = _legend_layout_ext(p, "legend", opts),
 		explicit = true,
 	)
 	opts.dedupe && _legend_dedupe!(p; legend_ids = ("legend",))
@@ -3468,7 +3468,7 @@ function _legend_set_figure_entry_legend!(sf::SubplotFigure, p::Plot, opts)
 			yanchor = opts.yanchor,
 		),
 		colors = _legend_call_colors(opts, defaults, exists),
-		ext = _legend_layout_ext(opts),
+		ext = _legend_layout_ext(p, _FIGURE_LEGEND_ID, opts),
 		replace_placement = true,
 		replace_colors = true,
 	)
@@ -3543,7 +3543,7 @@ function _legend_set_cell!(sf::SubplotFigure, p::Plot, opts, row, col)
 			yanchor = opts.yanchor,
 		),
 		colors = _legend_call_colors(opts, defaults, true),
-		ext = _legend_layout_ext(opts; span = target.xdomain[2] - target.xdomain[1]),
+		ext = _legend_layout_ext(p, legend_id, opts; span = target.xdomain[2] - target.xdomain[1]),
 		replace_placement = true,
 		replace_colors = true,
 	)
@@ -9724,6 +9724,7 @@ function _stats_series_lists(
 	# ArgumentError (pointing at `collect(eachcol(A))`), not a MethodError.
 	_scat_require_vector(values, who, Symbol(value_name))
 	positions === nothing || _scat_require_vector(positions, who, Symbol(position_name))
+	values, positions = _one_based(values), _one_based(positions)
 	values_nested = _is_nested_series(values)
 	positions_nested = positions !== nothing && _is_nested_series(positions)
 	if positions_nested
@@ -13120,7 +13121,9 @@ function _scat_legend_figure_px(layout)
 	margin = get(layout.fields, :margin, nothing)
 	side(name) = begin
 		value = _cmn_mapping_get(margin, name)
-		value isa Real && !(value isa Bool) && value >= 0 ? Float64(value) :
+		# (Without what the layout engine raised it by, for the legend itself among others:
+		# a legend beside a pie made the plot so narrow that it went below, and back.)
+		value isa Real && !(value isa Bool) && value >= 0 ? min(Float64(value), _fin_unraised_margin(layout, name)) :
 			Float64(getfield(_SCAT_LEGEND_MARGIN_PX, name))
 	end
 	return max(width - side(:l) - side(:r), 50.0), max(height - side(:t) - side(:b), 50.0)
@@ -16281,6 +16284,8 @@ function _field2d_color_trace_fields!(fields::AbstractDict, color)
 	if color.customdata !== nothing
 		fields[:customdata] = color.customdata
 		fields[:hovertemplate] = _FIELD2D_LOG_HOVERTEMPLATE
+		# An empty cell has no value to show; the template would write "0.00".
+		fields[:hoverongaps] = false
 	end
 	return fields
 end
@@ -17985,7 +17990,7 @@ function _contour_add!(
 				color.customdata === nothing ||
 					(fields[:customdata] = color.customdata)
 				color.customdata === nothing ||
-					(fields[:hovertemplate] = _FIELD2D_LOG_HOVERTEMPLATE)
+					merge!(fields, Dict(:hovertemplate => _FIELD2D_LOG_HOVERTEMPLATE, :hoverongaps => false))
 			else
 				fields[:hoverinfo] = "skip"
 			end
@@ -26699,6 +26704,7 @@ function plot_ternary(
 		fontsize = fontsize,
 		apply_template = true,
 	)
+	_scat_place_legend!(fig, :none)
 	# The margins its decorations need (finalize.jl, vm-17/vm-18/style-07): settled when built.
 	_finalize_figure!(fig)
 	return _extended_maybe_show(fig, show, width, height, title)
@@ -26754,6 +26760,7 @@ function plot_ternary!(
 	title_text = _extended_label(title, who, "title")
 	_extended_validate_sizes(who; width = width, height = height, fontsize = fontsize)
 	_check_plot_subplot_kind(fig, :ternary, who)
+	legend_state = _scat_legend_state(fig)
 	push!(_plot_data(fig), trace)
 	_apply_style_trace_defaults!(fig, length(_plot_data(fig)); explicit = (:mode,))
 	_apply_ternary_labels!(fig; corner...)
@@ -26766,6 +26773,7 @@ function plot_ternary!(
 		fontsize = fontsize,
 		apply_template = false,
 	)
+	_scat_place_legend!(fig, legend_state)
 	_refresh!(fig)
 	return nothing
 end

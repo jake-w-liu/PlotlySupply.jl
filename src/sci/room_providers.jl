@@ -814,9 +814,11 @@ end
 # bottom edge of the figure, where the captions are.
 function _lt_caption_decorations!(out, plan)
 	items = get(plan.layout.fields, :annotations, nothing)
-	items isa AbstractVector || return out
+	# (plotly.js keeps a legend clear of the labels of x axes, but not of those around
+	# a disc or triangle.)
+	items isa AbstractVector || any(key -> occursin(_FIN_LABELS_OUTSIDE, String(key)), plan.area_order) || return out
 	top = -Inf
-	for item in items
+	for item in something(items, ())
 		spec = _figure_annotation_spec(item)
 		(spec === nothing || spec.fy === nothing) && continue
 		_cmn_mapping_get(item, :showarrow) === false || continue

@@ -273,7 +273,10 @@ function _cbar_slot(trace, index::Int)
 		axis = _cbar_coloraxis_ref(_cmn_mapping_get(mapping, :coloraxis))
 		(axis !== nothing || _cbar_has_numbers(_cmn_mapping_get(mapping, :color))) ||
 			continue
-		shows = axis === nothing && _cmn_mapping_get(mapping, :showscale) === true
+		# plotly.js shows a bar that is described, unless it is told not to.
+		shown = _cmn_mapping_get(mapping, :showscale)
+		shows = axis === nothing && (shown === true ||
+			(shown === nothing && _is_layout_mapping(_cmn_mapping_get(mapping, :colorbar))))
 		return _CbarSlot(index, container, axis, shows)
 	end
 	return nothing
