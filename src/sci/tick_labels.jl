@@ -39,7 +39,7 @@ function _fin_find_tick_data(layout::Layout, key::Symbol, accs::_FinAxes)
 	end::_FinTickData
 end
 
-_fin_sampled(values) = @view values[unique([1:cld(length(values), _FIN_TICK_SAMPLES):length(values); length(values)])]
+_fin_sampled(values) = @view values[unique([firstindex(values):cld(length(values), _FIN_TICK_SAMPLES):lastindex(values); lastindex(values)])]
 
 function _fin_read_tick_data(layout::Layout, members, islog::Bool, p::Plot)
 	letter = Symbol(String(first(members))[1])

@@ -33,7 +33,7 @@ Bar options:
   plotly.js, gives the whole figure the gap of its histograms).
 - On a logarithmic value axis, bars keep plotly's base 0 and grow from the
   axis bottom (the lower range limit), as in matplotlib. Set `yrange`/`xrange`
-  for comparisons, or pass `base`.
+  for comparisons, or pass `base` (a bar then ends at `base` plus its height).
 - `secondary_y = true` works on `plot_bar!`, `plot_histogram!`, `plot_box!`,
   `plot_violin!` and `plot_histogram2d!` for a `Plot` or `SyncPlot`; the
   y-axis keywords then address the twin. Bars on a twin are positioned

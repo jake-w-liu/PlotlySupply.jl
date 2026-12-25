@@ -167,6 +167,20 @@ end
     @test place(moved) == ("right", "bottom")                       # the user's position stays
 end
 
+@testset "equal aspect by default yields on unlike axes" begin
+    linked(f) = _pt_has(_pt_plot(f).layout, :yaxis, :scaleanchor)
+    x, y, u = [1.0, 10.0, 100.0], [1.0, 3.0, 1.0], [1.0, 1.0, 0.0]
+    @test linked(plot_quiver(x, y, u, u)) && !linked(plot_quiver(x, y, u, u; xscale = "log"))
+    _pt_errors((() -> plot_quiver(x, y, u, u; xscale = "log", equalar = true), "same type"),
+        (() -> plot_polygons([x], [y]; equalar = 3), "true or false"))
+    for add! in (f -> plot_quiver!(f, x, y, u, u), f -> plot_polygons!(f, [x], [y]), f -> plot_triplot!(f, x, y, [1 2 3]),
+        f -> plot_tripcolor!(f, x, y, [1 2 3], [1.0]), f -> plot_tricontour!(f, x, y, [1 2 3], y)), scale in ("", "log")
+        f = plot_scatter(x, y; xscale = scale); add!(f)
+        sf = subplots(1, 2; sync = false); plot_scatter!(sf, x, y; row = 1, col = 1, xscale = scale); add!(sf)
+        @test (linked(f), linked(sf.fig)) == (isempty(scale), isempty(scale))
+    end
+end
+
 @testset "stem and area" begin
     f = plot_stem(1:3, [1.0, -2.0, 3.0]; baseline = -0.5, color = "crimson", legend = "s")
     heads, stems = _stem_parts(f)
@@ -455,6 +469,25 @@ _pt_bar(fig) = _lookup(only(t for t in fig.data if get(t.fields, :x, nothing) ==
             (() -> plot_polygons(x, y, cells, [1.0]), "`values` has 1 entries for 2 cells"),
             (() -> plot_polygons(x, y, zeros(Int, 0, 0)), "0x0 matrix"),
             (() -> plot_pcolormesh(X, Y, ones(3, 3)), "one value per cell"))
+end
+
+# An array whose indices start at 0, as an `OffsetArray` may have.
+struct _ZeroBased{T, N} <: AbstractArray{T, N}
+    parent::Array{T, N}
+end
+Base.size(a::_ZeroBased) = size(a.parent)
+Base.axes(a::_ZeroBased) = map(n -> Base.IdentityUnitRange(0:(n - 1)), size(a.parent))
+Base.getindex(a::_ZeroBased{T, N}, i::Vararg{Int, N}) where {T, N} = a.parent[(i .+ 1)...]
+
+@testset "arrays whose indices start elsewhere" begin
+    wire(f) = replace(PlotlySupply.PlotlyBase.JSON.json(_pt_wire(_pt_plot(f))), r"\"uid\":\"[^\"]*\"" => "")
+    V, C = _PT_U ./ 9, rand(3, 2)
+    for (plot, args) in ((plot_scatter, (_PT_X, _PT_X)), (plot_bar, (_PT_X, _PT_X)), (plot_box, (_PT_X,)), (plot_pie, (_PT_Y,)),
+        (plot_heatmap, (_PT_X, _PT_Y, _PT_U)), (plot_contour, (_PT_X, _PT_Y, _PT_U)), (plot_streamlines, (_PT_X, _PT_Y, _PT_U, V)),
+        (plot_pcolormesh, (_PT_X, _PT_Y, C)), (plot_tripcolor, (_PT_TX, _PT_TY, _PT_TRI, _PT_TX)), (plot_triplot, (_PT_TX, _PT_TY, _PT_TRI)),
+        (plot_segments3d, (_PT_TX, _PT_TY, _PT_TX, _PT_TRI[:, 1:2])))
+        @test wire(plot(map(_ZeroBased, args)...)) == wire(plot(args...))
+    end
 end
 
 @testset "triangle meshes: tripcolor, triplot, tricontour" begin

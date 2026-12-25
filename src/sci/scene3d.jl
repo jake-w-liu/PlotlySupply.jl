@@ -6755,6 +6755,7 @@ end
 # One scatter3d trace drawing the segments `(a, b)` (1-based vertex indices)
 # of the vertex lists `x`, `y`, `z`, separated by `_GAP`.
 function _s3_segment_trace(x, y, z, edges; line, legend::AbstractString = "", hover::Bool = true)
+	x, y, z = map(_one_based, (x, y, z))
 	n = length(edges)
 	sx = Vector{Union{Nothing, Float64}}(undef, 3n)
 	sy = similar(sx)
@@ -7760,7 +7761,7 @@ function _s3_polygons3d_traces(
 			ti[t] = ids[1] - 1
 			tj[t] = ids[m] - 1
 			tk[t] = ids[m + 1] - 1
-			intensity === nothing || (intensity[t] = Float64(face_values[f]))
+			intensity === nothing || (intensity[t] = Float64(face_values[begin + f - 1]))
 		end
 	end
 	fields = Dict{Symbol, Any}(:x => x, :y => y, :z => z, :i => ti, :j => tj, :k => tk)
@@ -8136,6 +8137,7 @@ function _s3_indexed_segments(x, y, z, edges, who::AbstractString)
 		_s3_real_elements(values, who, name)
 	end
 	n = _s3_check_lengths(who, "x" => x, "y" => y, "z" => z)
+	x, y, z, edges = map(_one_based, (x, y, z, edges))
 	size(edges, 2) == 2 || throw(ArgumentError(
 		"$(who): `edges` must be an ne×2 matrix of 1-based vertex indices; got $(join(size(edges), "×")).",
 	))

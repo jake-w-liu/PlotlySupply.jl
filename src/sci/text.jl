@@ -1455,11 +1455,11 @@ function _pie_slices(trace::GenericTrace)
 	position = Dict{String, Int}()
 	positive = values === nothing
 	for i in 1:n
-		value = values === nothing ? 1.0 : values[i]
+		value = values === nothing ? 1.0 : values[begin + i - 1]
 		value isa AbstractString && (value = _scat_legend_numeric_string(value))
 		_fin_isfinite_real(value) || continue
 		positive |= value > 0
-		label = labels !== nothing ? labels[i] : (step === nothing || step == 0) ? nothing : start + (i - 1) * step
+		label = labels !== nothing ? labels[begin + i - 1] : (step === nothing || step == 0) ? nothing : start + (i - 1) * step
 		text = (label === nothing || label === missing || label == "") ? string(i - 1) : _scat_legend_category_name(label)
 		k = get!(position, text, length(slices) + 1)
 		k > length(slices) ? push!(slices, text => value) : (slices[k] = text => slices[k].second + value)

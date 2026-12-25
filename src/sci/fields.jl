@@ -493,7 +493,7 @@ function _stream_axis(v, who::AbstractString, name::AbstractString, log_axis::Bo
 	length(v) >= 2 || throw(ArgumentError(
 		"$(who): `$(name)` needs at least 2 grid points; got $(length(v)).",
 	))
-	out = Float64[Float64(value) for value in v]
+	out = Float64[Float64(value) for value in _one_based(v)]
 	all(i -> out[i] < out[i + 1], 1:(length(out) - 1)) || throw(ArgumentError(
 		"$(who): `$(name)` must be strictly increasing.",
 	))
@@ -1022,8 +1022,8 @@ function _streamlines_traces(
 
 	xs = _stream_axis(x, who, "x", xlog)
 	ys = _stream_axis(y, who, "y", ylog)
-	Uf = _field2d_matrix(U, who, "U")
-	Vf = _field2d_matrix(V, who, "V")
+	Uf = _one_based(_field2d_matrix(U, who, "U"))
+	Vf = _one_based(_field2d_matrix(V, who, "V"))
 	_field2d_check_shape(xs, ys, Uf, who; allow_edges = false)
 	size(Vf) == size(Uf) || throw(ArgumentError(
 		"$(who): U and V must have the same size (length(x), length(y)) = " *

@@ -442,8 +442,8 @@ surround. Error bands: `plot_band(x, y .- e, y .+ e)`.
   `:decades`/`:auto`).
 
 A band takes none of the active [`PlotStyle`](@ref)'s per-trace defaults (its
-outline is the `linewidth` keyword). A legend created on a figure holding a
-band stays at the default corner.
+outline is the `linewidth` keyword). The legend takes the first corner or edge
+that the bands leave free, as for [`plot_scatter`](@ref).
 
 #### Example
 

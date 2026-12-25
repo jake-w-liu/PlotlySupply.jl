@@ -8836,7 +8836,7 @@ function _field2d_subplot!(
 	col::Union{Nothing, Integer} = nothing,
 	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
-	equalar::Bool = false,
+	equalar::Union{Nothing, Bool} = false,
 	kwargs...,
 )
 	who = String(get(kwargs, :who, string(nameof(mutator))))
@@ -8854,7 +8854,7 @@ function _field2d_subplot!(
 	end
 	# The mutator reads the colour axes it shares from the live figure
 	# (`_field2d_axis_plots`).
-	if !equalar && xr === nothing && yr === nothing
+	if equalar === false && xr === nothing && yr === nothing
 		return Base.ScopedValues.with(_FIELD2D_DEFER_FINALIZE => true, _FIELD2D_LIVE_FIGURE => sf) do
 			_subplot_delegate_mutator!(
 				sf,
@@ -8901,7 +8901,7 @@ function _field2d_subplot!(
 		directed = (x = get(forwarded, :extent, nothing) !== nothing,
 			y = mutator === plot_image! || !isempty(string(get(forwarded, :origin, ""))))
 		_field2d_cell_ranges!(staged, target, xr, yr, who; directed = directed)
-		equalar && _field2d_equal_aspect!(staged, target, who)
+		_wants_equal_aspect(staged, target, equalar) && _field2d_equal_aspect!(staged, target, who)
 		_finalize_figure!(_StagedPlotMutation(_cmn_plot(staged)))
 		return staged
 	end
@@ -9032,7 +9032,7 @@ function plot_quiver!(
 	col::Union{Nothing, Integer} = nothing,
 	secondary_y = false,
 	inset::Union{Nothing, Integer} = nothing,
-	equalar::Bool = true,
+	equalar::Union{Nothing, Bool} = nothing,
 	kwargs...,
 )
 	return _field2d_subplot!(
@@ -11537,7 +11537,7 @@ end
 # The magnitude of error vector `v` at point `i` (0 past its end or for a
 # value that is not a finite number: plotly.js draws no bar there).
 _scat_legend_error_value(v::AbstractVector, i::Int) =
-	(i <= length(v) && (x = v[i]) isa Real && isfinite(x)) ? Float64(x) : 0.0
+	(i <= length(v) && (x = v[begin + i - 1]) isa Real && isfinite(x)) ? Float64(x) : 0.0
 
 # The ends of the error bars of the points (xs, ys) as points to score:
 # (x, y - minus) and (x, y + plus) for y error bars (`along_y`), (x - minus,
@@ -14790,7 +14790,8 @@ Bar chart. Returns a `PlotlyBase.Plot`, or a [`SyncPlot`](@ref) window when
   axis, so each bar grows from the bottom (left) edge of the axis, its lower
   range limit, as in matplotlib. The bar heights therefore read against the
   axis limit: fix it with `yrange`/`xrange` (data units) for figures that
-  compare bars, or pass `base` to start the bars at a given value. Tick
+  compare bars, or pass `base` to start the bars at a given value (a bar then
+  ends at `base` plus its height). Tick
   keywords (`yticks`, `yticklabels`, `:decades`) apply as on any log axis.
 
 #### Keyword Arguments
@@ -15907,6 +15908,7 @@ end
 # strictly monotonic (decreasing is fine). Categories are not ordered.
 function _field2d_check_monotonic(v, who::AbstractString, name::AbstractString)
 	length(v) >= 2 || return nothing
+	v = _one_based(v)
 	T = eltype(v)
 	real(x) = x isa Real && !(x isa Bool)
 	# An abstract eltype (`Vector{Any}`) is checked by its values (seams-08).
@@ -16492,7 +16494,7 @@ function _field2d_apply_options!(
 	yticklabels,
 	ytickformat::AbstractString,
 	origin::AbstractString,
-	equalar::Bool,
+	equalar::Union{Nothing, Bool},
 	width,
 	height,
 	fontsize,
@@ -16529,7 +16531,8 @@ function _field2d_apply_options!(
 		_field2d_write_range!(fig, :xaxis, _field2d_one_sided(xrange), who, "xrange")
 		_field2d_write_range!(fig, ykey, _field2d_one_sided(yrange), who, "yrange")
 	end
-	equalar && _field2d_equal_aspect!(fig, _cell_target(fig; secondary_y = ykey !== :yaxis, who = who), who)
+	target = _cell_target(fig; secondary_y = ykey !== :yaxis, who = who)
+	_wants_equal_aspect(fig, target, equalar) && _field2d_equal_aspect!(fig, target, who)
 	_apply_figure_size!(fig, who; width = width, height = height)
 	(constructor && grid === true) || _apply_axis_grid!(fig, grid, who)
 	constructor ? _apply_default_template!(fig; fresh = true) : _apply_default_legend!(fig)
@@ -18962,7 +18965,7 @@ function _quiver_add!(
 	height,
 	fontsize,
 	grid,
-	equalar::Bool,
+	equalar::Union{Nothing, Bool},
 	secondary_y::Bool = false,
 )
 	xrange = _field2d_checked_range(xrange, who, "xrange")
@@ -19185,7 +19188,8 @@ Colour by value (`colorby`):
   [`plot_polygons`](@ref). They need `colorby`; passing one without it throws.
 
 Axes and figure:
-- `equalar::Bool = true`: equal data aspect, so glyph angles are true.
+- `equalar`: equal data aspect, so glyph angles are true; the default on axes
+  of one type (a logarithmic and a linear axis have no common scale).
 - `xlabel = ""`, `ylabel = ""`, `title = ""`, `xrange = [0, 0]`,
   `yrange = [0, 0]` (data units; `[0, 0]`/`nothing` automatic; a one-sided
   `(start, nothing)`/`(nothing, stop)` fixes one end of the axis as
@@ -19257,7 +19261,7 @@ function plot_quiver(
 	height::Real = 0,
 	fontsize::Real = 0,
 	grid::Union{Nothing, Bool, Symbol} = true,
-	equalar::Bool = true,
+	equalar::Union{Nothing, Bool} = nothing,
 	show::Bool = false,
 	kwargs...,
 )
@@ -20464,8 +20468,8 @@ and the colour keywords, `edgecolor`, `edgewidth`, `opacity`; except
 to a cell of a `SubplotFigure` (`row`/`col` together, default: the active
 cell; `secondary_y` targets the cell's secondary y axis; `inset = k` targets
 the `k`-th inset from [`inset!`](@ref)). `xrange`/`yrange` act as for
-[`plot_heatmap!`](@ref). `equalar = true` (default) locks the data aspect of
-the target axes; `grid = nothing` keeps the grid (`true` re-enables it,
+[`plot_heatmap!`](@ref). `equalar = true` (default on axes of one type) locks the data
+aspect of the target axes; `grid = nothing` keeps the grid (`true` re-enables it,
 `false` hides it). Each call scales its own glyphs: the longest glyph of this
 call is `2/3 * sizeref` long in x/y data units. Glyphs on an axis that is
 already logarithmic are laid out in decades. On a `SubplotFigure`, `title`,
@@ -20534,7 +20538,7 @@ function plot_quiver!(
 	height::Real = 0,
 	fontsize::Real = 0,
 	grid::Union{Nothing, Bool, Symbol} = nothing,
-	equalar::Bool = true,
+	equalar::Union{Nothing, Bool} = nothing,
 	kwargs...,
 )
 	secondary_y = _field2d_reject_keywords("plot_quiver!", kwargs)

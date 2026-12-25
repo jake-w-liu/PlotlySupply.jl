@@ -63,6 +63,11 @@
   lists named curves only. It also keeps off a curve drawn over a heatmap,
   contour or image, off a `vline!` or `hline!` beyond the data, and off the data
   of an image saved at another size (`savefig(fig, file; width, height)`).
+- The tick labels of a short horizontal colorbar stay level where they fit, also with
+  powers of ten. They had stood upright in the title of the next panel.
+- The x labels of small equal-aspect fields are level when the page has room for it,
+  and turned ones no longer touch the titles below them.
+- The last x label of a cell keeps clear of the y title of a tall cell beside it.
 - The "page too small" warning also covers panels that are crowded by their
   neighbours, and it names a size that is large enough.
 
@@ -211,8 +216,10 @@
 - `dash` takes matplotlib's `"-"`, `"--"`, `":"` and `"-."` in every function.
 - `plot_sankey` with flows that are all 0 throws an `ArgumentError`, and
   `plot_surface` says when `Z` looks transposed.
-- `axis_equal!` throws an `ArgumentError` on axes of different types, where it had
-  no effect.
+- `axis_equal!` and an explicit `equalar = true` throw an `ArgumentError` on axes of
+  different types, such as a logarithmic and a linear one, where they had no effect.
+- Every plot function accepts arrays whose indices do not start at 1. Heatmaps,
+  contours and meshes had failed with a `BoundsError`.
 
 ### Dependencies
 

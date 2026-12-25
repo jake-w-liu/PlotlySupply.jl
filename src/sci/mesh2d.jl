@@ -248,6 +248,7 @@ function _mesh2d_connectivity(
 	name::AbstractString = "cells",
 	arity::Union{Nothing, Int} = nothing,
 )
+	cells = _one_based(cells)
 	if cells isa AbstractMatrix
 		ncells, k = size(cells)
 		if arity !== nothing && k != arity
@@ -1129,7 +1130,7 @@ function _mesh2d_prepare_figure(fig, who::AbstractString, fo; secondary_y::Bool 
 		yscale = fo.yscale,
 		ykey = twin_key,
 	)
-	_mesh2d_bool(fo.equalar, who, "equalar")
+	fo.equalar === nothing || _mesh2d_bool(fo.equalar, who, "equalar")
 	# Run the label pipeline once now so an invalid label fails before any
 	# write (`_label` is idempotent; the primitives apply it again).
 	for (name, text) in (("title", fo.title), ("xlabel", fo.xlabel), ("ylabel", fo.ylabel))
@@ -1205,7 +1206,7 @@ function _mesh2d_finish!(
 		refresh = false,
 		who = who,
 	)
-	if fo.equalar
+	if _wants_equal_aspect(fig, _CellTarget(:xy, cell.row, cell.col, cell.xkey, cell.ykey, cell.xref, cell.yref, :none, cell.xdomain, cell.ydomain), fo.equalar)
 		# Inside a SubplotFigure call the scratch figure's x axis stands for
 		# the cell's (`target.anchor_xref`).
 		anchor = target.anchor_xref === nothing ? cell.xref : target.anchor_xref
@@ -1593,7 +1594,7 @@ _mesh2d_figure_options(
 	height = 0,
 	fontsize = 0,
 	grid,
-	equalar = true,
+	equalar = nothing,
 ) = (;
 	title,
 	xlabel,
@@ -1684,7 +1685,7 @@ function _mesh2d_polygons_impl!(
 	ytickformat = "",
 	fontsize = 0,
 	grid = constructor ? true : nothing,
-	equalar = true,
+	equalar = nothing,
 	extra...,
 )
 	who = constructor ? "plot_polygons" : "plot_polygons!"
@@ -1804,7 +1805,8 @@ Style:
   Costs one marker per cell.
 
 Figure:
-- `equalar::Bool = true`: equal data aspect (`yaxis.scaleanchor`); `false`
+- `equalar`: equal data aspect (`yaxis.scaleanchor`), the default on axes of
+  one type (a logarithmic and a linear axis have no common scale); `false`
   leaves the axes as they are.
 - `tight::Bool = true`: while an axis autoranges, its range is fitted to the
   mesh (and the other traces on that axis) without plotly's padding; `false`
@@ -1933,6 +1935,7 @@ end
 # numbered column-major in error messages. A function barrier over `C`, so a
 # Matrix{Float64} input is read without boxing.
 function _mesh2d_cell_values(C::AbstractMatrix, m::Int, n::Int, who::AbstractString)
+	Base.has_offset_axes(C) && return _mesh2d_cell_values(_one_based(C), m, n, who)
 	if size(C) == (m - 1, n - 1)
 		out = Matrix{Float64}(undef, m - 1, n - 1)
 		for j in 1:(n - 1), i in 1:(m - 1)
@@ -2158,7 +2161,7 @@ Pseudocolour plot of a (curvilinear) quadrilateral grid, as matplotlib
   `shading = "nearest"`, which centres cells on the nodes). `missing`, `NaN`
   and `±Inf` cells are not drawn. Any other size throws.
 
-To mirror a half-plane mesh, call it twice: `plot_pcolormesh!(fig, -X, Y, C)`.
+To mirror a mesh of the right half-plane, call it twice: `plot_pcolormesh!(fig, -X, Y, C)`.
 
 #### Keywords
 The colour, style and figure keywords of [`plot_polygons`](@ref)
@@ -2190,7 +2193,7 @@ X = [ri * cos(t) for ri in r, t in θ]
 Y = [ri * sin(t) for ri in r, t in θ]
 C = [sin(3t) / ri for ri in r[1:end-1], t in θ[1:end-1]]
 fig = plot_pcolormesh(X, Y, C; colorscale = "RdBu_r", cmid = 0, colorbar_title = "f")
-plot_pcolormesh!(fig, -X, Y, C; colorscale = "RdBu_r", cmid = 0, showscale = false)
+plot_pcolormesh!(fig, X, -Y, C; colorscale = "RdBu_r", cmid = 0, showscale = false)
 ```
 """
 function plot_pcolormesh(X::AbstractArray, Y::AbstractArray, C::AbstractMatrix; show = false, kwargs...)
@@ -2442,7 +2445,7 @@ function _mesh2d_tripcolor_impl!(
 	ytickformat = "",
 	fontsize = 0,
 	grid = constructor ? true : nothing,
-	equalar = true,
+	equalar = nothing,
 	extra...,
 )
 	who = constructor ? "plot_tripcolor" : "plot_tripcolor!"
@@ -2525,13 +2528,14 @@ function _mesh2d_tripcolor_impl!(
 		_mesh2d_tri_drawn(tri, i) || continue
 		used[tri.indices[3i - 2]] = used[tri.indices[3i - 1]] = used[tri.indices[3i]] = true
 	end
+	values = _one_based(values)
 	used_values = Any[used[i] ? values[i] : NaN for i in 1:nnodes]
 	cm = _mesh2d_colour(
 		fig, target, used_values;
 		colorscale, crange, cmid, colornorm, levels, showscale, colorbar_title,
 		colorbar_title_side = title_side, colorbar_ticks, colorbar_ticklabels, coloraxis, who,
 	)
-	xe, ye, Z = _mesh2d_gouraud_raster(tri, cm.tvals, Int(resolution), fo.equalar, who)
+	xe, ye, Z = _mesh2d_gouraud_raster(tri, cm.tvals, Int(resolution), fo.equalar !== false, who)
 	traces = GenericTrace[]
 	if !isempty(xe)
 		raw = cm.log ? map(v -> isnan(v) ? NaN : exp10(v), Z) : nothing
@@ -2696,7 +2700,7 @@ function _mesh2d_triplot_impl!(
 	ytickformat = "",
 	fontsize = 0,
 	grid = constructor ? true : nothing,
-	equalar = true,
+	equalar = nothing,
 	extra...,
 )
 	who = constructor ? "plot_triplot" : "plot_triplot!"
@@ -3063,7 +3067,7 @@ function _mesh2d_tricontour_impl!(
 	ytickformat = "",
 	fontsize = 0,
 	grid = constructor ? true : nothing,
-	equalar = true,
+	equalar = nothing,
 	extra...,
 )
 	who = constructor ? "plot_tricontour" : "plot_tricontour!"

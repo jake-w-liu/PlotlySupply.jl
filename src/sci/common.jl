@@ -1629,22 +1629,38 @@ function _apply_equal_aspect!(
 	))
 end
 
+# `a` with indices from 1, as the code that numbers its entries reads it (an `OffsetArray`).
+_one_based(a) = a isa AbstractArray && Base.has_offset_axes(a) ? a[map(r -> first(r):last(r), axes(a))...] : a
+
 # plotly.js links the scales of two axes of one type only and ignores the
 # request otherwise (constraints.js `linkableAxes`): the plot kept its shape.
 function _require_linkable_axes(fig, t::_CellTarget, who::AbstractString)
-	xtype, ytype = map((t.xkey, t.ykey)) do key
+	xtype, ytype = _aspect_axis_types(fig, t)
+	_linkable_axis_types(xtype, ytype) || throw(ArgumentError(
+		"$(who): equal aspect needs two axes of the same type (plotly.js links no others); " *
+		"the x axis is $(xtype), the y axis $(ytype).",
+	))
+	return nothing
+end
+
+function _aspect_axis_types(fig, t::_CellTarget)
+	return map((t.xkey, t.ykey)) do key
 		declared = _axis_type(fig, key)
 		declared == "-" || return declared
 		return _axes_has_nonnumeric_data(fig, key) ? "date or category" : "linear"
 	end
-	xtype == ytype && return nothing
-	texts = ("date", "category", "multicategory", "date or category")
-	(xtype in texts && ytype in texts && "date or category" in (xtype, ytype)) && return nothing
-	throw(ArgumentError(
-		"$(who): equal aspect needs two axes of the same type (plotly.js links no others); " *
-		"the x axis is $(xtype), the y axis $(ytype).",
-	))
 end
+
+function _linkable_axis_types(xtype, ytype)
+	xtype == ytype && return true
+	texts = ("date", "category", "multicategory", "date or category")
+	return xtype in texts && ytype in texts && "date or category" in (xtype, ytype)
+end
+
+# Whether a call with the keyword `equalar` links the axes of cell `t`. `nothing`, the
+# default of the functions that draw with equal aspect, links axes of one type.
+_wants_equal_aspect(fig, t::_CellTarget, equalar::Union{Nothing, Bool}) =
+	equalar === nothing ? _linkable_axis_types(_aspect_axis_types(fig, t)...) : equalar
 
 # ---------------------------------------------------------------------------
 # F11: twin y axis on a plain figure

@@ -4505,7 +4505,8 @@ it again.
   its edge is an `ArgumentError`). A panel beside a cell that already
   reaches the figure edge needs a grid cell of its own instead:
   `subplots(1, 2; width_ratios = [4, 1], shared_yaxes = true)`.
-  With `coords = :paper` each is in [0, 1] (fractions of the whole figure),
+  With `coords = :paper` each is in [0, 1] (fractions of the area inside the
+  figure margins),
   and `x0 + width`, `y0 + height` must not exceed 1.
   With `coords = :data` they are host DATA coordinates (data values on log
   axes; the inset spans `x0 .. x0 + width`), converted to fractions of the

@@ -420,6 +420,14 @@ end
     heat() = plot_heatmap(x, collect(1.0:5.0), [sin(i / 2) * j for i in 1:21, j in 1:5];
         xlabel = "position (m)", ylabel = "amplitude (V)")
     caption!(f) = (annotate!(f, 0.5, 0.0, "Source: simulation"; coords = :figure, showarrow = false, anchor = :bottom); f)
+    function bars_below(scale; height = 500, kw...)
+        sf = subplots(2, 2; sync = false, width = 500, height = height, subplot_titles = ["A" "B"; "C" "D"])
+        for r in 1:2, c in 1:2
+            plot_heatmap!(sf, 0:0.1:2, 0:0.1:2, [scale * sin(3x) * cos(3y) for x in 0:0.1:2, y in 0:0.1:2]; row = r, col = c, equalar = true, xlabel = "x (mm)")
+            colorbar!(sf; row = r, col = c, side = :bottom, title = "T (K)", kw...)
+        end
+        return sf
+    end
     figures = Any[
         # turned tick labels over a bottom colorbar
         "turned ticks" => () -> (f = heat(); xticks!(f; angle = 90, format = ".5f"); colorbar!(f; side = :bottom, title = "level"); f),
@@ -476,6 +484,17 @@ end
             plot_pie!(sf, [50, 30, 12, 4, 2, 1, 1]; labels = ["copper", "core", "stray", "windage", "bearing", "brush", "other"], row = 1, col = 1)
             foreach(((r, c),) -> plot_scatter!(sf, 1:5, 1:5; row = r, col = c, xlabel = "time (s)", ylabel = "amplitude (V)"), ((1, 2), (2, 1)))
             plot_pie!(sf, [3, 2, 1]; labels = ["alpha", "beta", "gamma"], row = 2, col = 2)
+            sf
+        end,
+        # powers of ten, and labels that turn, on the short bars below small fields
+        "short bars below" => () -> bars_below(1e-4),
+        "turned bar labels" => () -> bars_below(1.0; height = 600, ticks = -0.9:0.3:0.9),
+        # the y title of a spanning cell beside the "10" at the end of its neighbour's axis
+        "spanning cell" => () -> with_style(:elsevier) do
+            sf = subplots(2, 2; sync = false, specs = [Spec() Spec(rowspan = 2); Spec() missing])
+            foreach(r -> plot_scatter!(sf, [0.01, 0.1, 10], 1:3; row = r, col = 1, xscale = "log", xlabel = "t (s)", ylabel = "y"), 1:2)
+            plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = 2, equalar = false, ylabel = "Normalised transmitted power averaged over angles (a.u.)")
+            figsize!(sf, :elsevier; columns = 2)
             sf
         end,
         "two-line math title" => () -> with_style(() -> plot_scatter(1:3, 1:3; title = "First line\nsecond \$\\frac{a}{b}\$"), :ieee),
