@@ -135,6 +135,28 @@ end
     end
     relayout!(r; yaxis_type = "linear")
     @test r.layout[:yaxis][:range] == [1, 1000]
+    # new annotations are in the units of the new axis type, also at an old place; old ones keep their data values
+    n = plot_scatter(1:4, [1, 10, 100, 1000])
+    annotate!(n, 2, 100, "old")
+    relayout!(n; yaxis_type = "log", annotations = [attr(x = 2, y = 100, text = "new")])
+    @test n.layout[:annotations][1][:y] == 100
+    relayout!(n; yaxis_type = "linear", annotations = [attr(x = 2, y = 100, text = "old")])
+    relayout!(n; yaxis_type = "log")
+    @test n.layout[:annotations][1][:y] == 2 && !occursin("plotlysupplymark", _MU_PB.JSON.json(n.layout))
+    # also when the call adds an annotation of its own (a math title)
+    c = subplots(1, 2; sync = false)
+    annotate!(c, 2, 100, "A"; row = 1, col = 1)
+    plot_heatmap!(c, 1:3, [1, 10, 100], [1 2 3; 4 5 6; 7 8 9]; row = 1, col = 1, yscale = "log", colorbar_title = raw"$u$")
+    @test only(a[:y] for a in c.fig.layout[:annotations] if a[:text] == "A") == 2
+    # a number of ticks equal to the one the layout wrote is the user's
+    w = plot_scatter(range(1e6, 1.2e6; length = 9), 1:9; width = 200, height = 200)
+    own = w.layout[:xaxis][:nticks]
+    figsize!(w, 900, 400)
+    @test !haskey(w.layout[:xaxis], :nticks)
+    figsize!(w, 200, 200)
+    update_xaxes!(w; nticks = own)
+    figsize!(w, 900, 400)
+    @test w.layout[:xaxis][:nticks] == own
     for call in (p -> restyle!(p, [1, 4], Dict(:name => ["x"])), p -> update!(p, [1, 4], Dict(:name => ["x"]); layout = Layout(title = "no")),
             p -> restyle!(p; y = Float64[]), p -> restyle!(p, 1, Dict(2.5 => 1)), p -> relayout!(p, Dict(1 => 2)),
             p -> relayout!(p, Dict("annotations[0].text" => "x")), p -> movetraces!(p, [1, 2], [3]))

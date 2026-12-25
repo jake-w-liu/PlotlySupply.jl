@@ -126,7 +126,10 @@ function _fin_number_extent(p::Plot, indices, letter::Symbol, islog::Bool)
 			_fin_extend_values!(extend!, get(fields, :low, nothing), nothing, true)
 			_fin_extend_values!(extend!, get(fields, :high, nothing), nothing, true)
 		elseif type == "waterfall" && letter === (_scat_legend_horizontal(fields, type) ? :x : :y)
-			foreach(v -> extend!(v, v, v != 0), _fin_waterfall_levels(fields, letter))
+			levels = _fin_waterfall_levels(fields, letter)
+			any(iszero, levels) && extend!(0.0, 0.0, false)
+			extent = _fin_values_extent(filter!(!iszero, levels), islog)
+			extent isa Tuple && extend!(extent[1], extent[2], true)
 		else
 			extent = _fin_trace_extent(trace, String(letter)[1], islog)
 			if extent isa Tuple
@@ -205,9 +208,13 @@ end
 # The running totals of a waterfall trace.
 function _fin_waterfall_levels(fields, letter::Symbol)
 	values, measures = get(fields, letter, nothing), get(fields, :measure, nothing)
-	level = something(_scat_legend_number(get(fields, :base, nothing)), 0.0)
+	level = Float64(something(_scat_legend_number(get(fields, :base, nothing)), 0.0))
+	return values isa AbstractVector ? _fin_waterfall_levels(level, values, measures) : [level]
+end
+# (A method of its own, so that the loop runs on concrete types.)
+function _fin_waterfall_levels(level::Float64, values::AbstractVector, measures)
 	levels = [level]
-	values isa AbstractVector || return levels
+	sizehint!(levels, length(values) + 1)
 	for (index, v) in enumerate(values)
 		measure = measures isa AbstractVector && index <= length(measures) ? string(measures[index]) : "relative"
 		step = _fin_isfinite_real(v) ? Float64(v) : 0.0

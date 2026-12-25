@@ -203,8 +203,12 @@
   settings of an old `layout.mapbox`.
 - The numbers of a bullet gauge stay on the page, and those of an angular gauge
   keep clear of the title.
-- An empty string in a vector of colours stands for the default colour; it was
-  drawn black.
+- An empty string in a vector of colours stands for the default colour in pie, sunburst,
+  treemap and funnel area charts, and is an `ArgumentError` in the others; it was drawn black.
+- The labels of the first axis of `plot_parcoords` and the texts beside a pie stay on
+  the page.
+- The automatic legend of a figure that is made smaller and then larger again returns to
+  its place inside the axes.
 - The "×10⁶" above a y axis stands clear of the numbers of an x axis on top, where
   "×10⁻⁵" and "0" read as "×10⁻⁵0", and stays on the page on the right. Beside a panel
   label it no longer takes a second row of room.

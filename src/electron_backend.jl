@@ -2636,27 +2636,75 @@ end
 # show is removed, an annotation is hidden.
 function _with_axis_values_kept(f, layout::Layout)
 	ranges = _axis_scale_conversions(layout)
-	before = _annotation_coordinates(layout)
+	annotations = _mark_annotations!(layout)
+	ticks = _take_axis_ticks!(layout)
 	# The call may write the range there is again, and equal tuples are one object: a copy
 	# stands in for each range, which tells whether the call wrote it.
 	marks = [_mark_axis_range!(layout, conversion.key, conversion.range) for conversion in ranges]
 	written = trues(length(ranges))
+	origins = Int[]
 	result = try
 		f()
 	finally
 		for (i, (mark, conversion)) in enumerate(zip(marks, ranges))
 			written[i] = !_unmark_axis_range!(layout, conversion.key, mark, conversion.range)
 		end
+		annotations === nothing || (origins = _unmark_annotations!(layout, annotations))
+		ticks === nothing || _return_axis_ticks!(layout, ticks)
 	end
 	_keep_axis_ranges!(layout, ranges[.!written])
-	isempty(before) && return result
+	annotations === nothing || _keep_annotations!(layout, annotations.coordinates, origins)
+	return result
+end
+
+# Annotations on an axis carry this key with their place in the list while a call runs: it
+# tells those the call left alone from new ones, wherever they stand in the list then.
+const _ANNOTATION_MARK = :plotlysupplymark
+
+# Marks copies of the annotations on axes; `nothing` when there are none.
+function _mark_annotations!(layout::Layout)
+	items = get(layout.fields, :annotations, nothing)
+	coordinates = _annotation_coordinates(layout)
+	all(isempty, coordinates) && return nothing
+	marked = Any[isempty(place) ? item : attr(; _symbol_dict(item)..., _ANNOTATION_MARK => i)
+		for (i, (item, place)) in enumerate(zip(items, coordinates))]
+	layout.fields[:annotations] = marked
+	return (; items, marked, coordinates)
+end
+
+# Takes the marks off again; for each annotation there is now, its place in the list
+# before the call, 0 for a new one.
+function _unmark_annotations!(layout::Layout, (; items, marked, coordinates))
+	now = get(layout.fields, :annotations, nothing)
+	if now === marked && length(now) == length(items) && all(now[i] === item for (i, item) in enumerate(marked))
+		layout.fields[:annotations] = items
+		return collect(eachindex(coordinates))
+	end
+	now isa AbstractVector || return Int[]
+	origins = Int[something(_legend_real(_cmn_mapping_get(item, _ANNOTATION_MARK)), 0) for item in now]
+	all(iszero, origins) && return origins
+	layout.fields[:annotations] = Any[origin == 0 ? item : _unmarked_annotation(item, items[origin]) for (item, origin) in zip(now, origins)]
+	return origins
+end
+
+# (A call inside another one gives the mark of the outer one back.)
+function _unmarked_annotation(item, before)
+	fields = _symbol_dict(item)
+	outer = _cmn_mapping_get(before, _ANNOTATION_MARK)
+	outer === nothing ? delete!(fields, _ANNOTATION_MARK) : (fields[_ANNOTATION_MARK] = outer)
+	return attr(; fields...)
+end
+
+# Keeps the annotations a call left alone (`origins`: their places in `before`) at their
+# data values when it changed the type of their axis.
+function _keep_annotations!(layout::Layout, before, origins::Vector{Int})
 	after = get(layout.fields, :annotations, nothing)
-	(after isa AbstractVector && length(after) == length(before)) || return result
 	items = nothing
-	for (i, coordinates) in enumerate(before)
+	for (i, origin) in enumerate(origins)
+		origin == 0 && continue
 		fields = nothing
 		now = _annotation_coordinates(layout, after[i])
-		for (key, (axis, value, was_log)) in coordinates
+		for (key, (axis, value, was_log)) in before[origin]
 			moved = get(now, key, nothing)
 			(moved !== nothing && moved[1] == axis && isequal(moved[2], value) && moved[3] != was_log) || continue
 			fields === nothing && (fields = _symbol_dict(after[i]))
@@ -2677,7 +2725,47 @@ function _with_axis_values_kept(f, layout::Layout)
 		items[i] = attr(; fields...)
 	end
 	items === nothing || (layout.fields[:annotations] = items)
-	return result
+	return nothing
+end
+
+# Takes the `nticks` the layout pass wrote (`_FIN_AXIS_TICKS_KEY`) out of `layout` while a
+# call runs, so that one the call writes is the user's, also when the numbers are equal.
+function _take_axis_ticks!(layout::Layout)
+	record = _fin_meta_get(layout, _FIN_AXIS_TICKS_KEY)
+	(_is_layout_mapping(record) && !isempty(record)) || return nothing
+	ticks = Dict{Symbol, Any}()
+	for (key, n) in _symbol_dict(record)
+		fields = _axis_fields(layout, key)
+		(fields === nothing || !isequal(get(fields, :nticks, nothing), n)) && continue
+		fields[:nticks] = nothing
+		ticks[key] = n
+	end
+	_fin_meta_set!(layout, _FIN_AXIS_TICKS_KEY, Dict{Symbol, Any}())
+	return ticks
+end
+
+function _return_axis_ticks!(layout::Layout, ticks::Dict{Symbol, Any})
+	record = _fin_meta_get(layout, _FIN_AXIS_TICKS_KEY)
+	# A layout pass inside the call has settled the ticks already.
+	settled = !(_is_layout_mapping(record) && isempty(record))
+	for key in collect(keys(ticks))
+		fields = _axis_fields(layout, key)
+		# (The call may also have removed `nticks`: then the place is empty.)
+		untouched = fields !== nothing && haskey(fields, :nticks) && fields[:nticks] === nothing
+		if untouched && !settled
+			fields[:nticks] = ticks[key]
+		else
+			untouched && delete!(fields, :nticks)
+			delete!(ticks, key)
+		end
+	end
+	settled || _fin_meta_set!(layout, _FIN_AXIS_TICKS_KEY, isempty(ticks) ? nothing : ticks)
+	return nothing
+end
+
+function _axis_fields(layout::Layout, key::Symbol)
+	axis = get(layout.fields, key, nothing)
+	return axis isa PlotlyBase.PlotlyAttribute ? axis.fields : axis isa AbstractDict{Symbol} ? axis : nothing
 end
 
 # For every axis of `layout` with a range or one-sided limits: its key, the range (the

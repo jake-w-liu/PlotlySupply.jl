@@ -9232,6 +9232,11 @@ function _fin_trace_overhang(trace::GenericTrace, root::Float64)
 			values isa AbstractVector ? _cbar_extrema(values) : nothing
 		ticks = lohi === nothing ? 0.0 :
 			maximum(width(number(v), ticksize) for v in (lohi[1], lohi[2], (lohi[1] + lohi[2]) / 2))
+		names = _cmn_mapping_get(ends[1], :ticktext)
+		at = _cmn_mapping_get(ends[1], :tickvals)
+		if names isa AbstractVector && at isa AbstractVector
+			ticks = maximum(width(string(name), ticksize) for (name, _) in zip(names, at); init = 0.0)
+		end
 		return (left = ceil(max(beside[1], ticks + 6) + 4), right = ceil(beside[2] + 4),
 			top = ceil(_FIN_PARCOORDS_TITLE_OFFSET + labelsize + 4),
 			bottom = ceil(_FIN_PARCOORDS_EXTENT_OFFSET + _FIN_LINE_EM * rangesize + 4))
@@ -9299,7 +9304,8 @@ function _fin_pie_overhang(trace::GenericTrace, w::Float64, h::Float64, root::Fl
 	info = get(fields, :textinfo, get(fields, :text, nothing) isa AbstractVector ? "text+percent" : "percent")
 	(string(get(fields, :type, "")) == "pie" && position isa AbstractString && position in ("auto", "outside") &&
 		info isa AbstractString && info != "none" && get(fields, :texttemplate, nothing) === nothing) || return none
-	slices = _pie_slices(trace)
+	texts = Dict{String, String}()
+	slices = _pie_slices(trace, texts)
 	total = sum(last, slices; init = 0.0)
 	total > 0 || return none
 	get(fields, :sort, true) === false || sort!(slices; by = last, rev = true, alg = MergeSort)
@@ -9324,8 +9330,9 @@ function _fin_pie_overhang(trace::GenericTrace, w::Float64, h::Float64, root::Fl
 	for (label, value) in slices
 		middle = angle + turn * value / 2
 		angle += turn * value
-		text = join((part == "label" ? label : part == "value" ? number(value, 10) :
-			part == "percent" ? number(100 * value / total, 3) * "%" : "" for part in parts), "<br>")
+		text = join(filter!(!isempty, [part == "label" ? label : part == "value" ? number(value, 10) :
+			part == "percent" ? number(100 * value / total, 3) * "%" :
+			part == "text" ? get(texts, label, "") : "" for part in parts]), "<br>")
 		if position == "auto"
 			_fin_pie_label_fits(_text_extent(text, inside)..., r, ring, pi * min(value / total, 0.5)) && continue
 		end

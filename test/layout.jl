@@ -498,6 +498,11 @@ end
             sf
         end,
         "two-line math title" => () -> with_style(() -> plot_scatter(1:3, 1:3; title = "First line\nsecond \$\\frac{a}{b}\$"), :ieee),
+        "texts beside a pie" => () -> (f = plot_pie([5, 3, 1]; labels = ["a", "b", "c"]);
+            restyle!(f, 1; text = [["A long explanatory text of slice a", "Another long text", "short"]], textinfo = "text", textposition = "outside");
+            figsize!(f, 400, 300); f),
+        "names on a parallel axis" => () -> plot_parcoords([attr(label = "group", values = [1, 2, 3], tickvals = [1, 2, 3],
+            ticktext = ["A very long category name", "b", "c"]), attr(label = "v", values = [3.0, 2, 1])]; width = 400, height = 300),
         "parallel coordinates" => () -> with_style(() -> plot_parcoords(["length (mm)" => [1, 2, 3], "gain (dBi)" => [3, 8, 2]]; title = "Design study"), :ieee),
     ]
     for (name, build) in figures

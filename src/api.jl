@@ -10165,7 +10165,8 @@ function _stats_bins(bins, who::AbstractString)
 	# Three bin edges ([0, 10, 20]) would be drawn as one bar without a message.
 	(values[3] > values[2] - values[1] || (bins isa AbstractVector && issorted(values))) && throw(ArgumentError(
 		"$(who): `bins` is (start, stop, width), not a list of bin edges, and the width must not exceed stop - start; " *
-		"got $(repr(bins)).",
+		"got $(repr(bins))." * (values[3] > values[2] - values[1] ? "" :
+			" An ascending vector could be either: write the tuple $(repr(Tuple(bins)))."),
 	))
 	# The work (here for log axes, in plotly.js otherwise) grows with the
 	# declared bin count, not the data: a width typo (1e-12) would hang
@@ -11707,7 +11708,10 @@ function _scat_best_legend_position(p::Plot)
 	# The legend box as its font and entries make it (the rough per-entry
 	# estimate assumes a 12 px font: far too small for a long label or large
 	# fonts, and too large for a journal style's 8 pt text).
-	size = _legend_box_size(p, "legend")
+	# A legend put below the plot is one row there; inside it would be a column, so it is
+	# measured as one (else its place depended on where it stood before).
+	below = _fin_string(_cmn_mapping_get(get(p.layout.fields, :legend, nothing), :yref)) == "container"
+	size = _legend_box_size(p, "legend"; orientation = below && _legend_column_layout(p, "legend") === nothing ? "v" : nothing)
 	box = size === nothing ? nothing :
 		(size[1] + _LEGEND_CELL_SLACK_PX[1], size[2] + _LEGEND_CELL_SLACK_PX[2])
 	w, h = _scat_legend_figure_px(p.layout)
@@ -12138,12 +12142,13 @@ function _scat_legend_blocks(fields, type::String)
 		return Tuple{Any, String}[(block(horizontal, centres, heights, nothing, :width => size), "bar")]
 	elseif type == "waterfall"
 		horizontal = _scat_legend_horizontal(fields, type)
-		levels = _fin_waterfall_levels(fields, horizontal ? :x : :y)
+		levels::Vector{Float64} = _fin_waterfall_levels(fields, horizontal ? :x : :y)
 		measures = get(fields, :measure, nothing)
-		starts = Float64[levels[k] for k in 1:(length(levels) - 1)]
-		for k in eachindex(starts)
-			measure = measures isa AbstractVector && k <= length(measures) ? string(measures[k]) : "relative"
-			measure in ("absolute", "a", "total", "t") && (starts[k] = levels[1])
+		starts = levels[1:(end - 1)]
+		if measures isa AbstractVector
+			for k in 1:min(length(starts), length(measures))
+				string(measures[k]) in ("absolute", "a", "total", "t") && (starts[k] = levels[1])
+			end
 		end
 		return Tuple{Any, String}[(block(horizontal, get(fields, horizontal ? :y : :x, nothing), levels[2:end] .- starts, starts), type)]
 	elseif type == "funnel"
@@ -22418,7 +22423,7 @@ Funnel chart: one horizontal bar per stage, centred on zero, with width
 
 # Keywords
 - `color::Union{AbstractString,Symbol,AbstractVector} = ""`: bar colour, or
-  one colour per stage (`""` = colorway).
+  a vector with a colour for every stage (`color = ""`: colorway).
 - `legend::AbstractString = ""`: legend name of the trace (mathtext).
 - `xlabel`, `ylabel::AbstractString = ""`: axis titles (mathtext). Plotly
   hides the value (x) axis of a funnel; a non-empty `xlabel` shows it, without
@@ -26212,7 +26217,7 @@ Sankey flow diagram: link `i` carries `value[i]` from node `source[i]` to node
   `length(label)` and the largest index + 1). `""` or an empty vector uses the
   colorway.
 - `link_color::Union{AbstractString,Symbol,AbstractVector} = ""`: one colour
-  for every link, or one per link (`""` = translucent grey).
+  for every link, or a vector with one for each (`link_color = ""`: translucent grey).
 - `title::AbstractString = ""`, `width::Real = 0`, `height::Real = 0`,
   `fontsize::Real = 0`, `show::Bool = false`: as for [`plot_pie`](@ref).
 

@@ -1443,7 +1443,9 @@ end
 # missing or empty label is the position of its value, counted from 0. A value
 # that is not a number has no slice, nor has a negative sum, and nothing is
 # drawn without a positive value.
-function _pie_slices(trace::GenericTrace)
+# `texts`, when given, gets the first text (`trace.text`) of each slice that is not empty.
+function _pie_slices(trace::GenericTrace, texts::Union{Nothing, Dict{String, String}} = nothing)
+	written = texts === nothing ? nothing : get(trace.fields, :text, nothing)
 	values = get(trace.fields, :values, nothing)
 	labels = get(trace.fields, :labels, nothing)
 	values isa AbstractVector || (values = nothing)
@@ -1463,6 +1465,8 @@ function _pie_slices(trace::GenericTrace)
 		label = labels !== nothing ? labels[begin + i - 1] : (step === nothing || step == 0) ? nothing : start + (i - 1) * step
 		text = (label === nothing || label === missing || label == "") ? string(i - 1) : _scat_legend_category_name(label)
 		k = get!(position, text, length(slices) + 1)
+		own = written isa AbstractVector ? (i <= length(written) ? written[begin + i - 1] : nothing) : written
+		(own === nothing || own === missing || own == "") || get!(texts, text, string(own))
 		k > length(slices) ? push!(slices, text => value) : (slices[k] = text => slices[k].second + value)
 	end
 	return positive ? filter!(slice -> slice.second >= 0, slices) : empty!(slices)

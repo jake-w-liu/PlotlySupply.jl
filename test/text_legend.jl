@@ -479,3 +479,16 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test title(sp.plot)[:text] == "Synced" && sp.plot.data[end].fields[:name] == "proxy" && lg(sp.plot)[:yref] == "container"
 	end
 end
+
+@testset "an automatic legend comes back with the size of the figure" begin
+    V = tan.(range(-1.2, 1.2, 60))
+    for style in (:ieee, :nature)
+        f = with_style(() -> plot_violin([V, V]; legend = ["a", "b"]), style)
+        place() = [get(f.layout[:legend], key, nothing) for key in (:x, :y, :yref, :orientation)]
+        before, w, h = place(), f.layout[:width], f.layout[:height]
+        figsize!(f, 200, 160)
+        @test place() != before
+        figsize!(f, w, h)
+        @test place() == before
+    end
+end
