@@ -339,6 +339,23 @@ end
 end
 
 # Argument checks use copies of plotly.js's attribute lists.
+@testset "long lines are drawn in pieces that join" begin
+	drawn = _EX_JSON.parse(PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, """
+		(() => {
+			$(PlotlySupply._CUT_LONG_LINES_JS)
+			const line = (n, look) => '<path class="js-line" d="M0,3' + Array.from({length: n - 1}, (_, i) => i % 2 ? 'H' + (i + 1) : 'L' + (i + 1) + ',3').join('') + '" style="' + look + '"/>';
+			const look = 'stroke: red; stroke-opacity: 0.5; stroke-dasharray: 9px, 9px; opacity: 1;';
+			const page = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg">' + cutLongLines(line(6000, look)) + '</svg>', 'image/svg+xml');
+			return JSON.stringify({short: cutLongLines(line(4999, look)) === line(4999, look), group: page.querySelector('g').getAttribute('style'),
+				pieces: [...page.querySelectorAll('path')].map(p => [p.getAttribute('d').split('L').map(v => parseFloat(v.replace('M', ''))), p.getAttribute('style')])});
+		})()
+	""")))
+	@test drawn["short"] && drawn["group"] == "opacity: 0.5;"
+	xs = [Int.(piece[1]) for piece in drawn["pieces"]]
+	@test reduce(union, xs) == 0:5999 && all(last(a) == first(b) + 1 for (a, b) in zip(xs, xs[2:end]))   # one shared segment
+	@test all(occursin("stroke-dashoffset: $(first(x))px", piece[2]) && !occursin("opacity", piece[2]) for (x, piece) in zip(xs, drawn["pieces"]))
+end
+
 @testset "the copied attribute lists are those of the bundled plotly.js" begin
 	schema = _EX_JSON.parse(PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, raw"""
 (function () {

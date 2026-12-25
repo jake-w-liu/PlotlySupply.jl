@@ -83,7 +83,10 @@ const _MATHTEXT_NAME_MACROS = Set([
 # text like LaTeX (`%` starts a comment, `_` and `^` are errors, `'` is a
 # closing quote), and plotly.js reads `<`, `>`, `&lt;` and `$` in a label
 # before MathJax does.
+# A typed `√` is the text sign `\surd` draws: MathJax sets the character itself
+# as the top of a root, which hangs below the line in its default font.
 _mathtext_escape(c::Char) =
+	c == '√' ? "\\(\\surd\\)" :
 	c in "%#_{}" ? string('\\', c) :
 	c in "\\\$&<>^~'`" ? "\\unicode{$(Int(c))}" : string(c)
 
@@ -870,8 +873,10 @@ function _mathtext_rewrite_math(piece::String, label::String)
 			print(out, c)
 		else
 			# (a pending argument is this single token: `\text x`)
-			if (pending === :text || mode === :text) && c in "%#&_^"
+			if (pending === :text || mode === :text) && c in "%#&_^<>√"
 				print(out, _mathtext_escape(c))
+			elseif mode === :math && c == '√'
+				print(out, "{\\surd}")
 			elseif mode === :math && c == '%'
 				print(out, "\\%")
 			elseif mode === :math && c == '#' && !definitions
@@ -1352,7 +1357,10 @@ function _tex_plain_accent(arg::AbstractString, name::String)
 	mark = _TEX_PLAIN_ACCENTS[name]
 	letters = count(c -> !(_tex_plain_is_mark(c) || _tex_plain_is_combining(c)), replace(arg, _TEX_PLAIN_SCRIPT => ""))
 	all = name in ("overline", "underline") || (name == "bar" && letters > 1)
-	(all || letters == 1) || return String(arg)
+	if !(all || letters == 1)
+		letters > 1 && _tex_plain_warn_unsupported(name, "over several letters is left out")
+		return String(arg)
+	end
 	out = IOBuffer()
 	tag = done = false
 	for c in arg
@@ -1383,6 +1391,51 @@ function _tex_plain_control!(cur::_TexPlainCursor)
 	name = String(cur.chars[cur.pos:stop])
 	cur.pos = stop + 1
 	return _tex_plain_macro!(cur, name)
+end
+
+# Matrix environments and the signs around them: written on one line, the rows
+# separated by semicolons, "(a b; c d)".
+const _TEX_PLAIN_MATRICES = Dict(
+	"pmatrix" => ("(", ")"), "bmatrix" => ("[", "]"), "Bmatrix" => ("{", "}"),
+	"vmatrix" => ("|", "|"), "Vmatrix" => ("‖", "‖"),
+)
+
+# The matrix whose `\begin{environment}` was just read, up to its `\end`.
+function _tex_plain_matrix!(cur::_TexPlainCursor, environment::String)
+	rest = String(cur.chars[cur.pos:end])
+	depth, stop, after = 1, ncodeunits(rest), ncodeunits(rest)
+	for m in eachmatch(Regex("\\\\(begin|end)\\{\\Q$(environment)\\E\\}"), rest)
+		depth += m.captures[1] == "begin" ? 1 : -1
+		depth == 0 || continue
+		stop, after = m.offset - 1, m.offset + ncodeunits(m.match) - 1
+		break
+	end
+	body = _tex_plain_until!(_TexPlainCursor(collect(SubString(rest, 1, thisind(rest, stop))), 1, cur.font), false)
+	cur.pos += length(SubString(rest, 1, thisind(rest, after)))
+	rows = filter!(!isempty, strip.(split(body, '\n')))
+	left, right = _TEX_PLAIN_MATRICES[environment]
+	return left * join(rows, "; ") * right
+end
+
+# Whether the next atom multiplies the one just read: a letter, number,
+# opening bracket or named function, also after spaces.
+function _tex_plain_factor_follows(cur::_TexPlainCursor)
+	ahead = _TexPlainCursor(cur.chars, cur.pos, cur.font)
+	while !_tex_plain_done(ahead)
+		c = ahead.chars[ahead.pos]
+		if c in _TEX_PLAIN_WHITESPACE
+			ahead.pos += 1
+		elseif c == '\\' && get(ahead.chars, ahead.pos + 1, ' ') in ",:>;! "
+			ahead.pos += 2
+		else
+			break
+		end
+	end
+	class = _tex_plain_peek_class(ahead)
+	class === :name && return true
+	class === :ord || return false
+	c = ahead.chars[ahead.pos]
+	return !(c in ")]|/!'" || (c == '\\' && startswith(String(ahead.chars[ahead.pos:end]), r"\\(right|end|%|\||\})")))
 end
 
 # TeX separates an operator name from a following symbol (`\sin\theta`).
@@ -1422,7 +1475,9 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	elseif name in ("frac", "dfrac", "tfrac", "cfrac")
 		numerator = _tex_plain_arg!(cur)
 		denominator = _tex_plain_arg!(cur)
-		return _tex_plain_operand(numerator, false) * "/" * _tex_plain_operand(denominator, true)
+		fraction = _tex_plain_operand(numerator, false) * "/" * _tex_plain_operand(denominator, true)
+		# "1/2x" reads as 1/(2x): a factor after the fraction needs it grouped.
+		return _tex_plain_factor_follows(cur) ? "(" * fraction * ")" : fraction
 	elseif name == "sqrt"
 		_tex_plain_skip_spaces!(cur)
 		index = ""
@@ -1450,6 +1505,7 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	elseif name == "begin"
 		environment = _tex_plain_raw_arg!(cur)
 		environment in ("array", "tabular") && _tex_plain_raw_arg!(cur)   # column spec
+		haskey(_TEX_PLAIN_MATRICES, environment) && return _tex_plain_matrix!(cur, environment)
 		return ""
 	elseif name == "unicode"
 		arg = strip(_tex_plain_raw_arg!(cur))
@@ -1474,14 +1530,14 @@ end
 const _TEX_PLAIN_WARNED = Set{String}()
 const _TEX_PLAIN_WARNED_LOCK = ReentrantLock()
 
-function _tex_plain_warn_unsupported(name::String)
+function _tex_plain_warn_unsupported(name::String, effect::String = "is shown as written")
 	lock(_TEX_PLAIN_WARNED_LOCK) do
 		name in _TEX_PLAIN_WARNED && return true
 		push!(_TEX_PLAIN_WARNED, name)
 		return false
 	end && return nothing
 	@warn "plotly.js cannot typeset math in this text (3-D axis titles, tick labels and points; bar, slice, " *
-		"cell, node and shape labels): `\\$(name)` is shown as written. Supported there: Greek letters and " *
+		"cell, node and shape labels): `\\$(name)` $(effect). Supported there: Greek letters and " *
 		"common symbols, `_{…}`, `^{…}`, `\\mathbf`, `\\mathit`, `\\mathrm`, `\\text`, `\\frac`, `\\sqrt` and accents."
 	return nothing
 end

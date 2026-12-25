@@ -24,6 +24,12 @@ const _PLOTLYJS_LICENSE_SHA256 =
 #   at y = 0 of the viewBox. An unpainted rectangle carries that box, because
 #   browsers measure an svg inside an svg by its painted content. plotly.js
 #   then lays out a math label exactly like a plain label of the same font.
+# - Overlines, long arrows and tall delimiters are stretched with straight bars,
+#   which MathJax draws half as long again as needed inside an svg that hides
+#   the rest. Browsers measure the hidden part too, so a legend was half as wide
+#   again as its `\overline{...}`. The bars are drawn at their visible size.
+# - The rectangle also says by how many px the math rises above and drops below
+#   the line box (`data-rise`, `data-drop`), for `math_ticks`.
 # MathJax measures text runs once per family and text, for the x-height of the
 # label it met first; the cache is cleared for each label.
 # plotly.js strips every `$` from the label, so a `$$...$$` one says by `display`
@@ -48,6 +54,29 @@ const _TYPESET_MATH_JS = raw"""function (doc, div, tex, display, config) {
   var box = line.getBBox();
   div.removeChild(probe);
   var metrics = output.getMetricsFor(div, false);
+  // The visible part of the bars in `piece`, an svg with one stretched glyph.
+  function visibleBars(piece) {
+    // From the attribute: `viewBox.baseVal` holds single precision numbers.
+    var glyph = piece.firstChild, view = (piece.getAttribute("viewBox") || "").split(" ").map(Number);
+    var place = ["x", "y", "width", "height"].map(function (name) { return +piece.getAttribute(name); });
+    var scale = /^scale\(([^,]+),([^)]+)\)$/.exec(glyph.getAttribute("transform") || "");
+    if (!scale || view[2] !== place[2] || view[3] !== place[3]) return null;
+    var bar = probe.appendChild(document.createElementNS(SVG_NS, "path")), outline = "";
+    div.appendChild(probe);
+    glyph.getAttribute("d").split("M").slice(1).forEach(function (contour) {
+      bar.setAttribute("d", "M" + contour);
+      var box = bar.getBBox();
+      var left = Math.max(box.x * scale[1], view[0]), right = Math.min((box.x + box.width) * scale[1], view[0] + view[2]);
+      var top = Math.max(box.y * scale[2], view[1]), bottom = Math.min((box.y + box.height) * scale[2], view[1] + view[3]);
+      if (right > left && bottom > top) outline += "M" + left + " " + top + "H" + right + "V" + bottom + "H" + left + "Z";
+    });
+    div.removeChild(probe);
+    probe.removeChild(bar);
+    bar.setAttribute("d", outline);
+    bar.setAttribute("data-c", glyph.getAttribute("data-c"));
+    bar.setAttribute("transform", "translate(" + (place[0] - view[0]) + "," + (place[1] - view[1]) + ")");
+    return bar;
+  }
   return function () {
     output.unknownCache.clear();
     output.factory.getNodeClass("mtext").INHERITFONTS = {
@@ -68,7 +97,19 @@ const _TYPESET_MATH_JS = raw"""function (doc, div, tex, display, config) {
         });
       });
     });
-    var svg = node.querySelector("svg"), view = svg && svg.viewBox.baseVal;
+    node.querySelectorAll("svg svg").forEach(function (piece) {
+      var bars = piece.childNodes.length === 1 && piece.firstChild.nodeName === "path" && visibleBars(piece);
+      if (bars) piece.parentNode.replaceChild(bars, piece);
+    });
+    var svg = node.querySelector("svg");
+    // Rows parted by `\\` or `\newline` outside an array: MathJax makes the svg
+    // as wide as its container and keeps the box of the rows aside.
+    var rows = svg && !svg.getAttribute("viewBox") && svg.getAttribute("data-mjx-viewBox");
+    if (rows) {
+      svg.setAttribute("viewBox", rows);
+      svg.querySelector("g").setAttribute("transform", "scale(1,-1)");
+    }
+    var view = svg && svg.viewBox.baseVal;
     if (view && view.width > 0 && view.height > 0) {
       var unit = metrics.ex / (1000 * output.font.params.x_height);
       var top = Math.min(view.y, box.y / unit);
@@ -81,6 +122,8 @@ const _TYPESET_MATH_JS = raw"""function (doc, div, tex, display, config) {
       strut.setAttribute("height", bottom - top);
       strut.setAttribute("fill", "none");
       strut.setAttribute("stroke", "none");
+      strut.setAttribute("data-rise", box.y - top * unit);
+      strut.setAttribute("data-drop", bottom * unit - box.y - box.height);
       svg.appendChild(strut);
       svg.setAttribute("viewBox", [view.x, top, view.width, bottom - top].join(" "));
       svg.setAttribute("width", view.width * unit);
@@ -88,6 +131,68 @@ const _TYPESET_MATH_JS = raw"""function (doc, div, tex, display, config) {
     }
     return node;
   };
+}"""
+
+# Texts placed in fractions of the whole figure and insets in an equal-aspect
+# host depend on the margins, which plotly.js knows only once it has measured
+# the drawn labels. The finalizer writes them for margins it estimates (what a
+# stock plotly.js draws, a few px off); these place them for the real ones.
+#
+# The same goes for what stands against the plot box of an equal-aspect cell: a
+# panel label, a title, a legend. `function (layout, name, x, y)`: the px by
+# which the decoration `name` at the paper coordinates `x`, `y` moves from the
+# box it was written for (`_LT_BOXES_KEY`, src/sci/room_providers.jl) to the
+# one its axes are drawn on, `null` for any other. Inside the box it keeps its
+# fractions, outside its distance from the edge.
+const _PLACE_ON_BOX_JS = raw"""function (layout, name, x, y) {
+  var v = ((layout.meta || {})["plotlysupply:boxes"] || {})[name], size = layout._size;
+  var axes = v && ["xaxis", "yaxis"].map(function (key, i) { return layout[key + (v[i] > 1 ? v[i] : "")]; });
+  if (!axes || !axes[0] || !axes[1] || !(axes[0]._length > 0 && axes[1]._length > 0)) return null;
+  function moved(at, from, to, axis) {
+    var low = axis._offset, high = low + axis._length;
+    if (at <= from + 0.01) return low - from;
+    if (at >= to - 0.01) return high - to;
+    return low + (at - from) / (to - from) * (high - low) - at;
+  }
+  function px(value) { return size.l + value * size.w; }
+  function py(value) { return size.t + (1 - value) * size.h; }
+  return [moved(px(x), px(v[2]), px(v[3]), axes[0]), v[6] ? 0 : moved(py(y), py(v[5]), py(v[4]), axes[1])];
+}"""
+# `function (options, size, layout)`: the shift of an annotation named
+# `plotlysupply:figure:<fx>:<fy>:<dx>:<dy>` (src/api.jl, `coords = :figure`), or
+# of one that stands against an equal-aspect box.
+const _PLACE_FIGURE_TEXT_JS = raw"""function (options, size, layout) {
+  var moved = options.xref === "paper" && options.yref === "paper" &&
+    (""" * _PLACE_ON_BOX_JS * raw""")(layout, options.name, options.x, options.y);
+  if (moved) {
+    options.xshift = (options._input.xshift || 0) + moved[0];
+    options.yshift = (options._input.yshift || 0) - moved[1];
+    return;
+  }
+  var part = String(options.name || "").split(":");
+  if (part.length !== 6 || part[0] !== "plotlysupply" || part[1] !== "figure") return;
+  if (part[2] !== "-") options.xshift = part[2] * (size.l + size.r) - size.l + +part[4];
+  if (part[3] !== "-") options.yshift = part[3] * (size.t + size.b) - size.b + +part[5];
+}"""
+# `function (gd)`: puts every inset still at the domains the finalizer wrote at its
+# recorded fractions of the box its host has got (`_FIN_INSET_KEY`,
+# src/sci/finalize.jl). An inset with an aspect ratio of its own stays.
+const _PLACE_INSETS_JS = raw"""function (gd) {
+  var layout = gd._fullLayout, record = (layout.meta || {})["plotlysupply:inset"] || {};
+  Object.keys(record).forEach(function (key) {
+    var v = record[key], x = layout[key], y = x && x._anchorAxis;
+    var host = ["xaxis", "yaxis"].map(function (name, i) { return layout[name + (v[8 + i] > 1 ? v[8 + i] : "")]; });
+    if (!y || !host[0] || !host[1] || x._inputDomain || y._inputDomain) return;
+    if (!host[0]._inputDomain && !host[1]._inputDomain) return;
+    [x, y].forEach(function (axis, i) {
+      var written = axis._input.domain, box = host[i].domain, span = box[1] - box[0];
+      if (!written || Math.abs(written[0] - v[4 + 2 * i]) + Math.abs(written[1] - v[5 + 2 * i]) > 1e-6) return;
+      var domain = [box[0] + v[2 * i] * span, box[0] + v[2 * i + 1] * span];
+      if (!(domain[0] >= 0 && domain[1] <= 1 && domain[1] > domain[0])) return;
+      axis.domain = domain;
+      axis.setScale();
+    });
+  });
 }"""
 
 # plotly.js can draw the data of a cartesian subplot off its axes. In
@@ -124,12 +229,19 @@ const _SUBPLOT_LAYERS_MISPLACED_JS = raw"""function (gd) {
   }
   function differs(drawn, axis) { return isFinite(drawn) && Math.abs(drawn - axis) > TOLERANCE; }
   var full = gd._fullLayout, found = [];
+  // An axis over another one that shows labels only (a secondary x axis) has a
+  // layer without data, which plotly.js leaves where it was.
+  function empty(xa, ya) {
+    return !(gd._fullData || []).some(function (trace) {
+      return trace.visible === true && (!trace.xaxis || !trace.yaxis || (trace.xaxis === xa._id && trace.yaxis === ya._id));
+    });
+  }
   if (!full || !full._plots || full._hasOnlyLargeSploms) return found;
   for (var id in full._plots) {
     var info = full._plots[id];
     var xa = info && info.xaxis, ya = info && info.yaxis;
     var node = info && info.plot && typeof info.plot.node === 'function' ? info.plot.node() : null;
-    if (!node || !xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset)) continue;
+    if (!node || !xa || !ya || !isFinite(xa._offset) || !isFinite(ya._offset) || empty(xa, ya)) continue;
     var at = translation(node);
     if (!at) continue;
     var w = clipSize(info.clipRect, 'width'), h = clipSize(info.clipRect, 'height');
@@ -276,6 +388,11 @@ const _PLOTLYJS_PATCHES = (
 	math_output = raw"""{fontCache:"local"}""" => raw"""{fontCache:"none",mtextInheritFont:!0}""",
 	# Annotations put math 1 px to the left of where plain text goes.
 	math_annotation = raw"""O.select("svg").attr({x:k+Mt-1,y:k+xt})""" => raw"""O.select("svg").attr({x:k+Mt,y:k+xt})""",
+	# plotly.js puts the text line of a math tick label at a fixed distance from
+	# the axis, so the numerator of a tall fraction lay on the axis line. A label
+	# of a horizontal axis moves away by what its math reaches beyond that line.
+	math_ticks = raw"""G=Y*{end:-.5,start:.5}[X];Z.attr("transform",$+Y3(G,0))""" =>
+		raw"""G=Y*{end:-.5,start:.5}[X],_s=Z.select(".math-strut").node(),_e=0;_s&&t._id.charAt(0)==="x"&&(_e=t.side==="top"===/inside/.test(t.ticklabelposition)?+_s.getAttribute("data-rise"):-_s.getAttribute("data-drop"),fl(B)&&(_e*=Math.abs(Math.cos(B*Math.PI/180))));Z.attr("transform",Y3(0,_e)+$+Y3(G,0))""",
 	# legend.js measures and places the legend title's math group with
 	# `scrollbox.select("g[class*=math-group]")`, which finds the group of the
 	# first math ENTRY when one comes earlier in the scroll box (measured: the
@@ -311,20 +428,32 @@ const _PLOTLYJS_PATCHES = (
 	axis_title_autoshift = raw"""ce==="l"&&(we+=Mde(t))""" => raw"""we+=ce==="l"?Mde(t)+t._titleBox[0]:t._titleBox[1]""",
 	axis_title_shift = raw"""}var c=Br.getPxPosition(e,t),f,h,p;""" =>
 		raw"""}o+=t._titleBox[t.side==="bottom"||t.side==="right"?0:1];var c=Br.getPxPosition(e,t),f,h,p;""",
+	figure_text = raw"""var o=e._fullLayout,s=e._fullLayout._size,l=e._context.edits,u,c;""" =>
+		raw"""var o=e._fullLayout,s=e._fullLayout._size,l=e._context.edits,u,c;(""" * _PLACE_FIGURE_TEXT_JS * raw""")(t,s,o);""",
+	insets = raw"""}}K5t(e)};cu.finalDraw""" => raw"""}}K5t(e),(""" * _PLACE_INSETS_JS * raw""")(e)};cu.finalDraw""",
+	# An axis reserves the margin of its labels at the full domain of the axis
+	# it crosses. plotly.js took the domain an equal aspect ratio had narrowed,
+	# found room for the y labels beside the narrow plot, and gave the left
+	# margin back: every paper fraction (insets, figure texts) then meant
+	# another place than the one it was computed for.
+	aspect_margin = raw"""t.anchor==="free"?t.position:t._anchorAxis.domain[Ee[0]]""" =>
+		raw"""t.anchor==="free"?t.position:(t._anchorAxis._inputDomain||t._anchorAxis.domain)[Ee[0]]""",
 	# An axis whose `title.standoff` is the one recorded in
 	# `layout.meta["plotlysupply:titlegap"]` (axis name => [standoff, gap px],
 	# src/sci/axes.jl `_axes_title_gap_updates!`) asks for its title box to sit
-	# exactly `gap` px beyond the union of its tick label boxes. plotly.js
-	# places a title by formula, so the gap depended on the font and the side,
-	# and then only pushes a title out of the labels it overlaps. The first
-	# change hands the recorded gap to the title; the second measures the drawn
-	# boxes of the title and of every tick label and moves the title to the
-	# gap, nearer or further, never beyond the paper (its `maxShift`). Every
-	# other title is placed as before.
+	# exactly `gap` px beyond the union of its tick label boxes, or beyond the
+	# axis line and its outside ticks where no label reaches further (no ticks,
+	# labels off or inside). plotly.js places a title by formula, so the gap
+	# depended on the font and the side, and then only pushes a title out of
+	# the labels it overlaps. The first change hands the recorded gap and the
+	# axis edge (`base`) to the title; the second measures the drawn boxes of
+	# the title and of every tick label and moves the title to the gap, nearer
+	# or further, never beyond the paper (its `maxShift`). Every other title is
+	# placed as before.
 	title_gap = raw"""t.title.hasOwnProperty("standoff")&&(d.pad=0)}return t._titleStandoff=o,b_t.draw""" =>
-		raw"""t.title.hasOwnProperty("standoff")&&(d.pad=0);var _G=r.meta&&r.meta["plotlysupply:titlegap"],_g=_G&&_G[t._name];Array.isArray(_g)&&_g[0]===t.title.standoff&&typeof _g[1]==="number"&&isFinite(_g[1])&&(d.gap=_g[1])}return t._titleStandoff=o,b_t.draw""",
+		raw"""t.title.hasOwnProperty("standoff")&&(d.pad=0);var _G=r.meta&&r.meta["plotlysupply:titlegap"],_g=_G&&_G[t._name];Array.isArray(_g)&&_g[0]===t.title.standoff&&typeof _g[1]==="number"&&isFinite(_g[1])&&(d.gap=_g[1],d.base=c+(t.side==="bottom"||t.side==="right"?1:-1)*(t.ticks==="outside"?t.ticklen:0))}return t._titleStandoff=o,b_t.draw""",
 	title_scoot = raw"""Ne=l.maxShift||Te*(Re[l.side]-me[l.side]),tt=0;if(Ne<0)tt=Ne;else{var it=l.offsetLeft||0,Mt=l.offsetTop||0;me.left-=it,me.right-=it,me.top-=Mt,me.bottom-=Mt,l.selection.each(function(){var St=QC.bBox(this);Gx.bBoxIntersect(me,St,te)&&(tt=Math.max(tt,Te*(St[l.side]-me[se])+te))}),tt=Math.min(Ne,tt),a._titleScoot=Math.abs(tt)}if(tt>0||Ne<0){""" =>
-		raw"""Ne,tt=0;if(Gxt(l.gap)){var _r=re.node().getBoundingClientRect(),_p=i._paper.node().getBoundingClientRect(),_q=_p.width>0?i.width/_p.width:1,_f={left:(_r.left-_p.left)*_q,right:(_r.right-_p.left)*_q,top:(_r.top-_p.top)*_q,bottom:(_r.bottom-_p.top)*_q},_k=-1/0;Ne=l.maxShift||Te*(Re[l.side]-_f[l.side]),l.selection.each(function(){var St=this.getBoundingClientRect();St.width>0&&St.height>0&&(_k=Math.max(_k,Te*(St[l.side]-_r[se])))}),tt=isFinite(_k)?Math.min(Ne,_k*_q+l.gap):0,a._titleScoot=Math.max(tt,0)}else if((Ne=l.maxShift||Te*(Re[l.side]-me[l.side]))<0)tt=Ne;else{var it=l.offsetLeft||0,Mt=l.offsetTop||0;me.left-=it,me.right-=it,me.top-=Mt,me.bottom-=Mt,l.selection.each(function(){var St=QC.bBox(this);Gx.bBoxIntersect(me,St,te)&&(tt=Math.max(tt,Te*(St[l.side]-me[se])+te))}),tt=Math.min(Ne,tt),a._titleScoot=Math.abs(tt)}if(tt!==0){""",
+		raw"""Ne,tt=0;if(Gxt(l.gap)){var _r=re.node().getBoundingClientRect(),_p=i._paper.node().getBoundingClientRect(),_q=_p.width>0?i.width/_p.width:1,_f={left:(_r.left-_p.left)*_q,right:(_r.right-_p.left)*_q,top:(_r.top-_p.top)*_q,bottom:(_r.bottom-_p.top)*_q},_k=-1/0;Ne=l.maxShift||Te*(Re[l.side]-_f[l.side]),l.selection.each(function(){var St=this.getBoundingClientRect();St.width>0&&St.height>0&&(_k=Math.max(_k,Te*(St[l.side]-_r[se])))}),tt=Math.min(Ne,Math.max(_k*_q,Te*(l.base-_f[se]))+l.gap),a._titleScoot=Math.max(tt,0)}else if((Ne=l.maxShift||Te*(Re[l.side]-me[l.side]))<0)tt=Ne;else{var it=l.offsetLeft||0,Mt=l.offsetTop||0;me.left-=it,me.right-=it,me.top-=Mt,me.bottom-=Mt,l.selection.each(function(){var St=QC.bBox(this);Gx.bBoxIntersect(me,St,te)&&(tt=Math.max(tt,Te*(St[l.side]-me[se])+te))}),tt=Math.min(Ne,tt),a._titleScoot=Math.abs(tt)}if(tt!==0){""",
 	# A colorbar with math tick labels never finished: its drawing waits for
 	# every pending promise of the figure once the labels are typeset, and by
 	# then its own is one of them. It waits for the others.
@@ -434,6 +563,39 @@ const _PLOTLYJS_PATCHES = (
 	# (`_fin_bar_end_needs`).
 	overflow_labels = raw"""if(!(!I||I==="allow")){var B=I.indexOf("hide")!==-1,""" =>
 		raw"""if(!(!I||I==="allow"||I==="hide past div"&&(!t._name||t.automargin===!0&&i.margin.autoexpand))){var B=I.indexOf("hide")!==-1,""",
+	# cartesian/constraints.js shrinks the domain of an equal-aspect axis to what its
+	# data need, and that of an axis without data to nothing: the plot vanished.
+	aspect_no_data = raw"""f*=S),l.autorange){var x=l.r2l(l.range[0])""" =>
+		raw"""f*=S),l.autorange&&(function(q){return q.min.length+q.max.length>0})(xV.concatExtremes(t,l))){var x=l.r2l(l.range[0])""",
+	# It narrows the axes one after another, and an axis overlaying one of them takes
+	# the domain that one has at the moment: a second x axis that came first kept the
+	# whole domain, its line began outside the plot, and the export was refused.
+	overlaid_domain = raw"""Sve(l,f,r)}}}};$6.getAxisGroup""" =>
+		raw"""Sve(l,f,r)}}}if(i.length)for(var _q in r)/^[xy]axis[0-9]*$/.test(_q)&&r[_q].overlaying&&r[_q].range&&r[_q].setScale()};$6.getAxisGroup""",
+	# sankey/render.js moves a diagram to its final size (known once the margins
+	# hold the title) in an animation of half a second: an image showed the nodes
+	# and links on their way. A static drawing is put in place at once.
+	sankey_frame = raw"""u.transition().ease(Nn.ease).duration(Nn.duration).attr("transform",srt)""" =>
+		raw"""(n?u:u.transition().ease(Nn.ease).duration(Nn.duration)).attr("transform",srt)""",
+	sankey_nodes = raw"""v.transition().ease(Nn.ease).duration(Nn.duration).call(Fre)""" =>
+		raw"""(n?v:v.transition().ease(Nn.ease).duration(Nn.duration)).call(Fre)""",
+	sankey_node_size = raw"""g.transition().ease(Nn.ease).duration(Nn.duration).call(ort)""" =>
+		raw"""(n?g:g.transition().ease(Nn.ease).duration(Nn.duration)).call(ort)""",
+	# bar/cross_trace_calc.js puts the ticks on the positions of the bars. The
+	# position of a bar with an `offset` is not where it stands: the bins 0..1, 1..2,
+	# ... got the ticks 0.5, 1.5, ... instead of their edges.
+	offset_ticks = raw"""AA.minDtick(e,t.minDiff,t.distinctPositions[0],r);""" =>
+		raw"""AA.minDtick(e,t.minDiff,t.distinctPositions[0],r&&!i.every(function(q){return q[0].trace.offset!==void 0}));""",
+	# bar/layout_defaults.js chooses one bar gap for the whole figure, 0 as soon as
+	# one subplot has a histogram: the bars of a bar chart beside it touched. The
+	# same rule is applied to each subplot, unless the figure sets `bargap`.
+	bar_gap = raw"""gap:a.bargap,groupgap:a.bargroupgap};wG(e,r,i,l,p)""" =>
+		raw"""gap:(function(){var y=e.layout||{},v=(y.template||{}).layout||{};if(y.bargap!=null||v.bargap!=null)return a.bargap;var g=l.concat(s);return g.some(function(m){var _=m[0].trace;return _.type==="histogram"&&(_.orientation==="h"?i:r).type!=="category"})&&!(a.barmode==="group"&&g.length>1)?0:.2})(),groupgap:a.bargroupgap};wG(e,r,i,l,p)""",
+	# heatmap/plot.js rounds the size of the drawn image to whole pixels, and a
+	# field ended up to half a pixel before its frame when the plot area is not a
+	# whole number of pixels wide (journal widths, equal aspect).
+	heatmap_size = raw"""St.attr({height:F,width:R,x:A,y:k,"xlink:href":Z.toDataURL("image/png")})""" =>
+		raw"""St.attr({height:M-k,width:T-A,x:A,y:k,"xlink:href":Z.toDataURL("image/png")})""",
 	# heatmap/plot.js fits the text of the cells by its number of characters and
 	# counted those of the tags: "S<sub>11</sub>" was drawn at a third of its size.
 	heatmap_text_size = raw"""for(L=0;L<Ke;L++)at=Math.max(at,He[L].length);st.push(""" =>
@@ -457,36 +619,36 @@ const _PLOTLYJS_PATCHES = (
 		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(e,"country names")""",
 	unknown_state = raw"""y2.log("Unrecognized US location: "+e+".")""" =>
 		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(e,"USA-states")""",
-	# legend/draw.js anchors an inside legend to the whole paper before the
-	# final axis constraints and automargins settle. Before plot_api.js emits
-	# the settled afterplot event, a package-managed primary legend moves to
-	# the solved equal-aspect axes. A marker records the paper placement so a
-	# user edit or drag of that placement takes precedence.
+	# The same for a place it has no outline of on this map (an ISO-3 code, a small
+	# state) and an id the user's GeoJSON does not have. Looking the code up as a name
+	# records one that is no country at all as unknown.
+	missing_outline = raw"""y2.log(`Location with id ${i} does not have a matching topojson feature at this resolution.`)""" =>
+		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(t,"outline"),e==="ISO-3"&&RQt["country names"](t)""",
+	missing_feature = raw"""y2.log(["Location *"+u+"*","does not have a matching feature with id-key","*"+t.featureidkey+"*."].join(" "))""" =>
+		raw"""(window.__plotlysupplyUnknownPlaces||(window.__plotlysupplyUnknownPlaces=new Map)).set(u,"geojson-id")""",
+	# legend/draw.js places a legend before the final axis constraints and
+	# automargins settle. Before plot_api.js emits the settled afterplot event,
+	# a legend placed against an equal-aspect box moves to the drawn one.
 	legend_axes = raw"""function xA(e){var t=e._fullLayout;t._redrawFromAutoMarginCount?t._redrawFromAutoMarginCount--:e.emit("plotly_afterplot")}""" =>
 		raw"""function xA(e){var t=e._fullLayout;
 if(t._redrawFromAutoMarginCount){t._redrawFromAutoMarginCount--;return}
-var placement=t.meta&&t.meta["plotlysupply:legendaxes"];
-if(Array.isArray(placement)&&t.showlegend){
-  var legend=t.legend,x=t.xaxis,y=t.yaxis;
-  if(legend&&legend.xref==="paper"&&legend.yref==="paper"&&
-     placement[0]===legend.x&&placement[1]===legend.y&&
-     placement[2]===legend.xanchor&&placement[3]===legend.yanchor&&
-     x&&y&&(x.scaleanchor==="y"||y.scaleanchor==="x")&&
-     x.constrain==="domain"&&y.constrain==="domain"){
-    var group=t._infolayer.select("g.legend");
-    var h=legend.xanchor==="right"?1:(legend.xanchor==="center"?.5:0);
-    var v=legend.yanchor==="bottom"?1:(legend.yanchor==="middle"?.5:0);
-    var left=x._offset+legend.x*x._length-h*legend._width;
-    var top=y._offset+(1-legend.y)*y._length-v*legend._effHeight;
-    if(isFinite(left)&&isFinite(top)&&!group.empty()){
-      if(t.margin.autoexpand){
-        left=Math.max(0,Math.min(left,t.width-legend._width));
-        top=Math.max(0,Math.min(top,t.height-legend._effHeight));
-      }
-      group.attr("transform","translate("+left+","+top+")");
-    }
+Object.keys(t.meta&&t.meta["plotlysupply:boxes"]||{}).forEach(function(id){
+  var legend=/^legend\d*$/.test(id)&&t.showlegend&&t[id];
+  if(!legend||legend.xref!=="paper"||legend.yref!=="paper")return;
+  var moved=(""" * _PLACE_ON_BOX_JS * raw""")(t,id,legend.x,legend.y);
+  var group=t._infolayer.select("g."+id);
+  if(!moved||group.empty())return;
+  var h=legend.xanchor==="right"?1:(legend.xanchor==="center"?.5:0);
+  var v=legend.yanchor==="bottom"?1:(legend.yanchor==="middle"?.5:0);
+  var left=t._size.l+legend.x*t._size.w+moved[0]-h*legend._width;
+  var top=t._size.t+(1-legend.y)*t._size.h+moved[1]-v*legend._effHeight;
+  if(!isFinite(left)||!isFinite(top))return;
+  if(t.margin.autoexpand){
+    left=Math.max(0,Math.min(left,t.width-legend._width));
+    top=Math.max(0,Math.min(top,t.height-legend._effHeight));
   }
-}
+  group.attr("transform","translate("+left+","+top+")");
+});
 e.emit("plotly_afterplot")}""",
 	# Plotly.toImage (savefig svg/png/jpeg/tiff, `to_image`, `download_image` and
 	# the modebar's camera button) captures a copy of the figure that it draws

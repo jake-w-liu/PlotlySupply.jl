@@ -193,6 +193,14 @@ end
 @testset "funnel, waterfall, indicator, financial" begin
     # Plotly hides a funnel's value axis; an x title shows it.
     @test _lookup(plot_funnel([2, 1], ["a", "b"]; xlabel = "Users").layout, :xaxis, :visible) === true
+    # Its numbers count from the middle of the bars: none are drawn unless asked for.
+    @test isempty(_lookup(plot_funnel([2, 1], ["a", "b"]; xlabel = "Users").layout, :xaxis, :tickvals))
+    @test _lookup(plot_funnel([2, 1], ["a", "b"]; xlabel = "Users", xticks = [-1, 1]).layout, :xaxis, :tickvals) == [-1, 1]
+    cells = subplots(1, 2; sync = false)
+    add_trace!(cells, bar(x = [2, 1], y = ["a", "b"], orientation = "h"); row = 1, col = 1)
+    foreach(col -> plot_funnel!(cells, [2, 1], ["a", "b"]; row = 1, col = col, xlabel = "Users"), 1:2)
+    @test !haskey(cells.plot.layout[:xaxis], :tickvals)  # the bars keep their numbers
+    @test isempty(_lookup(cells.plot.layout, :xaxis2, :tickvals))
     log_x = plot_scatter([1, 10], [1, 2]; xscale = "log")
     @test _api_atomic(log_x, () -> plot_funnel!(log_x, [1, 2], ["a", "b"]), "logarithmic")
     @test _api_throws(() -> plot_waterfall(["a"], [1]; measure = ["sum"]), "`measure[1]`")
@@ -215,6 +223,11 @@ end
     day(n) = PlotlySupply.Dates.Date(2024, 1, n)
     c = plot_candlestick([day(1), day(2)], [1, 2], [2, 3], [0.5, 1.5], [1.8, 2.2]; xticks = [day(1), day(2)])
     @test _lookup(c.layout, :xaxis, :tickvals) == ["2024-01-01", "2024-01-02"]
+    # Plotly's range slider would lie on the cell below; one the user asks for stays.
+    @test _lookup(c.layout, :xaxis, :rangeslider, :visible) === false
+    update_xaxes!(c; rangeslider_visible = true)
+    plot_ohlc!(c, [day(1), day(2)], [1, 2], [2, 3], [0.5, 1.5], [1.8, 2.2])
+    @test _lookup(c.layout, :xaxis, :rangeslider, :visible) === true
 end
 
 @testset "sankey, parcoords, ternary, image" begin

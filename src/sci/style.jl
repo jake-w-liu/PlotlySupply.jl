@@ -312,9 +312,11 @@ const _STYLE_BUILTIN_TEMPLATES = (
 	:ygridoff,
 )
 
+# The layout fields of a template, for reading only: they are the template's
+# own storage (a copy per lookup took a sixth of the time of a grid mutation).
 function _template_layout_fields(t::PlotlyBase.Template)
 	layout = t.layout
-	return layout isa PlotlyBase.Layout ? layout.fields : _symbol_dict(layout)
+	return layout isa Union{PlotlyBase.Layout, PlotlyBase.PlotlyAttribute} ? layout.fields : _symbol_dict(layout)
 end
 
 # The colour the axes, tick labels and legend sit on: paper_bgcolor, then
@@ -1509,6 +1511,7 @@ function _style_trace_defaults(style::PlotStyle, trace_index::Integer)
 	style.linewidth > 0 && (defaults[:linewidth] = _style_number(style.linewidth))
 	style.marker_size > 0 && (defaults[:marker_size] = _style_number(style.marker_size))
 	style.errorbar_width > 0 && (defaults[:errorbar_width] = _style_number(style.errorbar_width))
+	isempty(style.font_color) || (defaults[:errorbar_color] = style.font_color)
 	cycle = style.cycle
 	if cycle in _STYLE_DASH_CYCLES
 		defaults[:dash] = _STYLE_DASH_CYCLE[mod1(trace_index, length(_STYLE_DASH_CYCLE))]
@@ -2046,20 +2049,30 @@ function _style_outline_default_updates(trace, defaults, explicit, who::Abstract
 	)
 end
 
+# Bars, whose error bars the plotly templates draw in their own ink (those of a
+# curve take the colour of the curve).
+const _STYLE_ERRORBAR_INK_TYPES = Set{String}(["bar", "histogram"])
+
 # `thickness` of every error-bar container the trace already has (none is
-# created), where it is unset and the bars are not hidden (`visible = false`).
+# created), where it is unset and the bars are not hidden (`visible = false`);
+# on bars also `color`, the ink of the style's text.
 function _style_errorbar_default_updates(trace, defaults, who::AbstractString)
 	updates = Dict{Symbol, Any}()
-	haskey(defaults, :errorbar_width) || return updates
-	keys_for_type = get(_STYLE_ERRORBAR_TRACE_TYPES, _style_trace_type(trace), ())
+	type = _style_trace_type(trace)
+	fill = Dict{Symbol, Any}()
+	haskey(defaults, :errorbar_width) && (fill[:thickness] = defaults[:errorbar_width])
+	type in _STYLE_ERRORBAR_INK_TYPES && haskey(defaults, :errorbar_color) &&
+		(fill[:color] = defaults[:errorbar_color])
+	isempty(fill) && return updates
+	keys_for_type = get(_STYLE_ERRORBAR_TRACE_TYPES, type, ())
 	fields = trace.fields
 	for key in keys_for_type
 		container = get(fields, key, nothing)
 		container === nothing && continue
 		bars = _style_container_dict(container, String(key), who)
 		(isempty(bars) || get(bars, :visible, true) === false) && continue
-		_style_value_unset(get(bars, :thickness, nothing)) || continue
-		updates[key] = _style_update_path(container, (), Dict(:thickness => defaults[:errorbar_width]), String(key), who)
+		unset = filter(entry -> _style_value_unset(get(bars, entry.first, nothing)), fill)
+		isempty(unset) || (updates[key] = _style_update_path(container, (), unset, String(key), who))
 	end
 	return updates
 end
@@ -3705,6 +3718,7 @@ function _figsize_write!(fig, w::Float64, h::Float64)
 	fields[:height] = _style_number(h)
 	# The size is the user's: the finalizer never resizes it (figsize-01).
 	_fin_mark_user_size!(_plot_layout(fig))
+	_legend_reflow_columns!(fig)
 	_refresh!(fig)
 	return nothing
 end

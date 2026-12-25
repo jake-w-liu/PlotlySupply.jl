@@ -337,10 +337,10 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		@test place() == before
 	end
 	@testset "a long legend is drawn whole; a page too small for it is reported" begin
-		many() = plot_scatter(x, [x .+ k for k in 1:24]; legend = ["design $k" for k in 1:24])
+		many(n = 24) = plot_scatter(x, [x .+ k for k in 1:n]; legend = ["design $k" for k in 1:n])
 		entries(f) = count("class=\"legendtext\"", String(savefig(f; format = "svg")))
 		@test (@test_logs entries(many())) == 24
-		@test (@test_logs (:warn, r"too small for the legends.* px higher") entries(with_style(many, :ieee))) == 24
+		@test (@test_logs (:warn, r"too small for the legends.* px higher") entries(with_style(() -> many(60), :ieee))) == 60
 	end
 	@testset "legends of pie slices" begin
 		pies, entries = "g.pielayer g.trace", "text[class^=legend][class\$=text]"

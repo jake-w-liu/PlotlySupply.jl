@@ -39,6 +39,20 @@ const _HZ = [sin(a) * cos(b) for a in _HX, b in _HY]
     end
 end
 
+@testset "axis titles stay on the page without tick labels" begin
+    for off in ((tickmode = "array", tickvals = Float64[]), (showticklabels = false,), (ticklabelposition = "inside",))
+        fig = with_style(() -> plot_scatter(1:4, 1:4; xlabel = "gypsy", ylabel = "Tbdf"), :ieee)
+        update_xaxes!(fig; off...)
+        update_yaxes!(fig; off...)
+        boxes, width, height = _svg_boxes(fig, ["g.g-xtitle", "g.g-ytitle"])
+        x, y, plot = only(boxes["g.g-xtitle"]), only(boxes["g.g-ytitle"]), only(boxes["plot"])
+        # Half a line (5.3 px) between the axis line and the title, and paper beyond it.
+        @test x[2] - plot[4] ≈ 5.3 atol = 0.5
+        @test plot[1] - y[3] ≈ 5.3 atol = 0.5
+        @test height - x[4] > 3 && y[1] > 3
+    end
+end
+
 @testset "subplots: size, title, spacing, ratios, spans" begin
     sf = subplots(2, 1; sync = false, title = "Overview", width = 700, height = 500)
     @test _text(_lay(sf)) == "Overview" && (_lay(sf)[:width], _lay(sf)[:height]) == (700, 500)

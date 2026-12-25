@@ -1912,10 +1912,12 @@ function _legend_write_block!(
 	return nothing
 end
 
-# Preserve ownership of a package-placed, single-panel Cartesian legend
-# through export copies. Plotly.js checks the saved x/y/anchors before
-# drawing it against the axis box. `false` is an explicit `set_legend!`
-# placement, even when it happens to match a package corner.
+# Ownership of the legend the best-position rule placed on a single figure with
+# equal axes: `[x, y, xanchor, yanchor, position]`. The layout engine puts such a
+# legend on the plot box, not on the paper, so its coordinates alone do not tell
+# the position; a legend that is no longer at the recorded ones was moved by the
+# user. `false` is an explicit `set_legend!` placement, even when it happens to
+# match a package corner.
 function _legend_record_axes_placement!(p::Plot, position; explicit::Bool = false)
 	layout = p.layout
 	fields = layout.fields
@@ -1933,7 +1935,7 @@ function _legend_record_axes_placement!(p::Plot, position; explicit::Bool = fals
 		false
 	elseif position isa Symbol && position in _SCAT_LEGEND_POSITIONS
 		legend = get(fields, :legend, nothing)
-		Any[_cmn_mapping_get(legend, k) for k in _LEGEND_AXES_PLACEMENT_FIELDS]
+		Any[(_cmn_mapping_get(legend, k) for k in _LEGEND_AXES_PLACEMENT_FIELDS)..., String(position)]
 	else
 		nothing
 	end
@@ -2743,8 +2745,10 @@ function _apply_subplot_legends!(
 				# the layout engine sets its coordinates in the room it reserved,
 				# and the rule turns a row below the cell into a column as entries
 				# are added (`_legend_rule_placement`).
+				# With equal axes the layout engine placed it on the plot box.
+				xbox, ybox = something(recorded ? _lt_recorded_box(p.layout, legend_id) : nothing, (xdom, ydom))
 				auto = any(positions) do position
-					expected = _legend_rule_placement(p, legend_id, position, xdom, ydom, legend_inset; before = auto_from)
+					expected = _legend_rule_placement(p, legend_id, position, xbox, ybox, legend_inset; before = auto_from)
 					position in _SCAT_LEGEND_OUTSIDE_POSITIONS || return _legend_inside_placement_matches(current, expected)
 					# The rule's row below the cell moved above it, a tier clear
 					# of a neighbour's (`_lt_tier_cell_legends!`).
@@ -2752,15 +2756,15 @@ function _apply_subplot_legends!(
 					   _legend_placement_matches(current, merge(expected, Dict{Symbol, Any}(:yanchor => "bottom")),
 						(:xanchor, :yanchor, :xref, :yref))
 						y = get(current, :y, nothing)
-						return !(y isa Real) || y >= ydom[2] - _LEGEND_PLACEMENT_TOL
+						return !(y isa Real) || y >= ybox[2] - _LEGEND_PLACEMENT_TOL
 					end
 					_legend_placement_matches(current, expected,
 						recorded ? (:xanchor, :yanchor, :xref, :yref) : (:xanchor, :yanchor, :xref, :yref, :orientation)) || return false
 					x = get(current, :x, nothing)
 					y = get(current, :y, nothing)
 					(x isa Real && y isa Real) || return true
-					return position === :outside_right ? x >= xdom[2] - _LEGEND_PLACEMENT_TOL :
-						y <= ydom[1] + _LEGEND_PLACEMENT_TOL
+					return position === :outside_right ? x >= xbox[2] - _LEGEND_PLACEMENT_TOL :
+						y <= ybox[1] + _LEGEND_PLACEMENT_TOL
 				end
 			end
 			# Moved by the user since: the rule no longer owns it.
@@ -7605,7 +7609,8 @@ function _subplot_delegate_mutator_impl!(
 				call_kwargs = merge(kw, (fontsize = 0,))
 			end
 		end
-		isempty(dropped) || @warn "$(who): per-subplot plot_*! ignores figure-level keyword(s) $(dropped); set them on the `subplots(...)` call or via `relayout!(sf; ...)`."
+		isempty(dropped) || @warn "$(who): a subplot ignores figure-level keyword(s) $(join(dropped, ", ")); set them on the `subplots(...)` call or via `relayout!(sf; ...)`." *
+			(:title in dropped ? " The title of one subplot is set with `title!(sf, \"...\"; row, col)`." : "")
 	end
 	tmp = Plot(Vector{GenericTrace}(undef, 0), Layout())
 	# The scratch axes start as the target axes (type, range, ticks), so the
@@ -10399,15 +10404,15 @@ and each cell legend of a `SubplotFigure` (Cartesian cells with any y axes,
 polar cells), goes where its box covers the fewest data points, line segments
 and filled areas (and, in a polar cell, the tick labels): the corners
 first (top right, top left, bottom left, bottom right), then the middle of
-the right, left, bottom and top edges, then the centre. Later calls of the
+the right, left, bottom and top edges, never the centre. Later calls of the
 scatter and line families move it again as data is added, as long as it sits
 where this rule put it; a legend placed anywhere else (`set_legend!`,
 `relayout!`) keeps its place. When every position covers something the
-legend takes the one covering the least; move it with `set_legend!` (e.g. to
-an `:outside_*` position) then. A trace the estimate does not model (bars,
-heatmaps, other x axes, stacked fills or fills to another trace) or
-non-numeric coordinates make the data extent unknown; the rule then uses the
-top-right default."""
+legend goes outside the axes: to the right of a plot at least 360 px wide, below
+a narrower one (a legend of a polar cell takes the position covering the
+least). Bars, boxes and violins count like curves. A trace the estimate does
+not model (heatmaps, other x axes, stacked fills or fills to another trace)
+makes the data extent unknown; the rule then uses the top-right default."""
 const _SCAT_INSET_DOC = """
 `row`/`col` select the cell (default: the active
   cell) and `inset = k` draws on inset `k` (see [`inset!`](@ref)); the axis
@@ -11526,6 +11531,12 @@ function _scat_legend_window(
 	if bounds[1] !== nothing && bounds[2] !== nothing && bounds[1] != bounds[2]
 		return bounds[1], bounds[2]
 	end
+	# The view the finalizer keeps around fields and arrows.
+	log_scale = _fin_axis_type(layout, key) == "log"
+	clip = _fin_sticky_clip(axis)
+	if clip !== nothing && autorange !== false && !(log_scale && clip[1] <= 0)
+		return log_scale ? (log10(clip[1]), log10(clip[2])) : clip
+	end
 	# One typed pass over the finite values. `values` is one coordinate vector
 	# or a collection of them (a million points each: nothing is chained or
 	# copied; each part is scanned by a function barrier).
@@ -11613,8 +11624,16 @@ end
 # area was 64 px wide and the y tick labels ran off the page.
 function _scat_legend_plot_px(p::Plot)
 	width, height = _fin_layout_size(p.layout)
-	margins = _fin_margins(p.layout, _fin_collect_axes(p), width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
-	return max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
+	accs = _fin_collect_axes(p)
+	margins = _fin_margins(p.layout, accs, width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	w, h = max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
+	# Equal axes are drawn on a box of the data's shape inside that area.
+	for (xkey, ykey, w_per) in _fin_aspect_cells(p.layout, accs)
+		(xkey === :xaxis && ykey === :yaxis) || continue
+		aspect = _fin_cell_aspect(p.layout, xkey, ykey, w_per, accs)
+		aspect === nothing || return min(w, h * aspect[1]), min(h, w / aspect[1])
+	end
+	return w, h
 end
 
 # The plot area (px) of `p`, `width_px` x `height_px` now, once the finalizer
@@ -12876,11 +12895,22 @@ end
 # by its anchors, container references and orientation only: the layout
 # engine places the legend in the room it reserved (`x` or `y`), so the
 # coordinates are not the ones `_legend_placement` writes.
-_scat_legend_is(p::Plot, position::Symbol) = _scat_legend_at(
+_scat_legend_is(p::Plot, position::Symbol) = _scat_legend_recorded(p) === position || _scat_legend_at(
 	p, _scat_position_placement(position);
 	keys = position in _SCAT_LEGEND_OUTSIDE_POSITIONS ?
 		(:xanchor, :yanchor, :xref, :yref, :orientation) : _LEGEND_PLACEMENT_KEYS,
 )
+
+# The position in the ownership record of `_legend_record_axes_placement!` while
+# the legend is still where the record says, else `nothing`.
+function _scat_legend_recorded(p::Plot)
+	record = _fin_meta_get(p.layout, _LEGEND_AXES_PLACEMENT_KEY)
+	(record isa AbstractVector && length(record) == length(_LEGEND_AXES_PLACEMENT_FIELDS) + 1) || return nothing
+	legend = get(p.layout.fields, :legend, nothing)
+	all(isequal(value, _cmn_mapping_get(legend, k)) for (k, value) in zip(_LEGEND_AXES_PLACEMENT_FIELDS, record)) ||
+		return nothing
+	return Symbol(record[end])
+end
 
 # State of the legend of `fig` before a call of this family writes anything:
 # `:none` (not placed yet), `:auto` (where this rule puts it for the figure as
@@ -12893,11 +12923,7 @@ function _scat_legend_state(fig)
 	p = _plot_obj(fig)
 	record = _fin_meta_get(p.layout, _LEGEND_AXES_PLACEMENT_KEY)
 	record === false && return :fixed
-	if record isa AbstractVector && length(record) == length(_LEGEND_AXES_PLACEMENT_FIELDS)
-		legend = get(p.layout.fields, :legend, nothing)
-		all(isequal(value, _cmn_mapping_get(legend, k)) for (k, value) in
-			zip(_LEGEND_AXES_PLACEMENT_FIELDS, record)) || return :fixed
-	end
+	record === nothing || return _scat_legend_recorded(p) === nothing ? :fixed : :auto
 	any(
 		position -> _scat_legend_is(p, position),
 		(_SCAT_LEGEND_POSITIONS..., _SCAT_LEGEND_OUTSIDE_POSITIONS...),
@@ -12924,6 +12950,7 @@ function _scat_place_legend!(fig, before::Symbol)
 	before === :none && !_scat_legend_is(p, :topright) && return nothing
 	position = something(_scat_best_legend_position(p), :topright)
 	_scat_legend_remember!(fig, position)
+	_SCAT_LEGEND_VIEW[p] = _scat_legend_view(p)
 	placement = _scat_position_placement(position)
 	if !_scat_legend_is(p, position)
 		_legend_write_block!(p, :legend; placement = placement, replace_placement = true)
@@ -12931,6 +12958,37 @@ function _scat_place_legend!(fig, before::Symbol)
 	end
 	_legend_record_axes_placement!(p, position)
 	return nothing
+end
+
+# What the best position depends on besides the traces: the ranges and types of
+# the axes, the size of the figure (as the user gave it) and the text sizes.
+function _scat_legend_view(p::Plot)
+	layout = p.layout
+	axes = Any[(key, (_cmn_mapping_get(axis, name) for name in
+		(:range, :autorange, :type, :scaleanchor, :scaleratio, :overlaying))...)
+		for (key, axis) in layout.fields if _fin_is_axis_key(key)]
+	ours = _fin_meta_get(layout, _FIN_SIZE_KEY) isa AbstractVector
+	size(key) = _cmn_mapping_get(_cmn_mapping_get(get(layout.fields, key, nothing), :font), :size)
+	return hash((length(p.data), sort!(axes; by = first), ours ? nothing : _fin_layout_size(layout),
+		_cmn_mapping_get(get(layout.fields, :font, nothing), :size), size(:legend)))
+end
+
+# The view each figure had when its automatic legend was last scored.
+const _SCAT_LEGEND_VIEW = WeakKeyDict{Plot, UInt64}()
+
+# An automatic legend follows its curves when only the view changed
+# (`xrange!`, `figsize!`, `relayout!`), as a cell legend of a grid does
+# (`_lt_follow_rule!`). Called by the finalizer; returns whether it moved.
+function _scat_legend_follow!(fig)
+	p = _plot_obj(fig)
+	placed = _scat_legend_memo(fig)
+	(placed === nothing || placed === :fixed) && return false
+	_scat_legend_rule_active() || return false
+	view = _scat_legend_view(p)
+	get(_SCAT_LEGEND_VIEW, p, nothing) == view && return false
+	_scat_legend_state(fig) === :auto || return false
+	_scat_place_legend!(fig, :auto)
+	return _scat_legend_memo(fig) !== placed
 end
 
 # A figure's last automatic placement avoids scoring it again before an
@@ -13302,8 +13360,8 @@ end
 
 # Histogram on a logarithmic binning axis, which plotly.js cannot bin (see
 # `_stats_log_axis`): the series of one call are counted in Julia on shared
-# bins and drawn as `bar` traces whose bars span their bins exactly (`offset`
-# 0 and `width` = bin width, in data units). Automatic bins have equal width
+# bins and drawn as `bar` traces whose bars span their bins exactly
+# (`_stats_bin_bars`). Automatic bins have equal width
 # in decades (plotly's automatic bins over log10 of the pooled samples,
 # `nbins` approximate); explicit `bins` are linear in data units and must start
 # above 0. Non-positive samples cannot be shown on a log axis and are not
@@ -13311,7 +13369,9 @@ end
 # divide by each bin's width in data units, the cumulative sum is taken after
 # normalization, and under `cumulative` the density norms act as their
 # non-density equivalents. With `grouped`, the series sit side by side inside
-# each bin, each taking an equal share of the bin's width in decades.
+# each bin. plotly.js groups no bars that state their place, so every trace carries
+# the record `_STATS_BINS_META`, from which the finalizer puts the traces of later
+# calls side by side too (`_fin_bin_slots!`).
 #
 # The same counting serves explicit `bins` on a linear axis (`log_axis =
 # false`; automatic bins there stay plotly's own histogram): plotly.js's bins
@@ -13320,6 +13380,47 @@ end
 # counted [2, 3, 2]). Here, as in numpy/matplotlib, the last bin is closed
 # when `stop` is a bin edge: [2, 3, 5]. Each series drops its empty leading
 # and trailing bins, as plotly's histogram does.
+const _STATS_BINS_META = :plotlysupply_bins
+
+# The bars `slot` of `slots` side by side in the bins from `low` to `high` (data
+# units), each with an equal share of its bin, in decades on a log axis: `(x, offset,
+# width)`. `x` is the middle of the bar, as plotly.js makes room for it on both sides.
+function _stats_bin_bars(low::Vector{Float64}, high::Vector{Float64}, slot::Int, slots::Int, log_axis::Bool)
+	scale, unscale = log_axis ? (log10, exp10) : (identity, identity)
+	share = (scale.(high) .- scale.(low)) ./ slots
+	left = slot == 1 ? low : unscale.(scale.(low) .+ (slot - 1) .* share)
+	right = slot == slots ? high : unscale.(scale.(low) .+ slot .* share)
+	x = unscale.((scale.(left) .+ scale.(right)) ./ 2)
+	return x, left .- x, right .- left
+end
+
+# The traces already on the axes a call draws on: those of the figure, or, in a
+# subplot call, of the target cell.
+function _stats_target_traces(fig)
+	cell = _STYLE_CELL[]
+	cell === nothing && return _plot_data(fig)
+	return filter(cell.plot.data) do trace
+		trace isa GenericTrace && _style_trace_cell_key(cell.plot.layout, trace) == cell.key
+	end
+end
+
+# The first edge and the width (decades) of the automatic bins that an earlier call
+# left on the log axis this call draws on: the bins of both then match, as plotly.js
+# shares the automatic bins of an axis. `nothing` without such bins.
+function _stats_log_lattice(fig, horizontal::Bool)
+	for trace in _stats_target_traces(fig)
+		trace isa GenericTrace || continue
+		_cmn_mapping_get(get(trace.fields, :meta, nothing), _STATS_BINS_META) === nothing && continue
+		(get(trace.fields, :orientation, "v") == "h") == horizontal || continue
+		edges = get(trace.fields, :customdata, nothing)
+		(edges isa AbstractVector && length(edges) > 1 && all(bin -> bin[1] > 0, edges)) || continue
+		widths = [log10(bin[2] / bin[1]) for bin in edges]
+		# Explicit bins are linear in data units.
+		all(w -> isapprox(w, widths[1]; rtol = 1e-6), widths) && return (log10(edges[1][1]), widths[1])
+	end
+	return nothing
+end
+
 function _stats_log_histogram_traces(
 	sample_list,
 	who::AbstractString;
@@ -13335,6 +13436,8 @@ function _stats_log_histogram_traces(
 	opacity,
 	patterns,
 	log_axis::Bool = true,
+	offsetgroup::String = "",
+	lattice::Union{Nothing, Tuple{Float64, Float64}} = nothing,
 )
 	series_count = length(sample_list)
 	positions = Vector{Vector{Float64}}(undef, series_count)
@@ -13366,6 +13469,12 @@ function _stats_log_histogram_traces(
 		))
 		# plotly's 1-D rule (oned-hist-logbins), over log10 of the data.
 		start, stop, width = _stats_autobins(pooled, nbins; total = total_length, is2d = false)
+		if lattice !== nothing
+			first_edge, step = lattice
+			low, high = floor.((extrema(pooled) .- first_edge) ./ step .+ 1e-9)
+			high - low < 1000 &&  # far wider data get bins of their own
+				((start, stop, width) = (first_edge + low * step, first_edge + (high + 1) * step, step))
+		end
 		bin_count = _stats_auto_bin_count(start, stop, width, who)
 	else
 		start, stop, width = bins
@@ -13406,28 +13515,21 @@ function _stats_log_histogram_traces(
 			binned > 0 && (counts ./= binned)
 		end
 		cumulative && cumsum!(counts, counts)
-		if grouped
-			# Equal shares of each bin: in decades on a log axis.
-			scale, unscale = log_axis ? (log10, exp10) : (identity, identity)
-			low = scale.(edges[1:(end - 1)])
-			share = (scale.(edges[2:end]) .- low) ./ series_count
-			left = unscale.(low .+ (index - 1) .* share)
-			right = unscale.(low .+ index .* share)
-		else
-			left = edges[1:(end - 1)]
-			right = edges[2:end]
-		end
 		# Empty leading and trailing bins are not drawn (plotly histogram).
 		first_bin = findfirst(!iszero, counts)
 		kept = first_bin === nothing ? (1:0) : (first_bin:findlast(!iszero, counts))
+		slot, slots = grouped ? (index, series_count) : (1, 1)
+		x, offset, width_ = _stats_bin_bars(edges[kept], edges[kept .+ 1], slot, slots, log_axis)
 		kw = Dict{Symbol, Any}(
 			:name => String(names[index]),
-			:offset => 0,
-			:width => (right .- left)[kept],
+			:offset => offset,
+			:width => width_,
 			:customdata => customdata[kept],
 			:hovertemplate => hovertemplate,
+			:meta => Dict{Symbol, Any}(_STATS_BINS_META => Any[slot, slots, false]),
 		)
-		kw[horizontal ? :y : :x] = left[kept]
+		isempty(offsetgroup) || (kw[:offsetgroup] = offsetgroup)
+		kw[horizontal ? :y : :x] = x
 		kw[horizontal ? :x : :y] = counts[kept]
 		horizontal && (kw[:orientation] = "h")
 		marker = Dict{Symbol, Any}()
@@ -13680,8 +13782,9 @@ function _stats_histogram!(
 			sample_list,
 			(orientation, nbins, bins, histnorm, o.cumulative),
 		) : ""
-	trace_opacity = opacity !== nothing ? opacity :
-		overlay ? _STATS_OVERLAY_OPACITY : nothing
+	# A single histogram drawn over others shows them too.
+	covers = overlay || (mode == "overlay" && any(_stats_is_barlike, _stats_target_traces(fig)))
+	trace_opacity = opacity !== nothing ? opacity : covers ? _STATS_OVERLAY_OPACITY : nothing
 	horizontal = orientation == "h"
 	# The y axis this call draws on (`nothing`: a twin it creates).
 	check_ykey = _scat_twin_key(fig, secondary_y)
@@ -13708,6 +13811,8 @@ function _stats_histogram!(
 			opacity = trace_opacity,
 			patterns = patterns,
 			log_axis = log_axis,
+			offsetgroup = slot_overlay ? group_id : "",
+			lattice = bins === nothing && nbins == 0 ? _stats_log_lattice(fig, horizontal) : nothing,
 		)
 	else
 		traces = Vector{GenericTrace}(undef, count)
@@ -13725,8 +13830,6 @@ function _stats_histogram!(
 				opacity = trace_opacity,
 				pattern = patterns[index],
 				bingroup = group_id,
-				# Log-axis bars set `offset`, which plotly always draws
-				# overlaid, so only these traces need the shared slot.
 				offsetgroup = slot_overlay ? group_id : "",
 			)
 		end
@@ -20459,6 +20562,12 @@ function _template_change_updates(layout::PlotlyBase.Layout, chosen::PlotlyBase.
 			rederive!(name, :bordercolor, old_legend.bordercolor, new_legend.bordercolor, legend)
 		end
 	end
+	if !isequal(old_ink, new_ink)
+		for (field, colors) in (:shapes => ((:line, :color),), :annotations => ((:font, :color), (nothing, :arrowcolor)))
+			items = _template_reinked(get(layout.fields, field, nothing), colors, old_ink, new_ink)
+			items === nothing || push!(updates, field => items)
+		end
+	end
 	rederive!("font", :color, old_ink, new_ink, _symbol_dict(get(layout.fields, :font, nothing)))
 	colorway = get(layout.fields, :colorway, nothing)
 	if colorway isa AbstractVector && length(colorway) == 1 &&
@@ -20468,9 +20577,61 @@ function _template_change_updates(layout::PlotlyBase.Layout, chosen::PlotlyBase.
 	return updates
 end
 
+# `items` (shapes or annotations) with the template's ink replaced in those the
+# package drew (`spines!`, `hline!`, `arrow!`, …: named "plotlysupply:…");
+# `colors` are (container or `nothing`, field). `nothing` when none has it.
+function _template_reinked(items, colors, old_ink, new_ink)
+	items isa AbstractVector || return nothing
+	out = nothing
+	for (index, item) in pairs(items)
+		name = _cmn_item_name(item)
+		(name isa AbstractString && startswith(name, "plotlysupply:")) || continue
+		fields = nothing
+		for (container, field) in colors
+			isequal(_cmn_mapping_get(container === nothing ? item : _cmn_mapping_get(item, container), field), old_ink) || continue
+			fields === nothing && (fields = _symbol_dict(item))
+			if container === nothing
+				fields[field] = new_ink
+			else
+				inner = _symbol_dict(fields[container])
+				inner[field] = new_ink
+				fields[container] = attr(; inner...)
+			end
+		end
+		fields === nothing && continue
+		out === nothing && (out = collect(Any, items))
+		out[index] = attr(; fields...)
+	end
+	return out
+end
+
+# The traces drawn in the template's ink: the legend entry of a reference line
+# and the stems of `plot_stem` whose heads have a colour of their own.
+function _template_ink_traces(data, old_ink)
+	inks = old_ink == _DEFAULT_AXIS_LINECOLOR ? (old_ink, "black") : (old_ink,)
+	return findall(data) do trace
+		fields = trace.fields
+		(get(fields, :hoverinfo, nothing) == "skip" && get(fields, :mode, nothing) == "lines") || return false
+		_cmn_mapping_get(get(fields, :line, nothing), :color) in inks || return false
+		x = get(fields, :x, nothing)
+		x isa AbstractVector && length(x) == 1 && return true
+		group = get(fields, :legendgroup, nothing)
+		head = group === nothing ? nothing : findfirst(
+			other -> get(other.fields, :legendgroup, nothing) == group && get(other.fields, :mode, nothing) == "markers", data)
+		return head !== nothing && !(_cmn_mapping_get(get(data[head].fields, :marker, nothing), :color) in inks)
+	end
+end
+
 function _apply_template_change!(fig, chosen::PlotlyBase.Template)
-	updates = _template_change_updates(_plot_layout(fig), chosen)
+	layout = _plot_layout(fig)
+	old_ink, new_ink = _set_template_old_ink(_figure_template(layout)), _template_ink(chosen)
+	inked = isequal(old_ink, new_ink) ? Int[] : _template_ink_traces(_plot_data(fig), old_ink)
+	# The fast path shares the traces with the live figure: the call is staged
+	# again with traces of its own.
+	(isempty(inked) || !(fig isa _HighLevelStagedPlotMutation)) || throw(_FinNeedsFullStaging())
+	updates = _template_change_updates(layout, chosen)
 	relayout!(fig; template = chosen, updates...)
+	isempty(inked) || restyle!(fig isa SyncPlot ? fig : _plot_obj(fig), inked; line_color = new_ink)
 	return nothing
 end
 
@@ -20614,6 +20775,14 @@ end
 
 # A user label through the mathtext pipeline (text plotly typesets: titles,
 # axis titles, legend names, ternary axis titles, annotations).
+# `name` (a validated label) as the trace name in the constructor keywords
+# `kw`; without one the trace has no legend entry (plotly.js lists it as
+# "trace 0").
+function _extended_name!(kw::Dict{Symbol, Any}, name::AbstractString)
+	isempty(name) ? (kw[:showlegend] = false) : (kw[:name] = name)
+	return kw
+end
+
 function _extended_label(
 	text::AbstractString,
 	who::AbstractString,
@@ -20781,6 +20950,8 @@ end
 # numbers when `numbers = true` (plotly maps those through a colorscale).
 # Colours are written as `_extended_colour` writes them; the vector is
 # returned unchanged when every entry already is (no Symbol, no conversion).
+# plotly.js draws an empty entry black, except in the charts of the pie family
+# (`empty = true`), where it stands for the colorway.
 function _extended_colour_vector(
 	who::AbstractString,
 	name::AbstractString,
@@ -20788,6 +20959,7 @@ function _extended_colour_vector(
 	n::Integer,
 	reference_name::AbstractString;
 	numbers::Bool = false,
+	empty::Bool = false,
 )
 	_extended_check_length(who, name, colors, reference_name, n)
 	written = Vector{Any}(undef, length(colors))
@@ -20799,6 +20971,10 @@ function _extended_colour_vector(
 				"$(who): `$(name)[$(position)]` must be a colour string or Symbol" *
 				(numbers ? " or a finite number" : "") * "; got $(repr(value)).",
 			))
+		empty || value isa Real || !isempty(String(value)) || throw(ArgumentError(
+			"$(who): `$(name)[$(position)]` is empty. `$(name) = \"\"` selects the default colours; " *
+			"a vector states a colour for every element.",
+		))
 		entry = _extended_is_colour(value) ? _extended_colour(who, "$(name)[$(position)]", value) : value
 		unchanged &= entry === value || (value isa AbstractString && entry == value)
 		written[position] = entry
@@ -20891,9 +21067,9 @@ const _EXTENDED_NO_TICKS = (
 
 # Constructor of a Cartesian chart: one trace, spine-styled axes, then the
 # common options through the D7 primitives (validated before any write).
-# `reveal_x_axis` shows an x axis plotly hides by default (the value axis of
-# a horizontal funnel) when the caller gave it a title. `ticks` holds the
-# tick keywords (`_extended_ticks`).
+# `settle_x!` adjusts what plotly makes of the x axis for this chart (called
+# with the figure before the options are applied). `ticks` holds the tick
+# keywords (`_extended_ticks`).
 function _extended_cartesian_plot(
 	who::AbstractString,
 	trace;
@@ -20908,10 +21084,11 @@ function _extended_cartesian_plot(
 	fontsize,
 	grid,
 	show::Bool,
-	reveal_x_axis::Bool = false,
+	settle_x!::Function = identity,
 	ticks = _EXTENDED_NO_TICKS,
 )
 	fig = Plot(trace, _extended_cartesian_layout())
+	settle_x!(fig)
 	_apply_cartesian_plot_options!(
 		fig;
 		xlabel = labels.xlabel,
@@ -20933,7 +21110,6 @@ function _extended_cartesian_plot(
 		ytickformat = ticks.ytickformat,
 		who = who,
 	)
-	reveal_x_axis && relayout!(fig, xaxis_visible = true)
 	return _extended_maybe_show(fig, show, width, height, raw_title)
 end
 
@@ -20955,7 +21131,7 @@ function _extended_cartesian_append!(
 	height,
 	fontsize,
 	grid,
-	reveal_x_axis::Bool = false,
+	settle_x!::Function = identity,
 	ticks = _EXTENDED_NO_TICKS,
 )
 	_check_plot_subplot_kind(fig, :xy, who)
@@ -20975,7 +21151,7 @@ function _extended_cartesian_append!(
 	_validate_tick_option(fig, :yaxis, ticks.yticks, ticks.yticklabels, yscale, who, "y")
 	push!(_plot_data(fig), trace)
 	_apply_axis_grid!(fig, grid, who)
-	reveal_x_axis && relayout!(fig, xaxis_visible = true)
+	settle_x!(fig)
 	_apply_cartesian_plot_options!(
 		fig;
 		xlabel = labels.xlabel,
@@ -21032,7 +21208,7 @@ function _pie_trace(
 		kw[:labels] = _extended_plain_labels(labels, who, "labels")
 	end
 	if colors !== nothing && !isempty(colors)
-		kw[:marker] = attr(colors = _extended_colour_vector(who, "colors", colors, n, "values"))
+		kw[:marker] = attr(colors = _extended_colour_vector(who, "colors", colors, n, "values"; empty = true))
 	end
 	hole > 0 && (kw[:hole] = hole)
 	return constructor(; kw...)
@@ -21303,7 +21479,7 @@ function _hierarchy_trace(
 		_extended_check_numbers(who, "values", values; nonnegative = true, numeric_strings = true)
 	end
 	checked_colors = colors === nothing ? nothing :
-		_extended_colour_vector(who, "colors", colors, n, "labels"; numbers = true)
+		_extended_colour_vector(who, "colors", colors, n, "labels"; numbers = true, empty = true)
 	branch = String(branchvalues)
 	(isempty(branch) || branch in _EXTENDED_BRANCHVALUES) || throw(ArgumentError(
 		"$(who): `branchvalues` must be \"remainder\", \"total\" or \"\" (plotly " *
@@ -21875,8 +22051,40 @@ function _extended_funnel_trace(who::AbstractString, x, y; color, legend::Abstra
 		isempty(colour) || (kw[:marker] = attr(color = colour))
 	end
 	name = _extended_label(legend, who, "legend")
-	isempty(name) || (kw[:name] = name)
+	_extended_name!(kw, name)
 	return funnel(; kw...)
+end
+
+# plotly hides the value axis of a funnel; a title shows it. Its numbers count
+# from the middle of the bars (a stage of 1200 runs from -600 to 600), so they
+# and their grid lines are drawn only when the caller asks for ticks or another
+# kind of trace shares the axis.
+function _funnel_value_axis!(fig, xlabel::AbstractString, xticks, xtickformat::AbstractString)
+	# (An axis the caller switched off stays off; without the axis, plotly.js
+	# leaves out the top and bottom lines of the frame too.)
+	isempty(xlabel) && haskey(_symbol_dict(get(_plot_layout(fig).fields, :xaxis, nothing)), :visible) && return nothing
+	relayout!(fig, xaxis_visible = true)
+	(xticks === nothing && isempty(xtickformat)) || return nothing
+	is_funnel(trace) = trace isa GenericTrace && get(trace.fields, :type, "scatter") == "funnel"
+	all(is_funnel, _plot_data(fig)) || return nothing
+	# In a subplot call `fig` holds the new trace only; the cell's are in `_STYLE_CELL`.
+	cell = _STYLE_CELL[]
+	cell === nothing || all(cell.plot.data) do trace
+		!(trace isa GenericTrace) || is_funnel(trace) || _style_trace_cell_key(cell.plot.layout, trace) != cell.key
+	end || return nothing
+	axis = _symbol_dict(get(_plot_layout(fig).fields, :xaxis, nothing))
+	any(key -> haskey(axis, key), (:tickmode, :tickvals, :tickformat, :dtick)) ||
+		relayout!(fig, xaxis_tickmode = "array", xaxis_tickvals = Float64[])
+	return nothing
+end
+
+# plotly draws a range slider below candlesticks. It covers the cell below, moves
+# the x title off a small page and serves no purpose in an image, so it is off
+# unless the axis states one.
+function _ohlc_range_slider!(fig)
+	axis = _symbol_dict(get(_plot_layout(fig).fields, :xaxis, nothing))
+	haskey(axis, :rangeslider) || relayout!(fig, xaxis_rangeslider_visible = false)
+	return nothing
 end
 
 # Funnel and waterfall bars start at zero, which a log value axis cannot show.
@@ -21908,7 +22116,9 @@ Funnel chart: one horizontal bar per stage, centred on zero, with width
   one colour per stage (`""` = colorway).
 - `legend::AbstractString = ""`: legend name of the trace (mathtext).
 - `xlabel`, `ylabel::AbstractString = ""`: axis titles (mathtext). Plotly
-  hides the value (x) axis of a funnel; a non-empty `xlabel` shows it.
+  hides the value (x) axis of a funnel; a non-empty `xlabel` shows it, without
+  numbers unless `xticks` or `xtickformat` is given: they would count from the
+  middle of the bars.
 - `xrange`, `yrange = [0, 0]`: axis ranges as a 2-element vector or tuple in
   data units; `[0, 0]` (or `nothing`) means automatic.
 - `title::AbstractString = ""`: figure title (mathtext).
@@ -21979,7 +22189,7 @@ function plot_funnel(
 		fontsize = fontsize,
 		grid = grid,
 		show = show,
-		reveal_x_axis = !isempty(labels.xlabel),
+		settle_x! = f -> _funnel_value_axis!(f, labels.xlabel, xticks, xtickformat),
 		ticks = _extended_ticks(; xticks, xticklabels, xtickformat, yticks, yticklabels, ytickformat),
 	)
 end
@@ -22061,7 +22271,7 @@ function plot_funnel!(
 		height = height,
 		fontsize = fontsize,
 		grid = grid,
-		reveal_x_axis = !isempty(labels.xlabel),
+		settle_x! = f -> _funnel_value_axis!(f, labels.xlabel, xticks, xtickformat),
 		ticks = _extended_ticks(; xticks, xticklabels, xtickformat, yticks, yticklabels, ytickformat),
 	)
 end
@@ -22261,7 +22471,7 @@ function _waterfall_trace(
 			measure
 	end
 	name = _extended_label(legend, who, "legend")
-	isempty(name) || (kw[:name] = name)
+	_extended_name!(kw, name)
 	return waterfall(; kw...)
 end
 
@@ -23022,7 +23232,7 @@ function _ohlc_trace(
 	kw = Dict{Symbol, Any}(:x => x, :open => open, :high => high, :low => low, :close => close)
 	isempty(increasing) || (kw[:increasing] = attr(line = attr(color = increasing)))
 	isempty(decreasing) || (kw[:decreasing] = attr(line = attr(color = decreasing)))
-	isempty(name) || (kw[:name] = name)
+	_extended_name!(kw, name)
 	return constructor(; kw...)
 end
 
@@ -23080,6 +23290,7 @@ function _extended_ohlc_plot(
 		fontsize = fontsize,
 		grid = grid,
 		show = show,
+		settle_x! = _ohlc_range_slider!,
 		ticks = ticks,
 	)
 end
@@ -23145,6 +23356,7 @@ function _extended_ohlc_append!(
 		height = height,
 		fontsize = fontsize,
 		grid = grid,
+		settle_x! = _ohlc_range_slider!,
 		ticks = ticks,
 	)
 	return nothing
@@ -23159,8 +23371,8 @@ end
 		show=false)
 
 Candlestick chart: for each period `x[i]` a box from `open[i]` to `close[i]`
-with whiskers to `high[i]` and `low[i]`, coloured by direction. Plotly adds a
-range slider under the x axis.
+with whiskers to `high[i]` and `low[i]`, coloured by direction. Plotly's range
+slider is off; `update_xaxes!(fig; rangeslider_visible = true)` shows it.
 
 # Arguments
 - `x::AbstractVector`: period positions (numbers, dates or date strings).
@@ -23603,8 +23815,8 @@ function _stats_numeric_samples(values, who::AbstractString, name::AbstractStrin
 	for value in values
 		value === missing && continue
 		(value isa Real && !(value isa Bool)) || throw(ArgumentError(
-			"$(who): a log binning axis (and colornorm=:log) bins the samples in Julia, " *
-			"which needs numeric `$(name)`; got $(repr(value)).",
+			"$(who): explicit `bins`, a logarithmic binning axis and `colornorm = :log` need " *
+			"numeric samples; `$(name)` holds $(repr(value)).",
 		))
 		isfinite(value) || continue
 		sample = Float64(value)
@@ -24958,7 +25170,7 @@ function _figure_annotations_place!(p::Plot, annotations::Vector{Any}; size = no
 	probe_margin[:b] = 0
 	probe.fields[:margin] = probe_margin
 	push = _fin_margins(probe, accs, W, H, Dict{Symbol, NTuple{2, Float64}}(), Any[]).b
-	axis_room = push > 0 ? push + _FIN_AUTOMARGIN_EXTRA : 0.0
+	axis_room = push > 0 ? push + _fin_automargin_pad(layout) : 0.0
 
 	needed = margins.b
 	caption_band = 0.0
@@ -25309,6 +25521,14 @@ function _extended_annotate!(
 	entry[:xref] = x_ref
 	entry[:yref] = y_ref
 	entry[:showarrow] = draw_arrow
+	if draw_arrow
+		# The plotly templates give annotations `arrowhead = 0` (a plain line)
+		# and an arrow in their own ink: the head this call documents, and the
+		# ink of the figure's text where a style sets one, are written out.
+		get!(entry, :arrowhead, 1)
+		ink = _cmn_mapping_get(get(layout.fields, :font, nothing), :color)
+		ink isa AbstractString && !isempty(ink) && get!(entry, :arrowcolor, ink)
+	end
 	if fit_box !== nothing
 		p = _plot_obj(fig)
 		accs = _fin_collect_axes(p)
@@ -26084,7 +26304,7 @@ function _ternary_trace(
 	end
 	isempty(marker) || (kw[:marker] = attr(; marker...))
 	name = _extended_label(legend, who, "legend")
-	isempty(name) || (kw[:name] = name)
+	_extended_name!(kw, name)
 	return scatterternary(; kw...)
 end
 
@@ -26758,6 +26978,9 @@ function _image_add!(
 		partial_ranges = false,
 		ykey = ykey,
 	)
+	# plotly.js gives an image square pixels by itself unless the axis says no.
+	equalar || _cmn_mapping_get(get(_plot_layout(fig).fields, ykey, nothing), :scaleanchor) !== nothing ||
+		_cmn_merge_layout_key!(fig, ykey, Dict{Symbol, Any}(:scaleanchor => false))
 	# plotly reverses the y axis of an image by default; write the direction
 	# explicitly so the extent / origin hold.
 	if placement !== nothing
@@ -27227,6 +27450,17 @@ function _map_set_legend!(trace::GenericTrace, name::AbstractString)
 	return trace
 end
 
+# The same for a point trace, which plotly.js lists by default: without a name
+# (of the call or of `trace`) it has no entry, instead of "trace 0".
+function _map_set_legend_name!(trace::GenericTrace, name::AbstractString)
+	if !isempty(name)
+		_map_set!(trace, name, :name)
+	elseif !_map_has(trace, :name) && !_map_has(trace, :showlegend)
+		_map_set!(trace, false, :showlegend)
+	end
+	return trace
+end
+
 function _is_finite_plotly_number(value)
 	(value isa Real && !(value isa Bool)) || return false
 	# JSON can encode arbitrary-precision Julia numbers that JavaScript then
@@ -27451,7 +27685,7 @@ function _geo_scatter_trace(
 	end
 	marker_size === nothing || _map_set!(built, marker_size, :marker, :size)
 	scale === nothing || _map_set!(built, scale, :marker, :colorscale)
-	isempty(name) || _map_set!(built, name, :name)
+	_map_set_legend_name!(built, name)
 	return built
 end
 
@@ -27611,6 +27845,7 @@ include("sci/mesh2d.jl")
 include("sci/fields.jl")
 include("sci/scene3d.jl")
 include("sci/finalize.jl")
+include("sci/tick_labels.jl")
 include("sci/room_providers.jl")
 
 """
@@ -27631,8 +27866,8 @@ by the values `z`.
   matched: `"country names"` (English names, also as the World Bank and the UN
   write them, or ISO codes), `"ISO-3"`, `"USA-states"` or `"geojson-id"`.
   `nothing` selects `"geojson-id"` when `geojson` is given and
-  `"country names"` otherwise. Exports warn about names plotly.js does not
-  know; nothing is drawn for them.
+  `"country names"` otherwise. Exports warn about locations nothing is drawn
+  for: an unknown name or id, or (on a world map) a place without an outline.
 - `geojson = nothing`: a GeoJSON `FeatureCollection` (`Dict`, `attr` or
   `NamedTuple`) or a URL string; its features are matched by `locations`.
 - `featureidkey::AbstractString = ""`: the GeoJSON feature property matched by

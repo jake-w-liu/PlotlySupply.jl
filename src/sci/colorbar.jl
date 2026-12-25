@@ -417,15 +417,36 @@ function _cbar_push_region!(regions::Vector{Any}, region)
 	return regions
 end
 
-# Regions of all traces bound to coloraxis `id`, and of those bound before
+# `trace.meta` of a filled or line contour given the scale of a `shared_colorbar!`
+# instead of its coloraxis: `[id of the coloraxis, whether this trace draws the bar]`.
+const _CBAR_SHARED_META = Symbol("plotlysupply:shared_scale")
+
+function _cbar_shared_scale(trace)
+	raw = trace isa GenericTrace ? _colour_meta_get(trace, _CBAR_SHARED_META) : nothing
+	return raw isa AbstractVector && length(raw) == 2 && raw[1] isa AbstractString ? raw : nothing
+end
+
+function _cbar_shared_holder(trace)
+	raw = _cbar_shared_scale(trace)
+	return raw !== nothing && raw[2] === true ? String(raw[1]) : nothing
+end
+
+# The coloraxis id whose colours the trace of `slot` shows, or `nothing`.
+function _cbar_scale_id(trace, slot)
+	slot === nothing && return nothing
+	slot.coloraxis === nothing || return slot.coloraxis
+	raw = _cbar_shared_scale(trace)
+	return raw === nothing ? nothing : String(raw[1])
+end
+
+# Regions of all traces showing the colours of coloraxis `id`, and of those before
 # `start_index`.
 function _cbar_coloraxis_regions(p::Plot, id::String, start_index::Int)
 	all_regions = Any[]
 	old_regions = Any[]
 	for index in eachindex(p.data)
 		trace = p.data[index]
-		slot = _cbar_slot(trace, index)
-		(slot === nothing || slot.coloraxis != id) && continue
+		_cbar_scale_id(trace, _cbar_slot(trace, index)) == id || continue
 		region = _cbar_trace_region(p, trace)
 		_cbar_push_region!(all_regions, region)
 		index < start_index && _cbar_push_region!(old_regions, region)
@@ -2105,8 +2126,10 @@ function _shared_colorbar_apply!(
 			key === nothing || push!(removed_titles, key)
 		end
 		_colour_meta_delete!(trace, _CBAR_TITLE_TAG_META)
+		_colour_meta_delete!(trace, _CBAR_SHARED_META)
 		if slot in banded
 			_cbar_set_banded_scale!(trace, scale, limits)
+			_colour_meta_put!(trace, _CBAR_SHARED_META, Any[id, isempty(bound) && slot === first(banded)])
 		elseif slot.container === :root
 			trace.fields[:coloraxis] = id
 			delete!(trace.fields, :showscale)

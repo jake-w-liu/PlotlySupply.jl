@@ -238,14 +238,16 @@ end
     @test !any(t -> haskey(t.fields, :offsetgroup) || haskey(t.fields, :alignmentgroup), cells.plot.data)
     # Explicit bins are counted here; the last bin is closed.
     data = [1.0, 2, 2, 3, 3, 3, 4, 4, 4, 4]
+    edges(t) = (low = t[:x] .+ t[:offset]; [low; low[end] + t[:width][end]])
     b = plot_histogram(data; bins = (1, 4, 1)).data[1]
-    @test b[:x] == [1.0, 2.0, 3.0] && b[:y] == [1.0, 2.0, 7.0]
+    @test edges(b) == [1.0, 2.0, 3.0, 4.0] && b[:x] == [1.5, 2.5, 3.5] && b[:y] == [1.0, 2.0, 7.0]
     @test plot_histogram(data; bins = (1, 4, 1), histnorm = "probability").data[1][:y] ≈ [0.1, 0.2, 0.7]
     @test plot_histogram(data; bins = (1, 4, 1), cumulative = true).data[1][:y] == [1.0, 3.0, 10.0]
     # A log axis: bins of equal width in decades; non-positive samples dropped.
     l = plot_histogram([-1.0, 1.0, 10.0, 100.0]; xscale = "log", nbinsx = 2).data[1]
-    @test l[:type] == "bar" && sum(l[:y]) == 3 && l[:x][1] <= 1 && l[:x][end] + l[:width][end] >= 100
-    @test all(≈(log10((l[:x][1] + l[:width][1]) / l[:x][1])), diff(log10.(l[:x])))
+    decades = log10.(edges(l))
+    @test l[:type] == "bar" && sum(l[:y]) == 3 && decades[1] <= 0 && decades[end] >= 2 - 1e-9
+    @test all(≈(decades[2] - decades[1]), diff(decades))
     # 2-D: counts under a log colour norm, empty bins blank.
     d = [1.0, 1, 1, 2, 3]
     h = plot_histogram2d(d, d; colornorm = :log).data[1]

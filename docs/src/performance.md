@@ -107,6 +107,10 @@ Costs found by the benchmarks (the numbers are those of the recorded run; see
 - an SVG export of a figure with 1e6 markers is slow, because plotly.js draws
   every marker as a DOM node.
 
+Raster exports of long noisy lines and areas take time in proportion to their
+length. A PNG of a line with 100 000 random values takes 0.3 s (3.7 s in 2.1.0),
+one with 1 000 000 values 3.3 s; an area under 100 000 values takes 2 s (15 s).
+
 Later measurements during 2.0 development found three allocation savings:
 
 - An 8 × 8 grid with a named trace in every cell allocated 27 MB for the last

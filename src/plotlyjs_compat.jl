@@ -295,7 +295,8 @@ Base.print(io::IO, p::_GenericTracePlot) = (JSON.json(io, p; _JSON_NONFINITE_AS_
 # export), as a copy when something has to change: 3-D scenes are framed for its
 # fixed label distances (`_s3_stock_copy`), axes state what the patched copy
 # does by default (plotlyjs_compat_asset.jl: `secondary_ticks`,
-# `overflow_labels`), and colorbar tick labels hold no math, which a stock
+# `overflow_labels`), a math title at the top edge gets the pad that puts it on
+# the line of a plain one, and colorbar tick labels hold no math, which a stock
 # plotly.js never finishes drawing (the page stays empty).
 function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
 	stock = _s3_stock_copy(p; size, pan)
@@ -307,6 +308,8 @@ function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
 		labels = _stock_bar_labels(_cmn_mapping_get(value, :colorbar))
 		labels === nothing || push!(layout_updates, Symbol(key, :_colorbar_ticktext) => labels)
 	end
+	pad = _stock_title_pad(p)
+	pad === nothing || push!(layout_updates, :title_pad_t => pad)
 	trace_updates = Tuple{Int, Symbol, Any}[]
 	for (index, trace) in enumerate(p.data), path in ((:colorbar,), (:marker, :colorbar), (:line, :colorbar))
 		labels = _stock_bar_labels(foldl(_cmn_mapping_get, path; init = trace.fields))
@@ -323,6 +326,22 @@ function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
 		stock.data[index][name] = labels
 	end
 	return stock
+end
+
+# `title.pad.t` (px) that gives a math title hung from the top edge the baseline
+# of a plain one in a stock plotly.js; `nothing` for any other title. A plain
+# title has its baseline 0.7 em below its anchor. The box of a formula is centred
+# a quarter em above the anchor instead (svg_text_utils.js), which cut it off at
+# the edge of the page.
+function _stock_title_pad(p::Plot)
+	title = _text_title_dict(p)
+	(title !== nothing && startswith(title[:text], '$') && get(title, :yanchor, nothing) == "top") || return nothing
+	size = _legend_title_font_size(p, title)
+	family = something(_fin_string(_cmn_mapping_get(get(title, :font, nothing), :family)), _text_scope_family())
+	(_, math, display) = first(_text_math_segments(title[:text]))
+	box = _text_math_box(math, _text_drawn_family(family), _text_math_font(), _text_inherits_text_font(), display)
+	pad = something(_legend_real(_cmn_mapping_get(get(title, :pad, nothing), :t)), 0.0)
+	return round(pad + size * (0.95 - (box.h - box.d) / 2); digits = 2)
 end
 
 # The tick labels of a colorbar with their math in Unicode; `nothing` when
@@ -440,7 +459,7 @@ struct _PreparedRendererExport
 	# Some text may hold math (a `\$...\$` pair): the export window loads
 	# MathJax before drawing it.
 	math::Bool
-	# Some trace names countries or states, which plotly.js looks up.
+	# Some trace names places, which plotly.js looks up.
 	places::Bool
 end
 
@@ -448,7 +467,7 @@ _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, o
 	_PreparedRendererExport(
 		data_js, layout_js, config_js, options,
 		occursin(_HTML_MATH_PATTERN, layout_js) || occursin(_HTML_MATH_PATTERN, data_js),
-		occursin(r"\"(?:country names|USA-states)\"", data_js),
+		occursin("\"locations\":", data_js),
 	)
 
 # The lines of a draw script that load MathJax (once per window) before a figure
@@ -461,14 +480,15 @@ _export_mathjax_js(prepared::_PreparedRendererExport) = prepared.math ? """
 
 # What went wrong while the export just captured was drawn: whether MathJax was
 # loaded for every draw, the TeX it could not parse (`[source, message]` pairs),
-# and the names of places plotly.js does not know (patches `unknown_country`,
-# `unknown_state`). The record is cleared for the next export.
+# and the places it drew nothing for as `[place, reason]` pairs (patches
+# `unknown_country`, `unknown_state`, `missing_outline`, `missing_feature`). The
+# record is cleared for the next export.
 const _EXPORT_NOTES_JS = """
 (function () {
   const loaded = window.__plotlysupplyMathJaxFailed !== true, places = window.__plotlysupplyUnknownPlaces;
   window.__plotlysupplyMathJaxFailed = false;
   delete window.__plotlysupplyUnknownPlaces;
-  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0), places: places ? Array.from(places.keys()) : []};
+  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0), places: places ? Array.from(places) : []};
 })()
 """
 
@@ -486,9 +506,18 @@ function _note_export(prepared::_PreparedRendererExport, result)
 	for (tex, message) in unique(Tuple(String.(pair)) for pair in result["errors"])
 		@warn "savefig: MathJax could not typeset a label, so its TeX source is drawn: $message" label = "\$$tex\$"
 	end
-	places = String.(result["places"])
-	isempty(places) || @warn "savefig: plotly.js does not know these locations, so nothing is drawn for them: " *
-		join(places, "; ")
+	places = [(String(place), String(reason)) for (place, reason) in result["places"]]
+	# A map of one region holds the outlines of that region only, so a missing outline
+	# says nothing there.
+	occursin(r"\"scope\":\"(?!world)", prepared.layout_js) && filter!(entry -> entry[2] != "outline", places)
+	for (reasons, what) in (
+			(("country names", "USA-states"), "plotly.js does not know these locations, so nothing is drawn for them"),
+			(("outline",), "the map has no outline of these locations, so nothing is drawn for them (a wrong code, " *
+				"or a place too small for the map; `layout.geo.resolution = 50` has more places)"),
+			(("geojson-id",), "the GeoJSON has no feature for these locations, so nothing is drawn for them"))
+		names = [place for (place, reason) in places if reason in reasons]
+		isempty(names) || @warn "savefig: $what: " * join(names, "; ")
+	end
 	return nothing
 end
 
@@ -1272,8 +1301,15 @@ end
 # temporary div (position:absolute; left:-5000px) to the page and removes it
 # only when it succeeds: after a failed png/svg render the orphan would make
 # every later printed PDF/EPS page longer (an extra blank page), so the
-# leftovers are removed here.
+# leftovers are removed here. The TeX macros that a label of an earlier figure
+# defined (`\newcommand`, `\def`) are forgotten.
 const _EXPORT_RESET_DIV_JS = """
+    if (window.MathJax && MathJax._ && MathJax._.input) {
+      ['new-Command', 'new-Delimiter', 'new-Environment'].forEach(function(name) {
+        var macros = MathJax._.input.tex.MapHandler.MapHandler.getMap(name);
+        if (macros) macros.map.clear();
+      });
+    }
     Array.prototype.slice.call(document.body.children).forEach(function(el) {
       if (el === div || el.contains(div) || !el.style || el.style.left !== '-5000px') return;
       try { Plotly.purge(el); } catch (e) {}
@@ -1380,6 +1416,56 @@ const _SVG_XML_CHAR_CHECK_JS = raw"""
     }
 """
 
+# Cuts the long lines of an SVG into pieces before it is rasterized. The time a
+# CPU canvas needs for one path grows with the square of its length (measured: a
+# noisy line of 100 000 points 3.7 s, of 200 000 points 12 s, in pieces of 250
+# points 0.2 s). Neighbouring pieces share one segment, so the join between them
+# is drawn; a dash pattern is continued with `stroke-dashoffset`; the opacity
+# moves to a group around the pieces, which blends them once, as one path.
+# Shorter lines, splines and anything else keep their markup. The filled area
+# under a noisy curve takes the same quadratic time but cannot be cut without
+# seams: `hasLongFill` tells that the picture is to be drawn in strips, each with
+# the few edges that cross it (50 000 points: 20.8 s, in strips 1.7 s).
+const _CUT_LONG_LINES_JS = raw"""
+    const hasLongFill = function(markup) {
+      const mark = '<path class="js-fill" d="';
+      for (let at = markup.indexOf(mark); at >= 0; at = markup.indexOf(mark, at + 1)) {
+        if (markup.indexOf('"', at + mark.length) - at > 40000) return true;
+      }
+      return false;
+    };
+    const cutLongLines = function(markup) {
+      const long = 5000, piece = 250;
+      return markup.replace(/<path class="js-line" d="([^"]*)" style="([^"]*)"\/>/g, function(tag, d, style) {
+        if (d.length < 2 * long || /[^MLHV\d.,e+-]/.test(d) || style.includes('stroke-dashoffset')) return tag;
+        const lines = [];
+        let count = 0, x, y;
+        for (const step of d.matchAll(/([MLHV])([^MLHV]*)/g)) {
+          const at = step[2].split(',').map(Number);
+          if (at.length !== (step[1] === 'H' || step[1] === 'V' ? 1 : 2) || at.some(Number.isNaN)) return tag;
+          if (step[1] === 'H') { x = at[0]; } else if (step[1] === 'V') { y = at[0]; } else { x = at[0]; y = at[1]; }
+          if (step[1] === 'M') lines.push([]);
+          if (!lines.length) return tag;
+          lines[lines.length - 1].push([x, y]);
+          count += 1;
+        }
+        if (count < long) return tag;
+        let alpha = 1;
+        const look = style.replace(/(^|;)\s*(?:stroke-)?opacity:\s*([\d.]+)/g, function(all, start, value) { alpha *= Number(value); return start; });
+        const dashed = /stroke-dasharray:\s*[\d.]/.test(style);
+        let pieces = '';
+        for (const line of lines) {
+          let length = 0;
+          for (let i = 0; i === 0 || i < line.length - 1; i += piece) {
+            pieces += '<path d="M' + line.slice(i, i + piece + 2).join('L') + '" style="' + look + (dashed ? ' stroke-dashoffset: ' + length + 'px;' : '') + '"/>';
+            if (dashed) for (let k = i + 1; k <= i + piece && k < line.length; k++) length += Math.hypot(line[k][0] - line[k - 1][0], line[k][1] - line[k - 1][1]);
+          }
+        }
+        return '<g class="js-line" style="opacity: ' + alpha + ';">' + pieces + '</g>';
+      });
+    };
+"""
+
 # Draw the figure once with `Plotly.toImage` on the plain figure object (it
 # lays the figure out in its own hidden div; drawing into the export div
 # first would draw everything twice). The patched toImage puts subplot data
@@ -1454,7 +1540,8 @@ $(_RENDERER_RESULT_HANDOFF_JS)
       tag = tag.slice(0, -1) + ' viewBox="0 0 ' + $width_js + ' ' + $height_js + '">';
     }
     tag = tag.slice(0, -1) + ' preserveAspectRatio="none">';
-    const sized = svg.slice(0, root.index) + tag + svg.slice(root.index + root[0].length);
+$(_CUT_LONG_LINES_JS)
+    const sized = svg.slice(0, root.index) + tag + cutLongLines(svg.slice(root.index + root[0].length));
     const canvas = document.createElement('canvas');
     canvas.width = pixelsW;
     canvas.height = pixelsH;
@@ -1478,7 +1565,19 @@ $(_RENDERER_RESULT_HANDOFF_JS)
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, pixelsW, pixelsH);
       }
-      ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+      if (hasLongFill(svg)) {
+        const strip = 32;
+        for (let left = 0; left < pixelsW; left += strip) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(left, 0, strip, pixelsH);
+          ctx.clip();
+          ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+          ctx.restore();
+        }
+      } else {
+        ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+      }
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -2044,7 +2143,10 @@ $(_EXPORT_RESET_DIV_JS)
     div.style.width = width + 'px';
     div.style.height = height + 'px';
     const layout = Object.assign({}, $(prepared.layout_js), {width: width, height: height});
-    const config = Object.assign({}, $(prepared.config_js));
+    // A printed figure is static, like the one `Plotly.toImage` draws: a long
+    // legend shows every entry, and there is no toolbar, whose half-white
+    // background Ghostscript paints opaque over the corner of an EPS file.
+    const config = Object.assign({}, $(prepared.config_js), {staticPlot: true});
     const epsPage = $flatten_translucency;
     // WebGL canvases (3-D scenes, maps) are bitmaps that the transform below
     // enlarges, so draw them with proportionally more pixels; plotly.js

@@ -217,6 +217,7 @@ function _apply_map_layout_options!(
 		center_lat,
 	)
 	haskey(source.fields, :map) || return nothing
+	_move_retired_maps!(_plot_layout(fig))
 	_merge_layout_attr!(
 		_plot_layout(fig),
 		:map,

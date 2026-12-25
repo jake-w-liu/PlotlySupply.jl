@@ -905,7 +905,7 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 				"$(who): the axis range $(lo) .. $(hi) is empty; `offset` cannot " *
 				"place ticks there.",
 			))
-			inner = _axes_linear_ticks(lo, hi, who)
+			inner = _axes_linear_ticks(lo, hi, who; fits = _axes_offset_label_fit(fig, key, lo, hi, offset))
 			# numerics-10: the ticks are multiples of the 1-2-5 step m·10^e of
 			# `inner`, built from integers (`_cmn_log_tick_value`, correctly
 			# rounded), never from a difference of two large tick values.
@@ -921,9 +921,7 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 		end
 	end
 	k = if offset === :auto
-		largest = maximum(abs, something(visible, ticks))
-		oom = largest == 0 ? 0 : floor(Int, log10(largest))
-		(oom <= _AXES_OFFSET_LIMITS[1] || oom >= _AXES_OFFSET_LIMITS[2]) ? oom : nothing
+		_axes_auto_offset(Float64(maximum(abs, something(visible, ticks))))
 	else
 		Int(offset)
 	end
@@ -932,6 +930,27 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 	end
 	factor = exp10(k)
 	return (ticks, _axes_offset_labels(ticks, factor), k, false)
+end
+
+# The power of ten `offset = :auto` takes out of labels up to `largest`, or `nothing`.
+function _axes_auto_offset(largest::Float64)
+	oom = largest == 0 ? 0 : floor(Int, log10(largest))
+	return (oom <= _AXES_OFFSET_LIMITS[1] || oom >= _AXES_OFFSET_LIMITS[2]) ? oom : nothing
+end
+
+# A predicate on tick values that holds when their labels do not touch along
+# axis `key` at the figure's size (as `_axes_secondary_label_fit`).
+function _axes_offset_label_fit(fig, key::Symbol, lo::Float64, hi::Float64, offset)
+	p = _cmn_plot(fig)
+	len = _AXES_TICK_LENGTH_SAFETY * _axes_plan_length(p.layout, _axes_fit_plan(p, _fin_layout_size(p.layout)), key)
+	f = _axes_tick_font(p.layout, key)
+	along = String(key)[1] == 'x' ? 1 : 2
+	return function (values)
+		k = offset === :auto ? _axes_auto_offset(maximum(abs, values)) : Int(offset)
+		labels = _axes_offset_labels(values, exp10(something(k, 0)))
+		room = maximum(label -> _text_extent(label, f)[along], labels) + _AXES_SECONDARY_LABEL_GAP_EM * f
+		return (values[2] - values[1]) / (hi - lo) * len >= room
+	end
 end
 
 # The 1-2-5 step (m, e), m·10^e with m in (1, 2, 5), nearest to `d` (a
@@ -998,6 +1017,9 @@ function _axes_offset_annotation(fig, t::_CellTarget, key::Symbol, letter::Char,
 	size = _axes_size(_cmn_mapping_get(tickfont, :size), root_size)
 	ticks = _cmn_mapping_get(entry, :ticks)
 	ticklen = ticks == "outside" ? _axes_size(_cmn_mapping_get(entry, :ticklen), _AXES_PLOTLY_TICKLEN) : 0.0
+	standoff = _cmn_mapping_get(entry, :ticklabelstandoff,
+		_cmn_mapping_get(_axes_template_entry(layout, letter == 'x' ? :xaxis : :yaxis), :ticklabelstandoff, 0))
+	_fin_isfinite_real(standoff) && (ticklen += max(Float64(standoff), 0.0))
 	side = _cmn_mapping_get(entry, :side)
 	side isa Symbol && (side = String(side))
 	font = Dict{Symbol, Any}(:size => size)
@@ -1648,7 +1670,7 @@ collected a second time.
 function _axes_finalize_updates!(updates::Dict{Symbol, Any}, p::Plot, size, accs = nothing)
 	_axes_matched_aspect_updates!(updates, p.layout)
 	_axes_log_leftover_updates!(updates, p.layout)
-	_axes_title_gap_updates!(updates, p.layout)
+	_axes_title_gap_updates!(updates, p.layout, (key, gap) -> _axes_title_neighbour_px(p, size, accs, key, gap))
 	has_log = _axes_has_log_axis(p.layout)
 	has_labels = _axes_has_outside_bar_text(p)
 	(has_log || has_labels) || return updates
@@ -1679,8 +1701,8 @@ end
 # - a record `layout.meta["plotlysupply:titlegap"]` (axis key => [standoff,
 #   gap px]). plotly.js (src/plotlyjs_compat_asset.jl, the D24 title seams)
 #   then moves a recorded title, once it is drawn, so that its box sits
-#   exactly that many px beyond the union of the tick-label boxes: plain,
-#   MathJax, wrapped and multi-line titles alike, on every side, whatever
+#   exactly that many px beyond the union of the tick-label boxes (the axis
+#   line and its ticks where no label lies beyond them): plain, MathJax, wrapped and multi-line titles alike, on every side, whatever
 #   the tick angle or axis type.
 #
 # A standoff that differs from the recorded one is the user's (it wins: the
@@ -1716,7 +1738,7 @@ end
 # in scope, the record one lookup.
 _axes_wants_title_gaps(layout::Layout) =
 	_style_title_gap(_active_style()) !== nothing ||
-	_fin_meta_get(layout, _AXES_TITLE_GAP_META_KEY) !== nothing
+	_fin_meta_get(layout, _AXES_TITLE_GAP_META_KEY) !== nothing || _axes_has_title_neighbours(layout)
 
 # The size (px) plotly.js draws the title of axis `key` at: its own
 # `title.font.size`, the template's for the axis letter, else plotly's
@@ -1738,11 +1760,14 @@ removes) the `title.standoff` of every titled Cartesian axis of `layout` under
 the scoped style's `title_gap`, and write the matching record into
 `layout.meta` in place. A standoff the user set is kept; ours is removed when
 the style has no gap or the axis no title. A hidden axis keeps what it has.
+`beside(key, gap)` is the least gap (px) that puts the title of `key` past what
+else is drawn there (`_axes_title_neighbour_px`), or 0; under a style without a
+gap only such a title gets one.
 """
-function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
-	gap_em = _style_title_gap(_active_style())
+function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout, beside = (_, _) -> 0.0)
+	style_gap = _style_title_gap(_active_style())
 	record = _axes_title_gap_record(layout)
-	gap_em === nothing && isempty(record) && return updates
+	style_gap === nothing && isempty(record) && !_axes_has_title_neighbours(layout) && return updates
 	fresh = Dict{String, Tuple{Float64, Float64}}()
 	wraps = nothing
 	for (key, axis) in layout.fields
@@ -1755,7 +1780,10 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 			ours && (fresh[name] = rec)
 			continue
 		end
-		if gap_em === nothing || isempty(_fin_title_text(axis))
+		size = _axes_title_font_size(layout, key, axis)
+		gap_em = something(style_gap, _STYLE_SIZED_TITLE_GAP_EM)
+		past = isempty(_fin_title_text(axis)) ? 0.0 : beside(key, gap_em * size)
+		if (style_gap === nothing && past == 0) || isempty(_fin_title_text(axis))
 			ours && (updates[Symbol(key, :_title_standoff)] = nothing)
 			continue
 		end
@@ -1769,10 +1797,9 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		wrap_standoff = _fin_isfinite_real(standoff) && standoff == _FIN_WRAP_STANDOFF &&
 			wrap !== nothing && !wrap[3]
 		(standoff === nothing || ours || wrap_standoff) || continue
-		size = _axes_title_font_size(layout, key, axis)
 		# Rounded to 0.01 px so the value survives a JSON round trip as it is.
-		want = round((gap_em + _AXES_TITLE_GAP_RESERVE_EM) * size; digits = 2)
-		gap = round(gap_em * size; digits = 2)
+		gap = round(max(gap_em * size, past); digits = 2)
+		want = round(max(gap_em * size, past) + _AXES_TITLE_GAP_RESERVE_EM * size; digits = 2)
 		if !(ours && rec[1] == want)
 			title = _cmn_mapping_get(axis, :title)
 			# A title given as a bare string becomes {text, standoff}.
@@ -1788,6 +1815,65 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_meta_set!(layout, _AXES_TITLE_GAP_META_KEY, value)
 	end
 	return updates
+end
+
+# Whether something is drawn where an x axis title would be: the "×10^k" of
+# `xticks!(…; offset)` or a second label row (`secondary_xaxis!(…; side = :bottom)`).
+function _axes_has_title_neighbours(layout::Layout)
+	annotations = get(layout.fields, :annotations, nothing)
+	annotations isa AbstractVector && any(annotations) do item
+		name = _cmn_item_name(item)
+		name isa AbstractString && startswith(name, _AXES_OFFSET_NAME * ":x")
+	end && return true
+	return any(key -> _axes_is_cartesian_key(key) && _axes_label_row(layout, key) !== nothing, keys(layout.fields))
+end
+
+# The axis of the second label row below x axis `key`, or `nothing`: an array
+# axis over it on the same side, with labels and no line of its own.
+function _axes_label_row(layout::Layout, key::Symbol)
+	String(key)[1] == 'x' || return nothing
+	ref = _cmn_axis_ref(key)
+	for (other, axis) in layout.fields
+		(_axes_is_cartesian_key(other) && _fin_string(_cmn_mapping_get(axis, :overlaying)) == ref) || continue
+		(_fin_string(_cmn_mapping_get(axis, :side)) == "bottom" && _cmn_mapping_get(axis, :showline) === false) || continue
+		something(_fin_string(_cmn_mapping_get(layout.fields[key], :side)), "bottom") == "bottom" || continue
+		labels = _cmn_mapping_get(axis, :ticktext)
+		labels isa AbstractVector && !isempty(labels) && return axis
+	end
+	return nothing
+end
+
+# The least gap (px) between the tick labels of x axis `key` and its title that
+# keeps the title clear of a second label row (`gap` below it and its title),
+# or of the "×10^k" at the right end of the line below the labels, when the
+# title is long enough to reach it; 0 without one.
+function _axes_title_neighbour_px(p::Plot, size, accs, key::Symbol, gap::Float64)
+	String(key)[1] == 'x' || return 0.0
+	layout = p.layout
+	root = _fin_font_size(layout)
+	row = _axes_label_row(layout, key)
+	if row !== nothing
+		font = _axes_tick_font(layout, key)
+		lines(labels) = maximum(l -> l isa AbstractString ? _text_extent(l, font)[2] : 0.0, labels; init = 0.0)
+		own = _cmn_mapping_get(layout.fields[key], :ticktext)
+		first_row = max(lines(own isa AbstractVector ? own : ()), _text_extent("0", font)[2])
+		title = _fin_title_text(row)
+		below = isempty(title) ? 0.0 : _text_extent(title, _fin_mapping_font_size(_cmn_mapping_get(row, :title), :font, root))[2] + gap
+		return max(lines(_cmn_mapping_get(row, :ticktext)) - first_row, 0.0) + below + gap
+	end
+	_axes_has_offset(p, key) || return 0.0
+	name = _axes_offset_owner(key)
+	index = findfirst(item -> _cmn_name_matches(_cmn_item_name(item), name), layout.fields[:annotations])
+	index === nothing && return 0.0
+	item = layout.fields[:annotations][index]
+	_cmn_mapping_get(item, :visible) === false && return 0.0
+	width, height = _text_extent(_cmn_mapping_get(item, :text), _fin_mapping_font_size(item, :font, root)) .+
+		_TEXT_ANNOTATION_FRAME
+	axis = layout.fields[key]
+	title = _text_extent(_fin_title_text(axis), _axes_title_font_size(layout, key, axis))[1]
+	plan = accs === nothing ? _axes_fit_plan(p, size) : _axes_fit_plan(p, size, accs)
+	free = _AXES_TICK_LENGTH_SAFETY * _axes_plan_length(layout, plan, key) / 2 - width
+	return title / 2 + _AXES_OFFSET_GAP > free ? height + 2.0 : 0.0
 end
 
 # ---------------------------------------------------------------------------
@@ -2663,13 +2749,22 @@ function _axes_cell_axis_keys(layout::Layout, t::_CellTarget)
 	return vcat(out, overlays)
 end
 
+# Remove the items of `owner` from a layout list, which stays as it is without any.
+function _axes_drop_named!(fig, field::Symbol, owner::AbstractString, who::AbstractString)
+	existing = get(_cmn_layout(fig).fields, field, nothing)
+	(existing isa AbstractVector && any(item -> _cmn_name_matches(_cmn_item_name(item), owner), existing)) || return nothing
+	return _upsert_named!(fig, field, owner, Any[]; who = who)
+end
+
 function _axes_off!(fig; row = nothing, col = nothing, inset = nothing)
 	who = "axis_off!"
 	t = _cell_target(fig; row = row, col = col, inset = inset, who = who)
 	if t.kind === :xy
 		for key in _axes_cell_axis_keys(_cmn_layout(fig), t)
 			_cmn_merge_layout_key!(fig, key, Dict{Symbol, Any}(:visible => false))
+			_axes_drop_named!(fig, :annotations, _axes_offset_owner(key), who)
 		end
+		_axes_drop_named!(fig, :shapes, "$(_AXES_SPINE_SHAPE):$(t.xref)$(t.yref)", who)
 	elseif t.kind === :scene
 		hidden = attr(visible = false, showbackground = false)
 		_merge_scene_layout_attr!(
@@ -3422,6 +3517,18 @@ function _axes_real_value(v, what::AbstractString, who::AbstractString)
 	return Float64(v)
 end
 
+# The range (data units) plotly.js gives the automatic axis `root`: the data
+# extent with the room it leaves beside markers, text and bars. At the bare
+# extent, the first and last marker were cut in half by the frame.
+function _axes_automatic_range(fig, root::Symbol, log_axis::Bool, who::AbstractString)
+	p = _cmn_plot(fig)
+	shown = _fin_shown_range(p.layout, root, _fin_collect_axes(p))
+	extent = _axes_group_extent(fig, root, who)
+	(shown === nothing || extent === nothing) && return extent
+	lower, upper = log_axis ? exp10.(shown) : shown
+	return isfinite(lower) && isfinite(upper) ? (lower, upper) : extent
+end
+
 # Union of the data extents of every axis (of the root's letter) whose
 # `matches` chain ends at `root` (a shared axis group autoranges over all of
 # them).
@@ -3791,7 +3898,7 @@ function _axes_secondary_xaxis!(
 	explicit = _from_axis_range(layout, root)
 	# A field plot's tight range (cell edges, not centres) is known too.
 	known = explicit === nothing ? _axes_known_range(fig, root) : explicit
-	limits = known === nothing ? _axes_group_extent(fig, root, who) : known
+	limits = known === nothing ? _axes_automatic_range(fig, root, log_axis, who) : known
 	limits === nothing && throw(ArgumentError(
 		"$(who): the x range of this cell is unknown; add data or set it with " *
 		"`xrange!` first.",
@@ -3867,7 +3974,13 @@ function _axes_secondary_xaxis!(
 		lines = primary_text isa AbstractVector ? maximum(
 			(label isa AbstractString ? 1 + count(r"<br\s*/?>", label) : 1 for label in primary_text);
 			init = 1) : 1
-		text = String["<br>"^lines * label for label in text]
+		# (plotly.js draws only the `$…$` of a label with math, so a math label is
+		# lowered in its own formula, whose em is `k` of the font's)
+		family = _cmn_mapping_get(_cmn_mapping_get(get(layout.fields, t.xkey, nothing), :tickfont), :family)
+		family = _text_drawn_family(family isa AbstractString ? family : _text_scope_family())
+		drop = round(lines * _FIN_LINE_EM / (family.ex / _text_math_font().x_height); digits = 3)
+		text = String[occursin('$', label) ? "\$\\lower{$(drop)em}{" * strip(label, '$') * "}\$" : "<br>"^lines * label
+			for label in text]
 	end
 	title_text = _label(title)
 
@@ -3935,14 +4048,13 @@ function _axes_secondary_xaxis!(
 		# Horizontal: plotly.js tilts labels it finds close together, which
 		# would break the line offset above (render: optical_cividis (d)).
 		fields[:tickangle] = 0
-		# plotly.js reserves a title line below an axis whose title text is ""
-		# (render probe: a blank band under the row), so no title leaves the
-		# text unset.
-		if isempty(title_text)
-			kept = _symbol_dict(fields[:title])
-			delete!(kept, :text)
-			isempty(kept) ? delete!(fields, :title) : (fields[:title] = attr(; kept...))
-		end
+	end
+	# plotly.js reserves a title line beside an axis whose title text is ""
+	# (render probe: a blank band), so no title leaves the text unset.
+	if isempty(title_text)
+		kept = _symbol_dict(fields[:title])
+		delete!(kept, :text)
+		isempty(kept) ? delete!(fields, :title) : (fields[:title] = attr(; kept...))
 	end
 	title_clearance = (side_name == "top" && !in_inset && _axes_is_top_cell(fig, t)) ?
 		_axes_title_clearance(layout, _axes_top_axis_depth(layout, fields)) :
@@ -3964,8 +4076,8 @@ function _axes_secondary_xaxis!(
 			members = _axes_match_members(fig, root, who),
 		)
 	end
-	# A row replaced without a title drops the previous row's title text.
-	(stacked && isempty(title_text) && existing_ref !== nothing) &&
+	# An axis replaced without a title drops the previous one's title text.
+	(isempty(title_text) && existing_ref !== nothing) &&
 		_cmn_delete_layout_fields!(fig, key, (:text,); nested = :title)
 	_cmn_merge_layout_key!(fig, key, fields; nested = (:title,))
 	title_clearance === nothing ||
@@ -4067,7 +4179,7 @@ line and no tick marks; its labels sit one text line below the primary tick
 labels (one line per line of the primary's tick labels at call time) and are
 never tilted, which suits group captions under grouped ticks (`f = finv =
 identity`, `ticks` at the group centres). Its `title` is drawn below that
-row, so give the axis title there and leave the primary's empty:
+row, and so is the title of the primary axis:
 
 ```julia
 fig = plot_scatter(1:7, rand(7))

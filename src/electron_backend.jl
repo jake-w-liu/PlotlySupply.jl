@@ -1431,7 +1431,9 @@ function _plotlyjs_refresh_script(
 	autoplay::Bool = false,
 )
 	return if rebuild
-		_plotlyjs_newplot_script(model, sp.divid; autoplay = autoplay, purge = true)
+		drawn = data === model.data && layout === model.layout ? model :
+			Plot(data, layout, model.frames; config = model.config)
+		_plotlyjs_newplot_script(drawn, sp.divid; autoplay = autoplay, purge = true)
 	else
 		divid_js = _json_js(sp.divid)
 		# A refresh re-sends every trace (Plotly.react). Its large numeric
@@ -1695,6 +1697,7 @@ function _do_relayout!(p::Plot, args...; kwargs...)
 	_share_untouched_template!(memo, p.layout, args, kwargs)
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	staged_traces = IdDict{AbstractTrace,AbstractTrace}()
 	prepared_args, prepared_kwargs =
 		_prepare_relayout_inputs(
@@ -6104,6 +6107,7 @@ function _do_update!(
 	memo = IdDict{Any,Any}()
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	_, prepared_layout = _prepare_relayout_inputs(
 		(),
 		layout.fields,
@@ -7522,6 +7526,7 @@ function _prepare_relayout_transaction(
 	_share_untouched_template!(memo, p.layout, args, kwargs)
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	staged_traces = IdDict{AbstractTrace,AbstractTrace}()
 	prepared_args, prepared_kwargs =
 		_prepare_relayout_inputs(
@@ -7739,6 +7744,7 @@ function _prepare_update_transaction(
 	memo = IdDict{Any,Any}()
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	_, prepared_layout = _prepare_relayout_inputs(
 		(),
 		layout.fields,
@@ -7922,13 +7928,28 @@ function PlotlyBase.react!(sp::SyncPlot, data::AbstractVector{<:AbstractTrace}, 
 	return _syncplot_transaction!(sp, prepare)
 end
 
+# The data and layout of model `p` as a window draws them: settled like those
+# of every commit. A figure built or edited by hand may hold a title given as a
+# string, which plotly.js 4 does not read.
+function _settled_model_values(p::Plot)
+	settled = _settled_commit_copy(p, p.data, p.layout)
+	return settled === nothing ? (p.data, p.layout) : (settled.data, settled.layout)
+end
+
+function _publish_model_values!(p::Plot, data, layout)
+	setfield!(p, :data, data)
+	setfield!(p, :layout, layout)
+	return p
+end
+
 function PlotlyBase.react!(sp::SyncPlot, p::Plot; kwargs...)
 	_compat_reject_keywords("react!", kwargs)
 	prepare = function (target, current)
+		data, layout = _settled_model_values(p)
 		script = _plotlyjs_refresh_script(
 			target,
-			p.data,
-			p.layout;
+			data,
+			layout;
 			model = p,
 			rebuild = true,
 			autoplay = _syncplot_replacement_autoplay(target),
@@ -7968,6 +7989,7 @@ function PlotlyBase.react!(sp::SyncPlot, p::Plot; kwargs...)
 					))
 				end
 			end
+			_publish_model_values!(p, data, layout)
 			setfield!(target, :plot, p)
 			return target
 		end
@@ -9915,15 +9937,6 @@ function _stage_modern_map_layout_update(
 	protect_domain::Bool = false,
 )
 	update = _combined_map_update(with, kwargs)
-	if target_key === nothing
-		_require_valid_map_update(layout, update)
-	else
-		current = get(layout.fields, target_key, attr())
-		probe = Layout()
-		probe.fields[:map] = current
-		_require_valid_map_update(probe, update)
-	end
-
 	staged_fields = copy(layout.fields)
 	staged_layout = typeof(layout)(staged_fields)
 	# Layout's public constructor may merge defaults. Publish the exact shallow
@@ -9934,6 +9947,15 @@ function _stage_modern_map_layout_update(
 		:subplots,
 		getfield(layout, :subplots),
 	)
+	_move_retired_maps!(staged_layout)
+	if target_key === nothing
+		_require_valid_map_update(staged_layout, update)
+	else
+		current = get(staged_fields, target_key, attr())
+		probe = Layout()
+		probe.fields[:map] = current
+		_require_valid_map_update(probe, update)
+	end
 
 	memo = IdDict{Any,Any}(
 		layout => staged_layout,
@@ -9941,10 +9963,10 @@ function _stage_modern_map_layout_update(
 	)
 	staged_roots = IdDict{Any,Any}()
 	staged_nested = IdDict{Any,Any}()
-	targets = _modern_map_update_keys(layout, target_key)
+	targets = _modern_map_update_keys(staged_layout, target_key)
 	for key in targets
-		haskey(layout.fields, key) || continue
-		original = layout.fields[key]
+		haskey(staged_fields, key) || continue
+		original = staged_fields[key]
 		staged = get(
 			staged_roots,
 			original,
@@ -10213,6 +10235,7 @@ function _apply_modern_map_update_for_transaction!(
 	end
 
 	update = _combined_map_update(with, kwargs)
+	_move_retired_maps!(layout)
 	current = get(layout.fields, target_key, attr())
 	probe = Layout()
 	probe.fields[:map] = current
@@ -10492,15 +10515,16 @@ PlotlyBase.fork(p::_RefreshablePlot) = _clone_refreshable_plot(p)
 # model (`sp.plot.data[1][:y] = …`, `sp.plot.layout[:title] = …`) reach the
 # renderer. The model is not changed.
 function _prepare_redraw_transaction(target::SyncPlot, current::Plot)
+	data, layout = _settled_model_values(current)
 	script = _plotlyjs_refresh_script(
 		target,
-		current.data,
-		current.layout;
+		data,
+		layout;
 		model = current,
 		rebuild = true,
 		autoplay = false,
 	)
-	return (script = script, operation = "redraw", commit = () -> current)
+	return (script = script, operation = "redraw", commit = () -> _publish_model_values!(current, data, layout))
 end
 
 function PlotlyBase.redraw!(p::_RefreshablePlot; kwargs...)

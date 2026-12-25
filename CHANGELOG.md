@@ -49,6 +49,16 @@
 - The nodes of a `plot_sankey` diagram without names have the colours of the other
   charts; they were black. Links to nodes beyond the names raise a warning: the
   indices start at 0.
+- PNG, JPEG and TIFF images of noisy lines and areas with very many points are
+  drawn fast. The time had grown with the square of the number of points: 200 000
+  random values took 12 s and now take 0.6 s.
+- The axis titles of a figure without tick labels stay on the page. In the journal
+  styles the outer edge of their letters was cut off.
+- `plot_candlestick` and `plot_ohlc` leave out plotly's range slider, which lay on
+  the subplot below and pushed the x title off a small page.
+  `update_xaxes!(fig; rangeslider_visible = true)` shows it.
+- The value axis of a `plot_funnel` with an `xlabel` has no numbers unless ticks are
+  given. They counted from the middle of the bars: a stage of 1200 ended at 600.
 - Images show every entry of a long legend. plotly.js cuts a legend at the
   height of its plot and adds a scroll bar, which an image does not have.
 - A cell whose traces are hidden and shown again keeps its legend. The legend

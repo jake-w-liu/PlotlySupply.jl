@@ -267,6 +267,7 @@ function update_maps!(
 	kwargs...,
 )
 	update = _combined_map_update(with, kwargs)
+	_move_retired_maps!(layout)
 	_require_valid_map_update(layout, update)
 	return _update_all_maps!(layout, update)
 end

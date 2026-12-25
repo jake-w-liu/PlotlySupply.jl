@@ -931,8 +931,9 @@ function _cmn_log_ticks(lo::Float64, hi::Float64, subs::Vector{Float64}, base::F
 		"$(_CMN_MAX_LOG_DECADES) powers of $(base).",
 	))
 	# Relative slack for bounds that are themselves computed powers
-	# (`exp10(range)`), so an end tick is not lost to one ulp of rounding.
-	slack = 1e-9
+	# (`exp10(range)`) or `Float32` data (rounded by up to 6e-8), so an end tick
+	# is not lost to rounding; far less than a pixel.
+	slack = 1e-6
 	out = Float64[]
 	for k in kmin:kmax, s in subs
 		v = _cmn_log_tick_value(s, base, k)
@@ -1577,6 +1578,7 @@ function _apply_equal_aspect!(
 	if t.kind === :xy
 		_cmn_check_axis_key(t.xkey, who)
 		_cmn_check_axis_key(t.ykey, who)
+		_require_linkable_axes(fig, t, who)
 		_cmn_merge_layout_key!(
 			fig,
 			t.ykey,
@@ -1616,6 +1618,23 @@ function _apply_equal_aspect!(
 	throw(ArgumentError(
 		"$(who): equal aspect applies to Cartesian (xy) and 3-D scene " *
 		"cells; this cell is :$(t.kind).",
+	))
+end
+
+# plotly.js links the scales of two axes of one type only and ignores the
+# request otherwise (constraints.js `linkableAxes`): the plot kept its shape.
+function _require_linkable_axes(fig, t::_CellTarget, who::AbstractString)
+	xtype, ytype = map((t.xkey, t.ykey)) do key
+		declared = _axis_type(fig, key)
+		declared == "-" || return declared
+		return _axes_has_nonnumeric_data(fig, key) ? "date or category" : "linear"
+	end
+	xtype == ytype && return nothing
+	texts = ("date", "category", "multicategory", "date or category")
+	(xtype in texts && ytype in texts && "date or category" in (xtype, ytype)) && return nothing
+	throw(ArgumentError(
+		"$(who): equal aspect needs two axes of the same type (plotly.js links no others); " *
+		"the x axis is $(xtype), the y axis $(ytype).",
 	))
 end
 

@@ -1062,6 +1062,10 @@ function _streamlines_traces(
 		)
 		line = Dict{Symbol, Any}(:width => line_width)
 		isempty(line_colour) || (line[:color] = line_colour)
+		# plotly.js ends a line before every marker that points along it
+		# (`line.backoff = "auto"`), which cut a streamline open behind each of
+		# its arrowheads.
+		mode == "lines+markers" && (line[:backoff] = 0)
 		fields[:line] = attr(; line...)
 		if mode == "lines+markers"
 			# A per-point `marker.size` array makes plotly.js treat the trace

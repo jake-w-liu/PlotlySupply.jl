@@ -147,6 +147,25 @@ function _retired_mapbox_updates!(updates::Dict{Symbol, Any}, fields::AbstractDi
 	return updates
 end
 
+# The same at once, before a call writes newer values to `layout.map*`: left to the
+# next finalize, the older `mapbox` values would win over them. Nested mappings are
+# copied, so a layout that shares them with another one leaves that one alone.
+function _move_retired_maps!(layout::Layout)
+	fields = layout.fields
+	for name in Symbol[key for (key, value) in fields if startswith(String(key), "mapbox") && _is_layout_mapping(value)]
+		target = Symbol(_current_subplot_id(String(name)))
+		current = _symbol_dict(get(fields, target, nothing))
+		for (key, item) in _symbol_dict(fields[name])
+			key === :accesstoken && continue
+			nested = key in (:center, :bounds) && _is_layout_mapping(item)
+			current[key] = nested ? merge!(_symbol_dict(get(current, key, nothing)), _symbol_dict(item)) : item
+		end
+		fields[target] = current
+		delete!(fields, name)
+	end
+	return layout
+end
+
 function _retired_trace_updates(fields::AbstractDict)
 	updates = Dict{Symbol, Any}()
 	type = get(fields, :type, nothing)

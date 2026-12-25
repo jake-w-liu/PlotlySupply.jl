@@ -529,6 +529,8 @@ function _ref_refresh_legends!(fig)
 				legend_bgcolor = fig.legend_bgcolor,
 				legend_bordercolor = fig.legend_bordercolor,
 				legend_borderwidth = fig.legend_borderwidth,
+				# A legend this entry creates is placed as one of a curve is.
+				auto_from = length(_cmn_plot(fig).data),
 			)
 		end
 	else
@@ -1810,7 +1812,9 @@ function _ref_power_law(x::Float64, X::Float64, Y::Float64, p::Float64)::Float64
 end
 
 # Label text of a slope: "2" for an integral order, "1.5" otherwise.
-_ref_order_string(p::Float64) = isinteger(p) && abs(p) < 1e15 ? string(Int(p)) : string(p)
+# A negative order gets a minus sign, as the tick labels have, not a hyphen.
+_ref_order_string(p::Float64) =
+	replace(isinteger(p) && abs(p) < 1e15 ? string(Int(p)) : string(p), '-' => '\u2212')
 
 function _ref_slope_guide!(
 	fig,

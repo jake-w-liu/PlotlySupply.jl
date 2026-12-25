@@ -1752,6 +1752,7 @@ end
 # Box fields of a legend after its columns are removed: plotly's own default
 # order would become "grouped" again if other legend groups remain.
 function _legend_uncolumn_box!(p::Plot, legend_id::AbstractString)
+	_legend_columns_record!(p, legend_id, nothing)
 	key = Symbol(legend_id)
 	haskey(p.layout.fields, key) || return nothing
 	d = _symbol_dict(p.layout.fields[key])
@@ -1831,6 +1832,7 @@ function _legend_apply_columns!(
 	for (j, index) in enumerate(indices)
 		p.data[index].fields[:legendgroup] = _legend_column_group(legend_id, fill, columns[j], used)
 	end
+	_legend_columns_record!(p, legend_id, (Int(ncols), span < 1))
 	order = get(box, :traceorder, nothing)
 	box[:traceorder] = (order isa AbstractString && occursin("reversed", order)) ? "reversed+grouped" : "grouped"
 	box[:orientation] = "h"
@@ -1847,6 +1849,54 @@ function _legend_apply_columns!(
 	end
 	p.layout.fields[key] = attr(; box...)
 	return used
+end
+
+# What was asked of the columns of each legend, `[column count, cell legend?]`
+# under its id: a count reduced to the room a legend had is raised again when
+# the figure grows (`_legend_reflow_columns!`).
+const _LEGEND_COLUMNS_KEY = Symbol("plotlysupply:legendcolumns")
+
+function _legend_columns_records(p::Plot)
+	record = _fin_meta_get(p.layout, _LEGEND_COLUMNS_KEY)
+	return record isa AbstractDict ? Dict{String, Any}(string(k) => v for (k, v) in record) : Dict{String, Any}()
+end
+
+function _legend_columns_record!(p::Plot, legend_id::AbstractString, wanted)
+	records = _legend_columns_records(p)
+	if wanted === nothing
+		haskey(records, legend_id) || return nothing
+		delete!(records, legend_id)
+	else
+		records[String(legend_id)] = Any[wanted...]
+	end
+	_fin_meta_set!(p.layout, _LEGEND_COLUMNS_KEY, isempty(records) ? nothing : records)
+	return nothing
+end
+
+# The columns of every column legend again, for the room of a new figure size
+# (`figsize!`): the row break of the old page width was kept, and a legend of
+# three entries stood in two rows on a page twice as wide.
+function _legend_reflow_columns!(fig)
+	p = _plot_obj(fig)
+	legends = Dict{String, Tuple{Char, Int}}()
+	for trace in p.data
+		trace isa GenericTrace || continue
+		info = _legend_column_info(get(trace.fields, :legendgroup, nothing))
+		info === nothing || (legends[info[1]] = (info[2], info[4]))
+	end
+	isempty(legends) && return nothing
+	# The fast path shares the traces with the live figure: the call is staged
+	# again with traces of its own.
+	fig isa _HighLevelStagedPlotMutation && throw(_FinNeedsFullStaging())
+	records = _legend_columns_records(p)
+	area = _legend_settled_area_width(p)
+	for (legend_id, (fill, n)) in legends
+		wanted, cell = get(records, legend_id, (n, false))
+		domain = cell ? _legend_cell_domain(p, legend_id) : nothing
+		_legend_apply_columns!(p, legend_id, fill == 'r' ? length(p.data) : max(Int(wanted), 1);
+			fill = fill, span = domain === nothing ? 1.0 : domain[1][2] - domain[1][1], who = "", area = area)
+	end
+	return nothing
 end
 
 # (fill, column count) of the column layout legend `legend_id` has, or nothing.
@@ -2065,14 +2115,8 @@ end
 # reaches a few px beyond its centre.
 const _LEGEND_CELL_SLACK_PX = (4.0, 2.0)
 
-# Share of the cell width by which the side of an outside cell legend (right
-# of the cell or below it) must be the wrong one before the rule moves it to
-# the other: the choice is a soft one (a column leaving the plot area half
-# its width), and moving the legend moves the cell it is scored on.
-const _LEGEND_SIDE_HYSTERESIS = 0.05
-
 """
-	_legend_best_cell_position(p, legend_id, xdom, ydom; before = 0, plot_px = nothing, current = nothing, inset = _DEFAULT_LEGEND_INSET[]) -> Union{Symbol, Nothing}
+	_legend_best_cell_position(p, legend_id, xdom, ydom; before = 0, plot_px = nothing, inset = _DEFAULT_LEGEND_INSET[]) -> Union{Symbol, Nothing}
 
 The position of `_SCAT_LEGEND_POSITIONS` (relative to the cell's axes) where
 cell legend `legend_id` of the cell with paper domains `xdom` x `ydom` covers
@@ -2081,15 +2125,11 @@ apply. `before > 0` scores only the traces before index `before` (the cell as
 it was before an append), to tell an automatic placement from the user's.
 `plot_px` (width, height) is the plot px the domains are fractions of; by
 default the layout's size less its margins (`_scat_legend_figure_px`).
-`current` is the outside position (`:outside_right`, `:outside_bottom`) the
-legend has now, if any: it keeps it while the choice between the two is
-within `_LEGEND_SIDE_HYSTERESIS` of the cell width (see the note below).
 `inset` is the legend inset the box is drawn at (the SubplotFigure's
 `legend_inset`): every candidate is scored where `_legend_placement` puts it.
 """
 function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, ydom; before::Integer = 0,
-		plot_px = nothing, current::Union{Nothing, Symbol} = nothing,
-		inset::Tuple{Float64, Float64} = _DEFAULT_LEGEND_INSET[])
+		plot_px = nothing, inset::Tuple{Float64, Float64} = _DEFAULT_LEGEND_INSET[])
 	indices = Int[]
 	for (index, trace) in enumerate(p.data)
 		before > 0 && index >= before && break
@@ -2163,15 +2203,9 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	# moved the same legend below (Z72: a 160 px column beside cells of
 	# 366 px, which narrowed every cell to 331 px, so the third cell's
 	# legend went below its cell while the others stayed beside theirs).
-	# A legend outside already keeps its side while the choice is within
-	# `_LEGEND_SIDE_HYSTERESIS` of the width (of the plot area for the row,
-	# of the band for the column): its own room moves the cell (an
-	# equal-aspect neighbour fitted to the height the bottom margin leaves),
-	# and chama_a6 went right, below and right again on every pass.
 	band = max(w, width_px * _legend_cell_band_span(p.layout, xdom; xaxis = host_x))
-	keep = current === :outside_bottom ? 1.0 : current === :outside_right ? -1.0 : 0.0
-	outside = _legend_row_width(p, legend_id, before) <= w + keep * _LEGEND_SIDE_HYSTERESIS * w ||
-		legend_size[1] + _ROOM_GAP > band / 2 - keep * _LEGEND_SIDE_HYSTERESIS * band ? :outside_bottom : :outside_right
+	outside = _legend_row_width(p, legend_id, before) <= w || legend_size[1] + _ROOM_GAP > band / 2 ?
+		:outside_bottom : :outside_right
 	(legend_size[1] > w || legend_size[2] > h) && return outside
 	return _scat_best_legend_position(
 		p, main, _axis_layout_key(host_x, :x), host_x, w, h, legend_size;
@@ -3492,8 +3526,12 @@ function legend_entry!(
 	elseif kind in (:polar, :ternary, :smith, :map) && key !== kind
 		proxy.fields[:subplot] = String(key)
 	end
+	state = _scat_legend_state(fig)
 	push!(_plot_data(fig), proxy)
 	_apply_default_legend!(fig)
+	# A legend this entry creates, or one the best-position rule placed, keeps
+	# clear of the curves.
+	_scat_place_legend!(fig, state)
 	_refresh!(fig)
 	return nothing
 end
@@ -3507,7 +3545,7 @@ function _text_legend_entry_sf_impl!(sf::SubplotFigure, label::AbstractString; r
 	p = _cmn_plot(sf)
 	_validate_subplot_traces!(p, (proxy,), target.row, target.col)
 	PlotlyBase.add_trace!(p, proxy; row = target.row, col = target.col)
-	_refresh_subplot_legends!(sf, p; first_new = length(p.data))
+	_refresh_subplot_legends!(sf, p; first_new = length(p.data), auto = true)
 	_refresh!(getfield(sf, :fig))
 	return sf
 end

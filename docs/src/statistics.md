@@ -28,7 +28,9 @@ Bar options:
 - `barwidth` is in data units of the position axis and does not move the bar
   centres.
 - `bargap` and `bargroupgap` (fractions in `[0, 1]`) are figure-wide and apply
-  to every cell of a `SubplotFigure`.
+  to every cell of a `SubplotFigure`. Without them each cell has its own gap: 0
+  for a histogram, 0.2 for bars (a notebook page, which draws with the standard
+  plotly.js, gives the whole figure the gap of its histograms).
 - On a logarithmic value axis, bars keep plotly's base 0 and grow from the
   axis bottom (the lower range limit), as in matplotlib. Set `yrange`/`xrange`
   for comparisons, or pass `base`.

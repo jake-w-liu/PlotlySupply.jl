@@ -66,6 +66,9 @@ fig = plot_candlestick(1:4, o, h, l, c; ylabel = "price")
 fig2 = plot_ohlc(1:4, o, h, l, c; xrange = (0, 5))
 ```
 
+Plotly's range slider is off. `update_xaxes!(fig; rangeslider_visible = true)` shows
+it below the plot, for zooming in a window or a web page.
+
 ## Maps
 
 Geographic maps ([`plot_scattergeo`](@ref), [`plot_choropleth`](@ref)) draw
