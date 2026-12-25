@@ -585,6 +585,14 @@ const _PLOTLYJS_PATCHES = (
 		raw"""if(!r)i._redrawFromAutoMarginCount>4||(delete p[t],delete d[t]);else{""",
 	margin_kept = raw"""p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}},d[t]=1}""" =>
 		raw"""var _k=i._redrawFromAutoMarginCount>4&&p[t],_n=p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}};if(_k)for(var _s in _n)_k[_s].size>_n[_s].size&&(_n[_s]=_k[_s]);d[t]=1}""",
+	# colorbar/draw.js: with its title in front, the frame of a horizontal bar began
+	# at twice the title's width less 10 px and the colours half a title font size
+	# behind the title. They stuck out of the frame or left a part of it empty.
+	bar_frame = raw"""var St=Be?Math.max(we-10,0):0;""" =>
+		raw"""var St=Be?Math.max(Math.round(w.w*U.domain[0])-J-p,0):0;""",
+	# ternary.js draws the titles of the bottom corners 1 px under the tick labels.
+	ternary_b_title = raw"""o.title.font.size*.83+u""" => raw"""o.title.font.size*1.08+u""",
+	ternary_c_title = raw"""s.title.font.size*.83+u""" => raw"""s.title.font.size*1.08+u""",
 	# cartesian/axes.js formatLog writes the digits between the decades of a log
 	# axis at 0.75 and "10" at 1.25 times the tick font. All labels of such an
 	# axis get the font of the other axis; axes with decades only keep 1.25,

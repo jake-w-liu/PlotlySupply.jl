@@ -4007,6 +4007,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 	title_band = _text_title_band(ctx.p)
 	legend_left = m.l + _fin_outside_legend_left(ctx.p, Wp, Hp, (-Inf, 0.0))
 	bounds_index = nothing
+	titles, rooms = NamedTuple[], Dict{Any, Float64}()
 	for (key, axis) in layout.fields
 		(key isa Symbol && _fin_is_axis_key(key)) || continue
 		rec = get(record, String(key), nothing)
@@ -4050,6 +4051,16 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		vertical && (hi_px = min(hi_px, extent - title_band))
 		vertical || hi !== nothing || (hi_px = min(hi_px, legend_left))
 		room = 2 * min(centre - lo_px, hi_px - centre) - 2 * _FIN_WRAP_PAD
+		# Panels of one row (column) with the same title break it alike, where
+		# the title of the outer panel had room beside the plot for one line
+		# and the next one had not.
+		across = _fin_wrap_across(layout, key, vertical)
+		alike = across === nothing ? key : (vertical, round.(Float64.(across); digits = 6), plain, size)
+		rooms[alike] = min(get(rooms, alike, Inf), room)
+		push!(titles, (; key, axis, rec, text, plain, math, size, drawn, width, alike))
+	end
+	for (; key, axis, rec, text, plain, math, size, drawn, width, alike) in titles
+		room = rooms[alike]
 		# (A font of 1e308 px leaves no room at all: errors-inputs-r2-03.)
 		# A title whose characters are wider on average than
 		# `_FIN_WRAP_CHAR_EM` (a monospace family: Courier New's 0.6 em) is

@@ -166,6 +166,11 @@
   tick labels and stand in one row. plotly.js draws the digits at 0.75 and the
   "10" at 1.25 times that size, lower than the digits. Where all digits do not
   fit, the axis is labelled at 1, 2 and 5 of every decade, not at one number.
+- `xticks!`/`yticks!` with `offset = :auto` take the power of ten out of the labels
+  from 10⁴ and 10⁻⁴ on, where plotly.js writes it at every tick (before: 10⁶, 10⁻⁵).
+- Panels of a row with the same axis title break it into the same lines.
+- The colours of a horizontal colour bar with its title in front fill the frame.
+  They stuck out of it, or left a part of it empty.
 - The last tick label of an axis is no longer cut at the page edge when the room
   for it changes the tick step.
 - `plot_scattermap` and `plot_densitymap` with a `zoom` and no centre show the

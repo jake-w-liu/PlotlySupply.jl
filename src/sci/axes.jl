@@ -757,10 +757,10 @@ end
 
 # Scientific offset text (G75, matplotlib `ScalarFormatter(useMathText =
 # True)`): the tick labels show `value / 10^k` and one "×10^k" label sits at
-# the end of the axis. matplotlib's default `axes.formatter.limits = (-5, 6)`
-# decides `:auto`: a factor is used when the largest |tick| has order of
-# magnitude <= -5 or >= 6.
-const _AXES_OFFSET_LIMITS = (-5, 6)
+# the end of the axis. `:auto` uses a factor where plotly.js would write one at
+# every tick ("5×10⁻⁵"): when the largest |tick| has order of magnitude <= -4 or
+# >= 4 (its `minexponent` is 3).
+const _AXES_OFFSET_LIMITS = (-4, 4)
 # Largest |k| accepted: 10^k must stay a finite Float64 with room for ticks.
 const _AXES_OFFSET_MAX_EXPONENT = 300
 # Owner name of the offset annotation ("plotlysupply:offset:<axis ref>").
@@ -934,7 +934,7 @@ end
 
 # The power of ten `offset = :auto` takes out of labels up to `largest`, or `nothing`.
 function _axes_auto_offset(largest::Float64)
-	oom = largest == 0 ? 0 : floor(Int, log10(largest))
+	oom = largest == 0 ? 0 : floor(Int, log10(largest) + 1e-6)     # (0.0001f0 is 9.9999997e-5)
 	return (oom <= _AXES_OFFSET_LIMITS[1] || oom >= _AXES_OFFSET_LIMITS[2]) ? oom : nothing
 end
 
@@ -1162,8 +1162,8 @@ const _AXES_TICKS_DOC_KEYWORDS = """
   integer `k` labels the ticks with `value / 10^k` and draws one
   `"×10^k"` label (mathtext) at the right end of an x axis, below its tick
   labels, or above the top of a y axis; `:auto` does so with k the order of
-  magnitude of the largest |tick| when that is <= -5 or >= 6 (matplotlib's
-  default limits) and removes the factor otherwise; `:none` removes the
+  magnitude of the largest |tick| when that is <= -4 or >= 4 (where the labels
+  would show a power each) and removes the factor otherwise; `:none` removes the
   factor (and the ticks it placed); `nothing` leaves it, unless the call
   sets new tick values, `subs` or a preset, which replace the scaled labels
   and so remove the factor too. The ticks are

@@ -107,9 +107,11 @@ const _SVG_BOXES_JS = raw"""
   } finally { host.remove(); }
 })
 """
-const _TITLE_SELECTORS = ["g.g-gtitle", "g.g-xtitle", "g.g-ytitle", "g.cbtitle"]
+# ("g-x2title" and "g-y3title" are the titles of later axes)
+const _TITLE_SELECTORS = ["g.g-gtitle", "g[class^='g-x'][class\$='title']", "g[class^='g-y'][class\$='title']", "g.cbtitle"]
 const _LEGENDS = "g.infolayer > g[class^=legend]"        # "legend", "legend2", ...
-const _TEXT_SELECTORS = [_TITLE_SELECTORS; _LEGENDS; "g.xtick text"; "g.ytick text"; "g.annotation"; "g.cbaxis text"; "g.slicetext"; "text.axis-title"]
+const _TEXT_SELECTORS = [_TITLE_SELECTORS; _LEGENDS; "g.xtick text"; "g.ytick text"; "g.annotation"; "g.cbaxis text"; "g.slicetext"; "text.axis-title";
+    "g.angularaxistick text"; "g.radialaxistick text"]
 
 # Drawn boxes [left, top, right, bottom] in px per CSS selector, "plot" for the
 # Cartesian plot areas, and the size of the figure.
@@ -121,7 +123,7 @@ function _svg_boxes(fig, selectors = _TEXT_SELECTORS)
     found = PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, js))
     return Dict(String(k) => [Float64.(b) for b in v] for (k, v) in found), W, H
 end
-_overlap(a, b) = min(a[3], b[3]) - max(a[1], b[1]) > 1 && min(a[4], b[4]) - max(a[2], b[2]) > 1
+_overlap(a, b, px = 1) = min(a[3], b[3]) - max(a[1], b[1]) > px && min(a[4], b[4]) - max(a[2], b[2]) > px
 
 # Text (and legend boxes) that leave the page, lie on other text, or, for
 # titles, on a plot area.
@@ -130,9 +132,11 @@ function _collisions(fig)
     items = [(s, b) for s in _TEXT_SELECTORS for b in boxes[s]]
     bad = Any[("off page", s, b) for (s, b) in items if b[1] < -1 || b[2] < -1 || b[3] > W + 1 || b[4] > H + 1]
     for i in eachindex(items), j in i+1:length(items)
-        # (turned labels of one axis have overlapping upright boxes)
-        items[i][1] == items[j][1] && endswith(items[i][1], "tick text") && continue
-        _overlap(items[i][2], items[j][2]) && push!(bad, (items[i], items[j]))
+        # Turned labels of one axis have overlapping upright boxes, and at the corner
+        # of two axes the empty corners of the text boxes may meet.
+        ticks = all(item -> endswith(item[1], "tick text"), (items[i], items[j]))
+        ticks && items[i][1] == items[j][1] && continue
+        _overlap(items[i][2], items[j][2], ticks ? 3 : 1) && push!(bad, (items[i], items[j]))
     end
     for (s, b) in items, area in boxes["plot"]
         s in _TITLE_SELECTORS && _overlap(b, area) && push!(bad, (s, b, "plot", area))
