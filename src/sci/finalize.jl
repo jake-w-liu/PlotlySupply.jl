@@ -4632,10 +4632,8 @@ function _fin_radial_range(p::Plot, key::Symbol, axis)
 		something(_fin_string(get(trace.fields, :subplot, nothing)), "polar") == String(key) || continue
 		radii = get(trace.fields, :r, nothing)
 		radii isa AbstractVector || continue
-		for r in radii
-			_fin_isfinite_real(r) || continue
-			lo, hi = min(lo, Float64(r)), max(hi, Float64(r))
-		end
+		extent = _fin_values_extent(radii, false)
+		extent isa Tuple && ((lo, hi) = (min(lo, Float64(extent[1])), max(hi, Float64(extent[2]))))
 	end
 	return hi > lo ? (lo, hi) : nothing
 end

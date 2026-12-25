@@ -156,14 +156,21 @@ function _fin_extend_values!(extend!, values, error, padded::Bool)
 		extent isa Tuple && extend!(extent[1], extent[2], padded)
 		return nothing
 	end
+	lo, hi = _fin_error_extent(values, bars[1], bars[2])
+	lo <= hi && extend!(lo, hi, padded)
+	return nothing
+end
+
+# The lowest and highest end of the error bars; a function of its own, so that the
+# loop runs on concrete types.
+function _fin_error_extent(values::AbstractVector, minus::AbstractVector, plus::AbstractVector)
 	lo, hi = Inf, -Inf
 	for (index, v) in enumerate(values)
 		_fin_isfinite_real(v) || continue
-		lo = min(lo, v - _scat_legend_error_value(bars[1], index))
-		hi = max(hi, v + _scat_legend_error_value(bars[2], index))
+		lo = min(lo, Float64(v) - _scat_legend_error_value(minus, index))
+		hi = max(hi, Float64(v) + _scat_legend_error_value(plus, index))
 	end
-	lo <= hi && extend!(lo, hi, padded)
-	return nothing
+	return lo, hi
 end
 
 # What the bars, boxes and violins `list` on x axis `xkey` cover along
@@ -224,7 +231,7 @@ function _fin_histogram_bins(fields, samples)
 	(samples isa AbstractVector{<:Real} && something(_fin_string(get(fields, :histfunc, nothing)), "count") == "count") || return nothing
 	extent = _fin_values_extent(samples, false)
 	extent isa Tuple || return nothing
-	lo, hi = extent
+	lo, hi = Float64(extent[1]), Float64(extent[2])
 	bins = something(get(fields, :xbins, nothing), get(fields, :ybins, nothing), Some(nothing))
 	size, first = _cmn_mapping_get(bins, :size), _cmn_mapping_get(bins, :start)
 	n = count(isfinite, samples)
@@ -239,18 +246,25 @@ function _fin_histogram_bins(fields, samples)
 	number = (hi - start) / size
 	number < 1e6 || return nothing
 	filled = zeros(Int, max(floor(Int, number), 0) + 1)
-	total = 0
-	for v in samples
-		(isfinite(v) && v >= start) || continue
-		filled[floor(Int, (v - start) / size) + 1] += 1
-		total += 1
-	end
+	total = _fin_fill_bins!(filled, samples, start, size)
 	total == 0 && return nothing
 	_cmn_mapping_get(get(fields, :cumulative, nothing), :enabled) === true && cumsum!(filled, filled)
 	norm = something(_fin_string(get(fields, :histnorm, nothing)), "")
 	scale = norm == "percent" ? 100 / total : norm == "probability" ? 1 / total :
 		norm == "density" ? 1 / size : norm == "probability density" ? 1 / total / size : 1.0
 	return start, size, filled .* scale
+end
+
+# Count `samples` into bins of `size` from `start`; the number counted. A function
+# of its own, so that the loop runs on concrete types.
+function _fin_fill_bins!(filled::Vector{Int}, samples, start::Float64, size::Float64)
+	total = 0
+	for v in samples
+		(isfinite(v) && v >= start) || continue
+		filled[floor(Int, (v - start) / size) + 1] += 1
+		total += 1
+	end
+	return total
 end
 
 # The standard deviation of the finite numbers of `samples` (Welford's update).

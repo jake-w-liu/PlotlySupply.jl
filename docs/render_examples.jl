@@ -1,4 +1,4 @@
-# Render the figures linked from Examples, Styles, and Figures for papers.
+# Render the figures linked from Examples, Styles, 2-D fields, and Figures for papers.
 # Usage: julia --project=. docs/render_examples.jl [assets-directory]
 using Markdown
 using PlotlySupply
@@ -59,6 +59,33 @@ function render_styles(outdir)
     end
 end
 
+# The images of the guides: image => (page, figure of the code block above it).
+const PAGE_IMAGES = Dict(
+    "fields_quiver_kinds.png" => ("fields.md", :fig_quiver),
+    "papers_convergence.png" => ("papers.md", :fig_conv),
+    "papers_fields.png" => ("papers.md", :fig_fields),
+    "papers_surfaces.png" => ("papers.md", :fig_surf),
+    "papers_schematic.png" => ("papers.md", :fig_schem),
+)
+
+function render_pages(outdir)
+    for (image, (page, name)) in PAGE_IMAGES
+        path = joinpath(DOCS_SOURCE, page)
+        nodes = markdown_nodes(path)
+        at = findfirst(node -> node isa Markdown.Paragraph &&
+            any(part -> part isa Markdown.Image && part.url == "assets/$image", node.content), nodes)
+        at === nothing && error("$page has no image assets/$image")
+        code = findlast(node -> node isa Markdown.Code && node.language == "julia", nodes[1:at])
+        code === nothing && error("Image assets/$image of $page has no Julia code block")
+        env = Module(gensym(:PageFigure))
+        Core.eval(env, :(using PlotlySupply))
+        # Files the example writes go in a temporary directory.
+        mktempdir(dir -> cd(() -> Base.include_string(env, nodes[code].code, path), dir))
+        savefig(Base.invokelatest(getfield, env, name), joinpath(outdir, image); scale = 2)
+    end
+end
+
 outdir = isempty(ARGS) ? joinpath(DOCS_SOURCE, "assets") : abspath(only(ARGS))
 render_examples(outdir)
 render_styles(outdir)
+render_pages(outdir)

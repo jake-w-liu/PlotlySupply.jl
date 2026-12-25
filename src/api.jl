@@ -11948,7 +11948,9 @@ function _scat_legend_autotype(values)::Symbol
 			dates += 1
 			others += 1
 		elseif value isa AbstractString
-			if _scat_legend_numeric_string(value) !== nothing
+			if !isempty(value) && isletter(first(value))
+				others += 1                              # neither a number nor a date
+			elseif _scat_legend_numeric_string(value) !== nothing
 				numbers += 1
 			else
 				_scat_legend_date_ms(value) === nothing || (dates += 1)
@@ -11987,9 +11989,7 @@ function _scat_legend_categories(layout, key::Symbol, vectors)::Union{Nothing, D
 	elseif !(order in ("trace", "category ascending", "category descending"))
 		return nothing
 	end
-	for values in vectors, value in values
-		add(value)
-	end
+	foreach(values -> foreach(add, values), vectors)
 	if order in ("category ascending", "category descending")
 		sort!(names; rev = order == "category descending")
 		empty!(positions)

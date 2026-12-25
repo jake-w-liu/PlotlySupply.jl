@@ -146,8 +146,8 @@ end
     p = _mu_three()
     movetraces!(p, [1, 3], [2, 1])
     @test _mu_names(p) == ["three", "two", "one"]
-    h = plot_heatmap(1:3, 1:3, rand(3, 3); colorbar_title = "E")
-    plot_heatmap!(h, 1:3, 1:3, rand(3, 3); colorbar_title = "H")
+    h = plot_heatmap(1:3, 1:3, reshape(1:9, 3, 3); colorbar_title = "E")
+    plot_heatmap!(h, 1:3, 1:3, reshape(9:-1:1, 3, 3); colorbar_title = "H")   # tick labels as wide
     x() = [_lookup(trace, :colorbar, :x) for trace in h.data]
     before, first_trace = x(), h.data[1]
     movetraces!(h, 1)                                          # the bars stand in the order of the traces
