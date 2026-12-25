@@ -56,18 +56,6 @@ export slope_guide!, slope_triangle!
 # Constants
 # ---------------------------------------------------------------------------
 
-# Plotly line dash names (layout.shapes[].line.dash, scatter line.dash).
-const _REF_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-# matplotlib linestyle codes and their Plotly equivalents.
-const _REF_DASH_ALIASES = Dict{String, String}(
-	"-" => "solid",
-	"--" => "dash",
-	":" => "dot",
-	"-." => "dashdot",
-)
-# Plotly dash-length list, e.g. "5px,10px,2px,2px" or "5%,10%".
-const _REF_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
 # Shape layers of plotly.js: "between" draws above the grid lines and
 # below the traces.
 const _REF_LAYERS = ("above", "below", "between")
@@ -231,20 +219,6 @@ function _ref_color(c, who::AbstractString, name::AbstractString; none_is_empty:
 	isempty(s) && return ""
 	none_is_empty && lowercase(s) == "none" && return ""
 	return _color_hex(s; who = who)
-end
-
-function _ref_dash(d, who::AbstractString)::String
-	s = _ref_name_option(d, who, "dash")
-	isempty(s) && return ""
-	s in _REF_DASH_NAMES && return s
-	haskey(_REF_DASH_ALIASES, s) && return _REF_DASH_ALIASES[s]
-	occursin(_REF_DASH_LIST, s) && return replace(s, r"\s+" => "")
-	throw(ArgumentError(
-		"$(who): `dash` must be \"\" (solid), one of " *
-		"$(join(repr.(_REF_DASH_NAMES), ", ")), a matplotlib code " *
-		"(\"-\", \"--\", \":\", \"-.\") or a dash-length list such as " *
-		"\"5px,3px\"; got $(repr(d)).",
-	))
 end
 
 function _ref_layer(l, who::AbstractString)::String
@@ -587,7 +561,7 @@ function _ref_line_style(who::AbstractString; color, dash, linewidth, opacity, l
 	return (
 		color = _ref_color(color, who, "color"),
 		width = _ref_nonnegative(linewidth, who, "linewidth"),
-		dash = _ref_dash(dash, who),
+		dash = _line_dash(dash, who),
 		opacity = _ref_opacity(opacity, who),
 		layer = _ref_layer(layer, who),
 	)
@@ -607,7 +581,7 @@ function _ref_area_style(who::AbstractString; fillcolor, edgecolor, linewidth, d
 		fill = _ref_color(fillcolor, who, "fillcolor"; none_is_empty = true),
 		edge = _ref_color(edgecolor, who, "edgecolor"; none_is_empty = true),
 		width = _ref_nonnegative(linewidth, who, "linewidth"),
-		dash = _ref_dash(dash, who),
+		dash = _line_dash(dash, who),
 		opacity = _ref_opacity(opacity, who),
 		layer = _ref_layer(layer, who),
 	)

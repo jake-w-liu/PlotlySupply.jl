@@ -1604,7 +1604,7 @@ $(_RENDERER_RESULT_HANDOFF_JS)
 """
 	end
 	js = _guarded_export_script(divid, options.timeout, body)
-	result = _ec_run(ec, win, js)
+	result = _ec_run_limited(ec, win, js, options.timeout)
 	reply = _check_renderer_result(result, "rendering the $(fmt) image")
 	if reply isa AbstractDict && haskey(reply, "invalidXml")
 		throw(ArgumentError(
@@ -2296,7 +2296,7 @@ function _capture_pdf_file(
 )
 	options = prepared.options
 	script = _pdf_render_script(divid, prepared; flatten_translucency = flatten_translucency)
-	result = _ec_run(ec, win, script)
+	result = _ec_run_limited(ec, win, script, prepared.options.timeout)
 	result = _check_renderer_result(result, "drawing the PDF page")
 	result == "ok" ||
 		error("savefig: unexpected result from the PDF render step: $(repr(result))")

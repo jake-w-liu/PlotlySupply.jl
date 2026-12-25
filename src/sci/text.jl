@@ -3370,11 +3370,6 @@ function _text_legend_target(legend_target, who::AbstractString)
 	return legend_target
 end
 
-# plotly.js line dash values: the named styles, or a dash-length list such as
-# "5px,10px,2px,2px" (px or % lengths).
-const _TEXT_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _TEXT_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
 # One proxy colour keyword, validated and written as canonical CSS
 # ("#RRGGBB" or "rgba(r,g,b,a)") so plotly.js draws what the user named:
 # matplotlib grey levels ("0.35") and Colors.jl names are converted, anything
@@ -3405,12 +3400,7 @@ function _text_proxy(label, who; mode, color, dash, linewidth, marker_symbol, ma
 	marker_line_color = _text_proxy_color(marker_line_color, "marker_line_color", who)
 	# A patch has no open-symbol variant: "none" is an unfilled square.
 	patch === true && marker_color == "none" && (marker_color = "rgba(0,0,0,0)")
-	dash_s = String(dash)
-	(isempty(dash_s) || dash_s in _TEXT_DASH_NAMES || occursin(_TEXT_DASH_LIST, dash_s)) ||
-		throw(ArgumentError(
-			"$(who): `dash` must be one of $(join(repr.(_TEXT_DASH_NAMES), ", ")) or a " *
-			"dash-length list such as \"5px,10px\"; got $(repr(dash_s)).",
-		))
+	dash = _line_dash(dash, who)
 	# Report mathtext errors under this function's name (`_proxy_trace` labels
 	# the name again; `_label` is idempotent).
 	_text_checked_label(label, who)

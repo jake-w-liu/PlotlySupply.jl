@@ -134,8 +134,10 @@ function _lt_ref_boxes(plan, a, single::Bool)
 	# The estimate is off by up to 4/1.025 px over the plot width the box was
 	# fitted at (the design size, when this is the export copy).
 	a.aspect && push!(boxes, (_lt_fitted_box(plan, a), _LT_BOX_TOL + 8 / plan.Wp))
-	# The box the last run placed it on, whatever the size of the figure was then.
-	a.aspect && for box in _lt_recorded_boxes(plan, a.key)
+	# The box the last pass placed it on, whatever the size of the figure was then. (Also
+	# while the cell is too small to be fitted: a title not recognised in one pass would
+	# count as the user's from then on.)
+	for box in _lt_recorded_boxes(plan, a.key)
 		push!(boxes, (box, _LT_EDGE_TOL))
 	end
 	single && push!(boxes, (((0.0, 1.0), (0.0, 1.0)), _LT_EDGE_TOL))
@@ -501,10 +503,7 @@ end
 # into a column).
 function _lt_box_paper_width(plan, id::String)
 	key = Symbol(id, :_orientation)
-	o = haskey(plan.updates, key) ? plan.updates[key] : _room_current(plan.layout, key)
-	o = o isa AbstractString ? String(o) : "v"
-	size = get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp, orientation = o), _lt_plan_memo(plan),
-		(:box_size, String(id), o))
+	size = _lt_box_size(plan, id, haskey(plan.updates, key) ? plan.updates[key] : _room_current(plan.layout, key))
 	size === nothing && return 0.0
 	return (size[1] + _LEGEND_CELL_SLACK_PX[1]) / plan.Wp
 end
@@ -877,7 +876,13 @@ end
 # automargins (vm-01: estimated at the layout margins, a two-row legend was
 # given one row of room and plotly.js pushed the margin while drawing).
 _lt_box_size(plan, id::AbstractString) =
-	get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp), _lt_plan_memo(plan), (:box_size, String(id)))
+	_lt_box_size(plan, id, _room_current(plan.layout, Symbol(id, :_orientation)))
+function _lt_box_size(plan, id::AbstractString, orientation)
+	o = orientation isa AbstractString ? String(orientation) : "v"
+	# Kept for the run (`_fin_forget_labels!`): only the plot width changes between plans.
+	sizes = get!(() -> Dict{Any, Any}(), plan.ctx.memo, _FIN_LEGEND_SIZES_KEY)::Dict{Any, Any}
+	return get!(() -> _legend_box_size(plan.p, id; wrap = plan.Wp, orientation = o), sizes, (String(id), o, o == "h" ? plan.Wp : 0.0))
+end
 
 # Cell legends (per-subplot legends; a single figure's legend counts as the
 # legend of its plot area) and the figure legends of a grid. Hidden legends
@@ -1010,6 +1015,25 @@ function _lt_tier_cell_legends!(out, plan)
 		push!(picks, k)
 	end
 	isempty(picks) && return out
+	# Only the boxes of a cell with no grid row above it and none below it
+	# (a one-row grid, or a cell spanning every row) are tiered: there a tier
+	# takes the room of the figure's top or bottom margin. Between two rows a
+	# tier shares the gap with the other row's legends, x tick labels and
+	# titles, and every row pays for it (D17): the room it asked for squeezed
+	# the rows of :ieee/:aps/:elsevier 2 x 3 and 3 x 3 grids to 6-10 px with
+	# legends drawn over the next row's plots and tick labels (layout-fuzz-r2-07
+	# reverify sweep: 871 rendered defects on 7 styles x 15 grids before the
+	# tiers, 1611 with them in every row, 2834 with them in the outer rows
+	# only). Such a box stays below its cell, as it was drawn before.
+	tops = [plan.areas[key].current[2][2] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
+	bottoms = [plan.areas[key].current[2][1] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
+	outer = Set(filter(picks) do k
+		box = plan.areas[out[k].area].current[2]
+		!isempty(tops) && box[2] >= maximum(tops) - _LT_EDGE_TOL && box[1] <= minimum(bottoms) + _LT_EDGE_TOL
+	end)
+	# Without a tier only a box above its cell changes: it goes below.
+	isempty(outer) && filter!(k -> out[k].side === :top, picks)
+	isempty(picks) && return out
 	# (row: the cell's bottom edge, left, right) in paper fractions, and the
 	# depth (px) of the box itself
 	spans = Dict{Int, NTuple{3, Float64}}()
@@ -1024,18 +1048,6 @@ function _lt_tier_cell_legends!(out, plan)
 		depth[k] = _lt_legend_depth(plan, d.id, :bottom)
 	end
 	sort!(picks; by = k -> (spans[k][2], k))
-	# Only the boxes of a cell with no grid row above it and none below it
-	# (a one-row grid, or a cell spanning every row) are tiered: there a tier
-	# takes the room of the figure's top or bottom margin. Between two rows a
-	# tier shares the gap with the other row's legends, x tick labels and
-	# titles, and every row pays for it (D17): the room it asked for squeezed
-	# the rows of :ieee/:aps/:elsevier 2 x 3 and 3 x 3 grids to 6-10 px with
-	# legends drawn over the next row's plots and tick labels (layout-fuzz-r2-07
-	# reverify sweep: 871 rendered defects on 7 styles x 15 grids before the
-	# tiers, 1611 with them in every row, 2834 with them in the outer rows
-	# only). Such a box stays below its cell, as it was drawn before.
-	tops = [plan.areas[key].current[2][2] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
-	bottoms = [plan.areas[key].current[2][1] for key in values(_lt_cell_areas(plan)) if haskey(plan.areas, key)]
 	# Boxes meet when they overlap by more than the estimate's error (a box
 	# is drawn within `_LEGEND_CELL_SLACK_PX` of `_legend_box_size`, and
 	# where the page clamp puts it moves with the margins between passes):
@@ -1053,10 +1065,8 @@ function _lt_tier_cell_legends!(out, plan)
 			(abs(edge_j - edge) <= _LT_EDGE_TOL && min(hi, hi_j) - max(lo, lo_j) > overlap) && push!(meets, j)
 		end
 		alternate = auto !== nothing && out[k].id in auto
-		box = plan.areas[out[k].area].current[2]
-		outer = !isempty(tops) && box[2] >= maximum(tops) - _LT_EDGE_TOL && box[1] <= minimum(bottoms) + _LT_EDGE_TOL
 		tier = 0
-		while outer && any(j -> tiers[j] == tier, meets)
+		while k in outer && any(j -> tiers[j] == tier, meets)
 			tier += alternate ? 1 : 2
 		end
 		tiers[k] = tier
@@ -2304,8 +2314,11 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	# candidate is scored at the inset it is drawn at.
 	boxes, px = get!(() -> _lt_layout_without_legends(plan), plan.ctx.memo, (:cell_legend_reference, plan.W, plan.H))
 	xdom, ydom = boxes[d.area]
-	best = _legend_best_cell_position(plan.p, d.id, xdom, ydom; plot_px = px, inset = _lt_legend_inset(plan))
-	best === nothing && return false
+	# (Data the rule cannot score: its default, as for a new legend.)
+	best = get!(plan.ctx.memo, (:cell_legend_best, d.id, plan.W, plan.H)) do
+		something(_legend_best_cell_position(plan.p, d.id, xdom, ydom; plot_px = px, inset = _lt_legend_inset(plan)),
+			:topright)
+	end
 	# Placed on the final box; a column below the cell when the row is wider
 	# than the plot area the rule scored.
 	want = _legend_placement(best, box[1], box[2], _lt_legend_inset(plan); figure = false)
@@ -2356,6 +2369,10 @@ function _lt_layout_without_legends(plan)
 		isempty(plan.aspect) ? _fin_plan_settle(ctx, plan.accs, plan.bars, plan.W, plan.H, aspect, bare, fits, nothing, nothing) :
 			(bare, fits))
 	ctx.memo[_LT_NO_RULE_LEGENDS] = true
+	# The pass has recorded the domains it is about to write. Those in the layout are
+	# known as ours by the record it started with: without it the solve took them for
+	# the user's, and the layout "without legends" was the one drawn with them.
+	ctx.memo[_ROOM_DRAWN_RECORD] = get!(() -> _room_record(plan.layout), plan.memo, :room_record)
 	try
 		unraised = _fin_unraised_margins(plan.layout)
 		bare, fits = _fin_with_plain_titles(plan.layout) do
@@ -2365,6 +2382,7 @@ function _lt_layout_without_legends(plan)
 		return Dict(key => _lt_final_box(a) for (key, a) in bare.areas), (bare.Wp, bare.Hp)
 	finally
 		delete!(ctx.memo, _LT_NO_RULE_LEGENDS)
+		delete!(ctx.memo, _ROOM_DRAWN_RECORD)
 	end
 end
 const _LT_NO_RULE_LEGENDS = :no_rule_legends

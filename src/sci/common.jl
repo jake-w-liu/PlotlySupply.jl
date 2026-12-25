@@ -1414,6 +1414,9 @@ function _apply_ticks!(
 		max(1, ceil(Int, _cmn_decade_count(fig, key, who) / _CMN_DECADES_MAX_LABELS)) :
 		0
 
+	# Decade ticks the layout engine placed stay in its hands (they follow the
+	# range and the size) while the call only changes how ticks look.
+	managed = log_axis && preset === nothing && tickvals === nothing && _axes_log_tick_state(axis_entry) === :fitted
 	minor_fields = nothing
 	clear_minor_array = false
 	# Minor tick placement removed by `:auto` (and replaced by `:decades`).
@@ -1521,13 +1524,18 @@ function _apply_ticks!(
 	tickwidth > 0 && (fields[:tickwidth] = tickwidth)
 	ticklen > 0 && (fields[:ticklen] = ticklen)
 	minor_fields === nothing || (fields[:minor] = attr(minor_fields))
+	# On a log axis the state "automatic" is written out: a paper style labels the
+	# decades of an axis without a tick setting.
+	log_axis && preset === :auto && (fields[:tickmode] = "auto")
 
 	_cmn_merge_layout_key!(fig, key, fields; nested = (:minor,))
+	minor === nothing || _axes_log_fit_own_minor!(_cmn_layout(fig), key)
 	drop_auto_format && _cmn_delete_layout_fields!(fig, key, (:tickformat,))
 	if preset === :decades
 		_cmn_delete_layout_fields!(fig, key, (:tickvals, :ticktext))
 	elseif preset === :auto
-		_cmn_delete_layout_fields!(fig, key, (:tickmode, :tickvals, :ticktext, :tick0, :dtick))
+		_cmn_delete_layout_fields!(fig, key,
+			log_axis ? (:tickvals, :ticktext, :tick0, :dtick) : (:tickmode, :tickvals, :ticktext, :tick0, :dtick))
 	elseif tickvals !== nothing && ticktext === nothing
 		_cmn_delete_layout_fields!(fig, key, (:ticktext,))
 	end
@@ -1538,7 +1546,7 @@ function _apply_ticks!(
 			(:tickmode, :tickvals, :tick0, :dtick);
 			nested = :minor,
 		)
-	elseif clear_minor_array
+	elseif clear_minor_array && !managed
 		_cmn_delete_layout_fields!(
 			fig,
 			key,

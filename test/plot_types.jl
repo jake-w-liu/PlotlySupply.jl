@@ -119,7 +119,7 @@ end
     @test [_lookup(t, :line, :color) for t in f.data] == ["red", "#595959"]
     @test [t[:mode] for t in f.data] == ["markers", "lines"] && _showlegends(f.data) == [false, true]
     s = plot_scatter(1:6, 1:6; mode = "lines+markers", marker_symbol = "s", marker_size = 7, marker_color = "none",
-        linewidth = 1.5, dash = "dash", opacity = 0.5, markevery = 2, line_shape = "hv", fill = "tozeroy", clip = false).data[1]
+        linewidth = 1.5, dash = "--", opacity = 0.5, markevery = 2, line_shape = "hv", fill = "tozeroy", clip = false).data[1]
     @test _lookup(s, :marker, :symbol) == "square-open" && _lookup(s, :marker, :size) == 7 && s[:selectedpoints] == [0, 2, 4]
     @test (_lookup(s, :line, :width), _lookup(s, :line, :dash), _lookup(s, :line, :shape)) == (1.5, "dash", "hv")
     @test s[:opacity] == 0.5 && s[:fill] == "tozeroy" && s[:cliponaxis] === false
@@ -397,6 +397,8 @@ end
     @test r[1] > r[2] && _lookup(f.layout, :yaxis, :scaleanchor) == "x"           # row 1 at the top
     e = plot_image(rgb; extent = (0, 6, 0, 2))
     @test (e.data[1][:x0], e.data[1][:dx], e.data[1][:dy]) == (1.0, 2.0, 1.0)
+    sf = subplots(1, 1; sync = false); plot_image!(sf, rgb; yrange = (0, 1))      # so it is in a cell
+    @test _lookup(PlotlySupply._cmn_plot(sf).layout, :yaxis, :range) == [1, 0] == _lookup(plot_image(rgb; yrange = (0, 1)).layout, :yaxis, :range)
     @test startswith(plot_image(rgb; interpolation = :bilinear).data[1][:source], "data:image/png;base64,")
     @test occursin("plot_heatmap", _pt_msg(() -> plot_image(rand(3, 3))))
     A = [1.0 2 3; 4 5 6]
@@ -508,6 +510,7 @@ end
     _pt_errors((() -> plot_pie([1, -1]), "`values[2]` must be non-negative"), (() -> plot_pie([1, 2]; hole = 1), "`hole`"),
             (() -> plot_sunburst(["a", "a"], ["", ""]), "more than once"), (() -> plot_indicator(NaN), "finite"),
             (() -> plot_candlestick(1:2, [1], [2, 3], [0, 1], [1, 2]), "`open`"), (() -> plot_sankey([0], [1, 2], [5]), "`target`"),
+            (() -> plot_sankey([0], [1], [0.0]), "positive"),
             (() -> plot_ternary([0], [0], [0]), "positive sum"), (() -> plot_funnel([1, 2], ["a"]), "`y`"))
 end
 

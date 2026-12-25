@@ -122,6 +122,9 @@ end
     @test (_mroot(f, :map, :center, :lon), _mroot(f, :map, :center, :lat)) == (120, 5)
     plot_scattermap!(f, [3.0], [4.0])
     @test _mroot(f, :map, :style) == "white-bg"             # a later trace keeps the style
+    sf = _mgrid("map")                                      # a zoom alone shows the data, not (0, 0)
+    plot_scattermap!(sf, [2.0, 14.0], [48.0, 52.0]; row = 1, col = 2, zoom = 4)
+    @test _mroot(sf, :map2, :center, :lon) ≈ 8 atol = 0.5
     for (kw, needle) in (((style = " ",), "style"), ((zoom = NaN,), "zoom"))
         @test _mrejects(() -> plot_scattermap!(f, [1.0], [2.0]; kw...), needle, f)
     end

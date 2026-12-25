@@ -528,6 +528,27 @@ end
 _fin_axis_records(axes::_FinAxes) = axes.accs
 _fin_axis_records(accs::AbstractDict) = accs
 
+# What `f()` finds about the tick labels of an axis, kept for the run under `key`: the
+# fit asks for every axis in every pass. It may read the traces and the axes (kept until
+# `_fin_relayout!` writes one: `_fin_forget_labels!`), and nothing else a run writes.
+const _FIN_LABELS_KEY = :labels
+function _fin_kept(f, layout::Layout, accs, key::Tuple)
+	(accs isa _FinAxes && accs.p.layout === layout) || return f()
+	return get!(f, get!(() -> Dict{Any, Any}(), accs.memo, _FIN_LABELS_KEY)::Dict{Any, Any}, key)
+end
+function _fin_forget_labels!(ctx, updates)
+	any(key -> occursin(_FIN_LEGEND_UPDATE, String(key)), keys(updates)) && delete!(ctx.memo, _FIN_LEGEND_SIZES_KEY)
+	accs = get(ctx.memo, _FIN_AXES_KEY, nothing)
+	accs === nothing || !any(key -> occursin(_FIN_LABEL_UPDATE, String(key)), keys(updates)) ||
+		delete!(accs.memo, _FIN_LABELS_KEY)
+	return nothing
+end
+const _FIN_AXES_KEY = :axes            # in `ctx.memo`: the `_FinAxes` of the run
+const _FIN_LABEL_UPDATE = r"^[xy]axis\d*(?!\d|_domain|_title)"
+# The sizes of the legend boxes (`_lt_box_size`), in `ctx.memo`; a box only moved keeps its.
+const _FIN_LEGEND_SIZES_KEY = :legend_sizes
+const _FIN_LEGEND_UPDATE = r"^legend\d*(?!\d|_(x|y|xref|yref|xanchor|yanchor|orientation)$)"
+
 # Overlays (lines, markers, arrows, shapes) that reach past the field get this
 # share of the view's span as padding on that side only, so arrowheads, line
 # caps and markers at the frame are not cut off (D10 review, hm_06); the field
@@ -935,6 +956,7 @@ end
 
 function _fin_relayout!(ctx::_FinContext, updates::Dict{Symbol, Any})
 	isempty(updates) && return false
+	_fin_forget_labels!(ctx, updates)
 	# The run's writes keep the layout's `fields` dict: `relayout!` of a Plot
 	# below a container (`coloraxis.colorbar.ypad`) commits a new dict, and a
 	# SubplotFigure call, which stages its figure and maps the staged objects
@@ -1467,7 +1489,10 @@ _fin_automargin(axis) = (v = _cmn_mapping_get(axis, :automargin);
 # puts the `autorangeoptions.minallowed`/`maxallowed` of a one-sided limit
 # (D11) in place of the padded end (`applyAutorangeOptions`):
 # `xrange!(fig, (1e-12, nothing))` starts the axis at 1e-12.
-function _fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN_AUTORANGE_PAD)
+_fin_shown_range(layout::Layout, key::Symbol, accs; pad::Float64 = _FIN_AUTORANGE_PAD) =
+	_fin_kept(() -> _fin_find_shown_range(layout, key, accs, pad), layout, accs, (:shown, key, pad))::Union{Nothing, NTuple{2, Float64}}
+
+function _fin_find_shown_range(layout::Layout, key::Symbol, accs, pad::Float64)
 	fields = layout.fields
 	islog = _fin_axis_type(layout, key) == "log"
 	root = something(_fin_match_root_of_run(layout, key, accs), key)
@@ -2696,7 +2721,7 @@ function _fin_fit_cells(ctx::_FinContext, layout::Layout, accs, bars_by_area, W:
 	domains = Dict{Symbol, NTuple{2, Float64}}()
 	placed = Dict{Tuple{Symbol, Symbol}, Any}()
 	# The domains a former run fitted (`_fin_fit!`).
-	fit_record = _room_record(layout)
+	fit_record = _room_drawn_record(ctx)
 	record_kept = _room_record_kept(layout)
 	bar_record = _room_cbar_record(layout)
 	# An inset fitted for its own aspect is fitted inside its host's box: the
@@ -3005,6 +3030,7 @@ end
 # single equal-aspect figure, and the decorations placed in their room.
 # Returns whether anything was written.
 function _fin_fit!(ctx::_FinContext, accs = _fin_collect_axes(ctx.p))
+	ctx.memo[_FIN_AXES_KEY] = accs
 	wrote = false
 	for pass in 1:_FIN_MARGIN_PASSES
 		w, again = _fin_fit_pass!(ctx, accs, pass < _FIN_MARGIN_PASSES)
@@ -3279,8 +3305,9 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		any(k -> k[1] === r.area, keys(fits)), plan.requests)
 	side_bar = !isempty(fits) && any(fit -> any(item -> _fin_bar_vertical(item.bar), fit.hug), values(fits))
 	if bottom_bar || side_bar
+		margins = _fin_unheld_margins(plan, fits)
 		for letter in (bottom_bar ? (:t, :b) : (:t,))
-			est = Float64(getfield(plan.margins, letter))
+			est = Float64(getfield(margins, letter))
 			current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
 			_fin_isfinite_real(current) || continue
 			_room_note_margin!(plan, letter, est)
@@ -3290,6 +3317,13 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 		end
 	end
 	_room_margin_updates!(plan)
+	for (letter, px) in _fin_pie_margin_needs(plan)
+		_room_note_margin!(plan, letter, px)
+		current = _cmn_mapping_get(get(layout.fields, :margin, nothing), letter)
+		have = _fin_isfinite_real(current) ? Float64(current) : getfield(_FIN_PLOTLY_MARGIN, letter)
+		px > max(have, something(get(layout_updates, Symbol(:margin_, letter), nothing), 0.0)) + 0.5 &&
+			(layout_updates[Symbol(:margin_, letter)] = _style_number(ceil(px)))
+	end
 	# What polar and ternary subplots need outside their discs is kept too
 	# (`_fin_domain_margin_needs`).
 	for (letter, px) in _fin_domain_margin_needs(p, H, W)
@@ -3497,9 +3531,11 @@ const _FIN_MIN_PLOT_PX = 64.0
 # `_fin_bar_plot_needs`): the queued ones, in proportion, to whole px (a side
 # left to plotly, unset, counts with plotly's default). What they were raised
 # for no longer fits beside the plot: it is drawn over it rather than the
-# export failing.
+# export failing. An owned side that is not queued counts with what it `wants`: the cap
+# then has one result, also when a pass queues only one side (a flat field with a bar
+# below took 1 px in turns from the top and the bottom).
 function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::Float64, H::Float64;
-		owned = nothing, need = (0.0, 0.0))
+		owned = nothing, need = (0.0, 0.0), wants = Dict{Symbol, Float64}())
 	margin = get(layout.fields, :margin, nothing)
 	base = _fin_margins_base(layout)
 	for (a, b, extent, floor_key) in ((:l, :r, W, :minreducedwidth), (:t, :b, H, :minreducedheight))
@@ -3510,6 +3546,7 @@ function _fin_cap_margin_sum!(layout::Layout, updates::AbstractDict{Symbol}, W::
 		value(key, letter) = begin
 			queued = get(updates, key, nothing)
 			_fin_isfinite_real(queued) && return Float64(queued)
+			haskey(wants, letter) && return wants[letter]
 			current = _cmn_mapping_get(margin, letter)
 			return _fin_isfinite_real(current) ? Float64(current) : getfield(base, letter)
 		end
@@ -4000,7 +4037,6 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		reserve = _ -> _fin_legend_reserve(ctx, W, H, widest))
 	Wp, Hp = max(W - m.l - m.r, 1.0), max(H - m.t - m.b, 1.0)
 	updates = Dict{Symbol, Any}()
-	wrapped_keys = Symbol[]
 	record = _fin_wrap_record(layout)
 	new_record = _FinWrapRecord()
 	holds = _fin_wrap_holds(layout)
@@ -4110,7 +4146,6 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		ours = rec !== nothing && !rec[3] && value &&
 			get(_axes_title_gap_record(layout), String(key), (NaN, NaN))[1] != standoff
 		if wrapped != plain
-			push!(wrapped_keys, key)
 			new_record[String(key)] = (plain, wrapped, standoff !== nothing && !ours)
 		end
 		wrapped == text && continue
@@ -4135,11 +4170,7 @@ function _fin_wrap_axis_titles!(ctx::_FinContext, accs, W::Float64, H::Float64)
 		wrote |= _fin_meta_set!(layout, _FIN_WRAP_HOLD_KEY,
 			isempty(new_holds) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v[1], v[2]] for (k, v) in new_holds))
 	end
-	# Export copies only (`size` given): a margin grown on the figure itself
-	# would outlive the wrap (a later font or size change joins the lines
-	# again; composite_2x2 kept a 155 px left margin).
-	ctx.size === nothing && return wrote
-	return _fin_wrap_margins!(ctx, accs, wrapped_keys, Wp, Hp) || wrote
+	return wrote
 end
 
 # The titles written along vertical colorbars (`title_side = :right`), broken where they
@@ -4251,53 +4282,6 @@ function _fin_outside_legend_left(p::Plot, Wp::Float64, Hp::Float64, span)
 		size !== nothing && y * Hp > span[1] && y * Hp - size[2] < span[2] && (left = min(left, x * Wp))
 	end
 	return left
-end
-
-# plotly.js's automargin does not count the extra lines of a wrapped title
-# in full (render probe W5: from a 4 px `tight_layout!` margin the third line
-# ran over the tick labels): on an export copy, a wrapped title at the left or
-# bottom paper edge gets the margin its axis labels need (`_fin_y_labels_px` /
-# `_fin_x_labels_px`, which count the lines) plus `_FIN_WRAP_PAD`. Like every
-# margin the finalizer writes, it only grows.
-function _fin_wrap_margins!(ctx::_FinContext, accs, keys::Vector{Symbol}, Wp::Float64, Hp::Float64)
-	isempty(keys) && return false
-	layout = ctx.p.layout
-	base = _fin_margins_base(layout)
-	need = Dict{Symbol, Float64}()
-	for key in keys
-		axis = get(layout.fields, key, nothing)
-		vertical = String(key)[1] == 'y'
-		side = something(_fin_string(_cmn_mapping_get(axis, :side)), vertical ? "left" : "bottom")
-		side in ("left", "bottom") || continue
-		anchor = _fin_axis_key(_cmn_mapping_get(axis, :anchor, vertical ? "x" : "y"))
-		anchor === nothing && continue
-		# The axis is drawn at its anchor's start: only one at the paper edge
-		# pushes the margin.
-		edge = vertical ? _fin_domain(layout, anchor)[1] : _cmn_y_axis_domain(layout, anchor)[1]
-		edge <= 1e-9 || continue
-		# A y title's box reaches past its push by `_room_y_title_overhang`
-		# (D24: before the push counted the wrap's 10 px standoff, the 5 px it
-		# overstated stood in for that; optical_infra drew its title box 1 px
-		# beyond the figure edge without it).
-		span = _fin_domain(layout, key)
-		px = vertical ? _fin_y_labels_px(layout, accs, key, _cmn_y_axis_domain(layout, key), Hp) +
-			_room_y_title_overhang(layout, key) :
-			_fin_x_labels_px(layout, key; accs, len = (span[2] - span[1]) * Wp)
-		letter = vertical ? :l : :b
-		need[letter] = max(get(need, letter, 0.0), px + _FIN_WRAP_PAD)
-	end
-	updates = Dict{Symbol, Any}()
-	for (letter, px) in need
-		have = getfield(base, letter)
-		px > have + 0.5 && (updates[Symbol(:margin_, letter)] = ceil(px))
-	end
-	# The plot keeps its least size beside the opposite margin, as for every
-	# other margin the fit writes (layout-fuzz-r2-01: a title wrapped to eight
-	# lines in a 46 px wide cell asked for a 142 px bottom margin under a
-	# 95 px top one at 255 px, and plotly.js failed to draw the export).
-	W, H = _fin_figure_size(ctx, layout)
-	_fin_cap_margin_sum!(layout, updates, W, H; need = _fin_bar_plot_needs(_fin_collect_bars(ctx.p, ctx.insets)[1], layout))
-	return _fin_relayout!(ctx, updates)
 end
 
 # `title.standoff` (px between tick labels and title) written with wrapped
@@ -5066,7 +5050,7 @@ function _fin_end_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
 			end
 		else
 			_cmn_mapping_get(axis, :tickformat) === nothing || !islog || return (0.0, 0.0)
-			faces = _text_family_candidates(something(family, _text_scope_family()))
+			faces = _fin_tick_faces(layout, key, accs)
 			# The room for these labels shortens the axis, and plotly.js may then step
 			# differently and label nothing near the end: without the room the axis is
 			# longer, steps as before and the label is cut. So the steps of the longer
@@ -5074,7 +5058,7 @@ function _fin_end_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
 			room = 0.0
 			for _ in 1:2
 				found = islog ? _fin_log_end_labels(axis, lo, hi, len + room, font, faces, isx) :
-					_fin_number_labels(axis, lo, hi, _fin_tick_step(axis, lo, hi, len + room, !isx), font, faces)
+					_fin_axis_numbers(layout, key, accs, lo, hi, _fin_tick_step(axis, lo, hi, len + room, !isx), font)
 				found === nothing && break
 				append!(ends, ((found.low, found.first), (1 - found.high, found.last)))
 				power |= found.power
@@ -5170,8 +5154,8 @@ function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turne
 		return (_fin_tick_chars(axis, lo, hi, len, true, false) * 0.6 * font, nothing, font, 0.0, 0.0, lines)
 	end
 	step = _fin_tick_step(axis, lo, hi, len, false)
-	faces = _text_family_candidates(family === nothing ? _text_scope_family() : family)
-	labels = _fin_number_labels(axis, lo, hi, step, font, faces)
+	faces = _fin_tick_faces(layout, key, accs)
+	labels = _fin_axis_numbers(layout, key, accs, lo, hi, step, font)
 	if labels === nothing
 		chars = _fin_tick_chars(axis, lo, hi, len, false, false)
 		pair = chars * maximum(m -> _text_family_advance(m, '0', false), faces) * font
@@ -6042,9 +6026,14 @@ _room_box_vector(box::_RoomBox) = Float64[box[1][1], box[1][2], box[2][1], box[2
 _room_record_kept(layout::Layout) = (meta = get(layout.fields, :meta, nothing);
 	meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute)
 
+# Key (in `ctx.memo`) of the record of the domains in the layout while a pass has
+# recorded others and not written them yet (`_lt_layout_without_legends`).
+const _ROOM_DRAWN_RECORD = :room_drawn_record
+_room_drawn_record(ctx::_FinContext) = @something(get(ctx.memo, _ROOM_DRAWN_RECORD, nothing), _room_record(ctx.p.layout))
+
 function _room_recorded(plan::_RoomPlan, a::_RoomArea)
 	# One parse of the record per plan (the solve asks for every area).
-	record = get!(() -> _room_record(plan.layout), plan.memo, :room_record)
+	record = get!(() -> _room_drawn_record(plan.ctx), plan.memo, :room_record)
 	rec = get(record, String(a.key), nothing)
 	rec === nothing && return false
 	return all(isapprox.(rec, _room_box_vector(a.current); atol = 1e-9))
@@ -6819,6 +6808,43 @@ function _room_write_cell_domain!(plan::_RoomPlan, a::_RoomArea)
 	return plan
 end
 
+# The margins the labels outside a pie need that is no grid cell (`_fin_pie_overhang`;
+# a cell gives them room of its own), below the figure title at the top. A larger
+# margin leaves a smaller pie with more labels outside, so the need is found from the
+# margins without it, whatever an earlier pass raised: side letter => px.
+function _fin_pie_margin_needs(plan::_RoomPlan)
+	layout, p = plan.layout, plan.p
+	needs = Dict{Symbol, Float64}()
+	pies = [t for t in p.data if t isa GenericTrace && string(get(t.fields, :type, "")) == "pie"]
+	(isempty(pies) || layout.subplots.rows * layout.subplots.cols > 1) && return needs
+	owned, noted = _room_owned_margins(layout), get(plan.memo, :margin_need, Dict{Symbol, Float64}())
+	margin = Dict(letter => max(get(owned, letter, Float64(getfield(plan.margins, letter))), get(noted, letter, 0.0))
+		for letter in (:l, :r, :t, :b))
+	lookup(key) = get(layout.fields, key, nothing)
+	title = _tight_title_height(lookup(:title), lookup, _tight_root_font_size(lookup))
+	for _ in 1:_FIN_FIT_ROUNDS
+		w = max(plan.W - margin[:l] - margin[:r], 1.0)
+		h = max(plan.H - margin[:t] - margin[:b], 1.0)
+		grew = false
+		for trace in pies
+			box = something(_fin_trace_box(p, trace, nothing), ((0.0, 1.0), (0.0, 1.0)))
+			over = _fin_pie_overhang(trace, w * (box[1][2] - box[1][1]), h * (box[2][2] - box[2][1]), plan.font)
+			over.top > 0 && title > 0 && (over = merge(over, (top = over.top + ceil(title) + 4,)))
+			inside = (left = box[1][1] * w, right = (1 - box[1][2]) * w, top = (1 - box[2][2]) * h, bottom = box[2][1] * h)
+			for (side, px) in pairs(over)
+				letter = Symbol(String(side)[1])
+				need = min(px - getfield(inside, side), _TIGHT_MAX_MARGIN_FRACTION * (letter in (:l, :r) ? plan.W : plan.H))
+				(px > 0 && need > get(needs, letter, 0.0)) || continue
+				needs[letter] = need
+				grew |= need > margin[letter] + 0.5
+				margin[letter] = max(margin[letter], need)
+			end
+		end
+		grew || break
+	end
+	return needs
+end
+
 # Raise `layout.margin` where a decoration plotly does not push the margin
 # for (`margin_pushed = false`) reaches past the paper edge; a margin already
 # large enough (the user's, or one this pass raises) is kept.
@@ -6970,6 +6996,33 @@ function _room_owned_margins(layout::Layout)
 	return owned
 end
 
+# The margins of `plan` (with the fits `fits`) as they are when nothing holds its top and
+# bottom margins but what needs them now. `plan.margins` counts from the margins in the
+# layout, a former raise of ours included: noted as needed, a raise made on a small page
+# (a title in four lines) stayed for good after `figsize!`. A margin also sets the pad of
+# plotly.js' pushes, so the estimate is repeated from its own result.
+function _fin_unheld_margins(plan::_RoomPlan, fits)
+	layout, ctx = plan.layout, plan.ctx
+	bases = filter(((letter, _),) -> letter in (:t, :b), _room_owned_margins(layout))
+	isempty(bases) && return plan.margins
+	domains = _fin_plan_domains(plan, fits)
+	reserve = _fin_reserve_of(ctx, plan.W, plan.H)
+	noted = get(plan.memo, :margin_need, Dict{Symbol, Float64}())
+	margin = merge(_symbol_dict(get(layout.fields, :margin, nothing)), bases)
+	found = plan.margins
+	for _ in 1:_FIN_MARGIN_ROUNDS
+		found = _fin_with_margin(layout, margin) do
+			_room_grow_margins(_fin_margins(layout, plan.accs, plan.W, plan.H, domains, Any[]; reserve = reserve),
+				_room_edge_needs(plan), layout, plan.W, plan.H; capped = !_fin_sizing(ctx))
+		end
+		raised = Dict{Symbol, Any}(letter => max(base, ceil(getfield(found, letter) - 0.5), get(noted, letter, 0.0))
+			for (letter, base) in bases)
+		all(((letter, px),) -> abs(px - margin[letter]) <= 0.5, raised) && break
+		margin = merge(margin, raised)
+	end
+	return found
+end
+
 # After every owner raised what it needs: record the raises queued in
 # `plan.updates`, and lower the recorded margins nothing needs any more.
 # Returns whether the record changed.
@@ -6978,20 +7031,20 @@ function _room_settle_margins!(plan::_RoomPlan)
 	record = _room_margin_record(layout)
 	need = get(plan.memo, :margin_need, Dict{Symbol, Float64}())
 	have = _fin_margins_base(layout)
-	owned = Dict{Symbol, Float64}()
+	owned, wants = Dict{Symbol, Float64}(), Dict{Symbol, Float64}()
 	for (letter, (base, previous)) in record
 		current = getfield(have, letter)
 		abs(current - previous) <= 0.5 || continue
 		owned[letter] = base
 		key = Symbol(:margin_, letter)
 		haskey(plan.updates, key) && continue
-		want = max(base, ceil(get(need, letter, 0.0)))
+		want = wants[letter] = max(base, ceil(get(need, letter, 0.0)))
 		want < current - 0.5 && (plan.updates[key] = _style_number(want))
 	end
 	# A resize can make two margins that were already raised consume the
 	# whole page. Cap them together with this pass's changes before recording
 	# what was actually written, so later passes can still give back the room.
-	_fin_cap_margin_sum!(layout, plan.updates, plan.W, plan.H; owned, need = _fin_bar_plot_needs(plan.bars[1], layout))
+	_fin_cap_margin_sum!(layout, plan.updates, plan.W, plan.H; owned, wants, need = _fin_bar_plot_needs(plan.bars[1], layout))
 	new = Dict{Symbol, NTuple{2, Float64}}()
 	for letter in (:l, :r, :t, :b)
 		key = Symbol(:margin_, letter)
@@ -8381,7 +8434,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	titles === nothing || (updates[:annotations] = titles)
 	# One collection for the run (Z81): no write of the run changes an extent
 	# (see `_FinAxes`).
-	accs = _fin_collect_axes(p)
+	accs = ctx.memo[_FIN_AXES_KEY] = _fin_collect_axes(p)
 	_fin_sticky_updates!(updates, p, accs)
 	_fin_domain_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...)
 	_fin_trace_margin_updates!(updates, p, reverse(_fin_figure_size(ctx, p.layout))...;
@@ -9092,7 +9145,8 @@ documents whose rotation pivot is the centre, Z43). `p` is never mutated.
 function _finalize_export_copy(p::Plot, options; pan::Bool = true)
 	copy_plot = Plot(copy(p.data), deepcopy(p.layout), p.frames; config = p.config)
 	size = (options.width, options.height)
-	wrote = _fin_run!(copy_plot, p.data, size, true)
+	wrote = _with_figure_style(() -> _scat_legend_follow_export!(copy_plot, p, Float64.(size)), copy_plot)
+	wrote |= _fin_run!(copy_plot, p.data, size, true)
 	wrote |= _s3_refit_scenes!(copy_plot, p, size; pan = pan)
 	pan && _fin_warn_crowded(copy_plot, size)
 	return wrote ? copy_plot : p

@@ -616,6 +616,10 @@ const _PLOTLYJS_PATCHES = (
 	brush_foot = raw"""function EK(e){e.attr("stroke-dasharray",mir)}""" =>
 		raw"""function EK(e){e.attr("stroke-dashoffset",.01).attr("stroke-dasharray",mir)}""",
 	brush_top = raw"""return"0,"+e.height""" => raw"""return"0,"+(e.height+1)""",
+	# parcoords/lines.js draws 5000 lines per animation frame. An image is taken after
+	# the first one and showed no line past the 5000th, or a random part of the rest.
+	# They are drawn at once, as plotly.js does while an axis is dragged.
+	parcoords_lines = raw"""var q=y?u.lines.blockLineCount:h;""" => raw"""var q=h;""",
 	# sankey/render.js moves a diagram to its final size (known once the margins
 	# hold the title) in an animation of half a second: an image showed the nodes
 	# and links on their way. A static drawing is put in place at once.

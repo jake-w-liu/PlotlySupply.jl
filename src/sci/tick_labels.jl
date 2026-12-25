@@ -27,6 +27,10 @@ const _FIN_TICK_SAMPLES = 1000
 # within one.
 function _fin_tick_data(layout::Layout, key::Symbol, accs)::_FinTickData
 	accs isa _FinAxes || return _FinTickData(:number, NaN, NaN, String[])
+	return _fin_kept(() -> _fin_find_tick_data(layout, key, accs), layout, accs, (:data, key))
+end
+
+function _fin_find_tick_data(layout::Layout, key::Symbol, accs::_FinAxes)
 	islog = _fin_axis_type(layout, key) == "log"
 	root = something(_fin_match_root_of_run(layout, key, accs), key)
 	(_fin_axis_type(layout, root) == "log") == islog || (root = key)
@@ -321,6 +325,17 @@ end
 _fin_tick_family(layout::Layout, axis) = something(_fin_string(_cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :family)),
 	_fin_string(_cmn_mapping_get(get(layout.fields, :font, nothing), :family)), Some(nothing))
 
+# The metrics of the faces the tick labels of axis `key` may be drawn in.
+_fin_tick_faces(layout::Layout, key::Symbol, accs) = _fin_kept(layout, accs, (:faces, key)) do
+	_text_family_candidates(something(_fin_tick_family(layout, get(layout.fields, key, nothing)), _text_scope_family()))
+end
+
+# The labels of axis `key` at the ticks `step` apart (`_fin_number_labels`).
+_fin_axis_numbers(layout::Layout, key::Symbol, accs, lo, hi, step, font) =
+	_fin_kept(layout, accs, (:numbers, key, lo, hi, step, font)) do
+		_fin_number_labels(get(layout.fields, key, nothing), lo, hi, step, font, _fin_tick_faces(layout, key, accs))
+	end
+
 # Most lines of a tick label of axis `key`, `len` px long.
 function _fin_tick_lines(layout::Layout, key::Symbol, accs, len::Float64, vertical::Bool)
 	axis = get(layout.fields, key, nothing)
@@ -356,8 +371,7 @@ function _fin_y_tick_width_px(layout::Layout, key::Symbol, accs, len::Float64)
 	lo, hi = shown === nothing ? (NaN, NaN) : shown
 	islog = _fin_axis_type(layout, key) == "log"
 	if !islog && isfinite(hi - lo) && hi > lo
-		faces = _text_family_candidates(something(_fin_tick_family(layout, axis), _text_scope_family()))
-		labels = _fin_number_labels(axis, lo, hi, _fin_tick_step(axis, lo, hi, len, true), font, faces)
+		labels = _fin_axis_numbers(layout, key, accs, lo, hi, _fin_tick_step(axis, lo, hi, len, true), font)
 		labels === nothing || return labels.widest
 	end
 	return _fin_tick_chars(axis, lo, hi, len, islog, true) * 0.6 * font

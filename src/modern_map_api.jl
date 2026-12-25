@@ -229,7 +229,17 @@ function _apply_map_layout_options!(
 	zoom,
 	center_lon,
 	center_lat,
+	centre_on_data::Bool = false,
 )
+	if centre_on_data
+		# A map zoomed in that has no centre yet: the middle of its points.
+		centre = _cmn_mapping_get(get(_plot_layout(fig).fields, :map, nothing), :center)
+		traces = [t for t in _plot_data(fig) if t isa GenericTrace && string(get(t.fields, :subplot, "map")) == "map"]
+		points(letter) = Iterators.flatten(v for v in (get(t.fields, letter, nothing) for t in traces) if v isa AbstractVector)
+		lon, lat = _map_data_centre(points(:lon), points(:lat), zoom, center_lon, center_lat)
+		_cmn_mapping_get(centre, :lon) === nothing && (center_lon = lon)
+		_cmn_mapping_get(centre, :lat) === nothing && (center_lat = lat)
+	end
 	source = _map_layout(
 		style,
 		zoom,
@@ -532,7 +542,8 @@ by `row`/`col` (pass both; default: the active cell) and `title`/`width`/
 `height` are ignored with a warning (they are figure-wide).
 
 The map-view keywords default to `nothing`, which keeps the existing
-`layout.map` values; a partial centre keeps the other coordinate. A `title`
+`layout.map` values; a partial centre keeps the other coordinate. A map
+without a centre is centred on its points when `zoom` is above 0. A `title`
 keeps the existing title's position and font, and a user template is
 preserved.
 
@@ -597,6 +608,7 @@ function plot_scattermap!(
 		zoom = zoom,
 		center_lon = center_lon,
 		center_lat = center_lat,
+		centre_on_data = true,
 	)
 	_apply_geo_figure_options!(fig, options; apply_template = false)
 	_refresh!(fig)
@@ -907,7 +919,8 @@ by `row`/`col` (pass both; default: the active cell) and `title`/`width`/
 `height` are ignored with a warning.
 
 The map-view keywords default to `nothing`, which keeps the existing
-`layout.map` values. Throws `ArgumentError` (leaving `fig` unchanged) for
+`layout.map` values; a map without a centre is centred on its points when
+`zoom` is above 0. Throws `ArgumentError` (leaving `fig` unchanged) for
 invalid input. Returns `nothing` (`sf` for a `SubplotFigure`).
 
 # Example
@@ -964,6 +977,7 @@ function plot_densitymap!(
 		zoom = zoom,
 		center_lon = center_lon,
 		center_lat = center_lat,
+		centre_on_data = true,
 	)
 	_apply_geo_figure_options!(fig, options; apply_template = false)
 	_refresh!(fig)

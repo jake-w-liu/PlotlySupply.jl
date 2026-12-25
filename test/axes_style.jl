@@ -141,6 +141,28 @@ end
 	@test _a_ax(wide, :xaxis, :dtick) === nothing
 	figsize!(wide, 300, 300); relayout!(wide; xaxis_type = "linear"); xlabel!(wide, "x")
 	@test _a_ax(wide, :xaxis, :dtick) === nothing
+	# `minor` and `format` do not freeze the fitted decades.
+	drawn(f) = count("class=\"ytick\"", String(savefig(f; format = "svg")))
+	for change! in (f -> yticks!(f; minor = true), f -> yticks!(f; format = "~g")), view! in (f -> update_yaxes!(f; type = "linear"), f -> yrange!(f, (20, 90)))
+		f = with_style(() -> plot_scatter(0:5, 10.0 .^ (0:5); yscale = "log", width = 336, height = 250), :ieee)
+		change!(f); view!(f)
+		@test 3 <= drawn(f) <= 12
+	end
+end
+
+@testset "a new scale converts the range in place" begin
+	f = plot_scatter(1:5, 10.0 .^ (0:4)); yrange!(f, (1, 1e4)); update_yaxes!(f; type = "log")
+	@test _a_ax(f, :yaxis, :range) ≈ [0, 4]
+	update_yaxes!(f; type = "linear")
+	@test _a_ax(f, :yaxis, :range) ≈ [1, 1e4]
+	update_yaxes!(f; type = "log", range = [0, 2])          # one given in the call is used as it is
+	@test _a_ax(f, :yaxis, :range) == [0, 2]
+	f = plot_scatter(1:5, 10.0 .^ (0:4)); yrange!(f, (100, nothing)); relayout!(f; yaxis_type = "log")
+	@test _a_ax(f, :yaxis, :autorangeoptions, :minallowed) ≈ 2
+	sf = subplots(1, 2; sync = false, shared_yaxes = true)
+	foreach(c -> plot_scatter!(sf, 1:5, 10.0 .^ (0:4); row = 1, col = c), 1:2)
+	yrange!(sf, (1, 1e4)); update_yaxes!(sf; type = "log", row = 1, col = 1)
+	@test PlotlySupply._cmn_plot(sf).layout[:yaxis_range] ≈ [0, 4]
 end
 
 @testset "tick offset (×10^k)" begin

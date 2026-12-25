@@ -1018,7 +1018,7 @@ function _transactional_subplot_call!(
 			staged_ref[] = staged
 			match_snapshot = _subplot_match_snapshot(_plot_obj(candidate), _subplot_inset_axis_keys(sf))
 			_with_figure_style(staged; adopt = adopt) do
-				_with_annotations_kept(_plot_obj(candidate).layout) do
+				_with_axis_values_kept(_plot_obj(candidate).layout) do
 					result[] = mutator(staged, args...; kwargs...)
 					_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
 				end
@@ -1527,7 +1527,11 @@ _legend_domain_within(inner, outer) =
 # or other extra axes — the Cartesian cell whose plot area contains the pair's
 # domain, as (x ref, y ref, x domain, y domain). A pair inside no cell, or
 # inside several overlapping cells, keeps its own legend.
-function _legend_inset_host(p::Plot, xref::String, yref::String, xdom, ydom; cells = _legend_inset_cells(p))
+function _legend_inset_host(p::Plot, xref::String, yref::String, xdom, ydom; cells = nothing)
+	if cells === nothing
+		_legend_is_grid_cell(p, xref, yref) && return nothing
+		cells = _legend_inset_cells(p)
+	end
 	for (cell_x, cell_y, _, _) in cells
 		(cell_x, cell_y) == (xref, yref) && return nothing
 	end
@@ -1540,6 +1544,17 @@ function _legend_inset_host(p::Plot, xref::String, yref::String, xdom, ydom; cel
 		host = (cell_x, cell_y, cell_xdom, cell_ydom)
 	end
 	return host
+end
+
+function _legend_is_grid_cell(p::Plot, xref::String, yref::String)
+	grid_ref = p.layout.subplots.grid_ref
+	return any(eachindex(grid_ref)) do index
+		isassigned(grid_ref, index) && !isempty(grid_ref[index]) || return false
+		ref = first(grid_ref[index])
+		routing = ref.trace_kwargs.fields
+		return String(ref.subplot_kind) == "xy" && String(get(routing, :xaxis, "x")) == xref &&
+			String(get(routing, :yaxis, "y")) == yref
+	end
 end
 
 # The Cartesian cells of the grid of `p` as (x ref, y ref, x domain, y
@@ -2788,8 +2803,12 @@ function _apply_subplot_legends!(
 			recorded = legend_id in something(_legend_cell_auto_ids(p), ())
 			if !recorded && !(key in shown_before)
 				# Its first entries: the rule takes the box while it is where
-				# this function put it when it had none (the default corner).
-				auto = _legend_placement_matches(current, placement, _LEGEND_PLACEMENT_KEYS)
+				# this function put it when it had none (the default corner), or
+				# that corner of the plot of an equal-aspect field.
+				drawn = _lt_recorded_box(p.layout, legend_id)
+				auto = _legend_placement_matches(current, placement, _LEGEND_PLACEMENT_KEYS) ||
+					(drawn !== nothing && _legend_inside_placement_matches(current,
+						_legend_placement(legend_position, drawn[1], drawn[2], legend_inset; figure = false)))
 			else
 				positions = recorded ? (_SCAT_LEGEND_POSITIONS..., _SCAT_LEGEND_OUTSIDE_POSITIONS...) :
 					(something(_legend_best_cell_position(p, legend_id, xdom, ydom; before = auto_from,
@@ -4714,7 +4733,7 @@ function _subplot_synced_layout_verb!(verb, sf::SubplotFigure, named_args, layou
 		mutation = function (candidate)
 			p = _plot_obj(candidate)
 			snapshot = sync_axes ? _subplot_match_snapshot(p, inset_axes) : nothing
-			_with_annotations_kept(p.layout) do
+			_with_axis_values_kept(p.layout) do
 				verb(p, args...; kwargs...)
 				sync_axes && _subplot_match_sync!(p, snapshot)
 			end
@@ -4781,7 +4800,11 @@ function _subplot_updated_object(layout::Layout, key::Symbol, family::Symbol, up
 	_widen_setter_paths!(layout.fields, _setter_write_paths(key, update), update)
 	existing = get(layout.fields, key, nothing)
 	temporary = Layout()
-	temporary.fields[family] = existing === nothing ? attr() : deepcopy(existing)
+	copied = existing === nothing ? attr() : deepcopy(existing)
+	# The same range object as before tells `_with_axis_values_kept` that the call left it.
+	range = family in (:xaxis, :yaxis) ? _cmn_mapping_get(existing, :range) : nothing
+	range === nothing || (copied[:range] = range)
+	temporary.fields[family] = copied
 	_apply_plotlybase_setter!(temporary, family, update, verb; drop_nothing = false)
 	return temporary.fields[family]
 end
@@ -7865,7 +7888,7 @@ function _subplot_delegate_mutator!(
 			staged_ref[] = staged
 			match_snapshot = _subplot_match_snapshot(_plot_obj(candidate), _subplot_inset_axis_keys(sf))
 			_with_figure_style(staged; adopt = true) do
-				_with_annotations_kept(_plot_obj(candidate).layout) do
+				_with_axis_values_kept(_plot_obj(candidate).layout) do
 					result[] = _subplot_delegate_mutator_impl!(
 						staged,
 						mutator,
@@ -8874,7 +8897,10 @@ function _field2d_subplot!(
 		# The ranges with the D11 primitives on the cell's axis groups, then the
 		# equal aspect, which turns one-sided limits into full ranges
 		# (`_resolve_linked_limits!`, Z54).
-		_field2d_cell_ranges!(staged, target, xr, yr, who)
+		# As on a Plot, an image and a stated `origin` or `extent` keep their direction.
+		directed = (x = get(forwarded, :extent, nothing) !== nothing,
+			y = mutator === plot_image! || !isempty(string(get(forwarded, :origin, ""))))
+		_field2d_cell_ranges!(staged, target, xr, yr, who; directed = directed)
 		equalar && _field2d_equal_aspect!(staged, target, who)
 		_finalize_figure!(_StagedPlotMutation(_cmn_plot(staged)))
 		return staged
@@ -8885,10 +8911,13 @@ end
 # leaves the axis alone) of a SubplotFigure cell `t` (a `_CellTarget`,
 # defined in src/sci/common.jl), in DATA units, written by
 # `_field2d_write_range!` on the `matches` group of the cell's axis (a shared
-# axis takes its range from the group root).
-function _field2d_cell_ranges!(fig, t, xr, yr, who::AbstractString)
-	_field2d_write_range!(fig, t.xkey, xr, who, "xrange")
-	_field2d_write_range!(fig, t.ykey, yr, who, "yrange")
+# axis takes its range from the group root). An axis of `directed` has the
+# direction of the call's field, which the order of two bounds does not change.
+function _field2d_cell_ranges!(fig, t, xr, yr, who::AbstractString; directed = (x = false, y = false))
+	ordered(key, range) = range === nothing || _is_one_sided_range(range) ||
+		_axis_is_reversed(fig, _axes_match_root(fig, key, who)) == (range[2] < range[1]) ? range : reverse(range)
+	_field2d_write_range!(fig, t.xkey, directed.x ? ordered(t.xkey, xr) : xr, who, "xrange")
+	_field2d_write_range!(fig, t.ykey, directed.y ? ordered(t.ykey, yr) : yr, who, "yrange")
 	return nothing
 end
 
@@ -10445,9 +10474,6 @@ end
 # messages start with `who`, the public function name.
 
 const _SCAT_MODE_FLAGS = ("lines", "markers", "text")
-const _SCAT_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-# plotly.js also accepts an explicit dash-length list ("5px,10px,2px", "5%,2%").
-const _SCAT_DASH_LENGTHS = r"^\s*\d+(\.\d+)?(px|%)?\s*(,\s*\d+(\.\d+)?(px|%)?\s*)*$"
 # `line.shape` values of plotly.js `scatter` and of `scatterpolar`.
 const _SCAT_LINE_SHAPES = ("linear", "spline", "hv", "vh", "hvh", "vhv")
 const _SCAT_POLAR_LINE_SHAPES = ("linear", "spline")
@@ -10499,9 +10525,10 @@ where this rule put it; a legend placed anywhere else (`set_legend!`,
 `relayout!`) keeps its place. When every position covers something the
 legend goes outside the axes: to the right of a plot at least 360 px wide, below
 a narrower one (a legend of a polar cell takes the position covering the
-least). Bars, boxes and violins count like curves. A trace the estimate does
-not model (heatmaps, other x axes, stacked fills or fills to another trace)
-makes the data extent unknown; the rule then uses the top-right default."""
+least). Bars, boxes and violins count like curves; a heatmap, contour or image
+does not count, the legend may stand on it. A trace the estimate does not
+model (other x axes, stacked fills or fills to another trace) makes the data
+extent unknown; the rule then uses the top-right default."""
 const _SCAT_INSET_DOC = """
 `row`/`col` select the cell (default: the active
   cell) and `inset = k` draws on inset `k` (see [`inset!`](@ref)); the axis
@@ -10893,15 +10920,28 @@ function _scat_choice(value, choices, who::AbstractString, name::AbstractString)
 	return text
 end
 
-function _scat_dash(value, who::AbstractString)
-	text = _scat_string(value, who, "dash")
-	(isempty(text) || text in _SCAT_DASH_NAMES || occursin(_SCAT_DASH_LENGTHS, text)) ||
-		throw(ArgumentError(
-			"$(who): `dash` must be one of $(join(repr.(_SCAT_DASH_NAMES), ", ")), " *
-			"a dash-length list such as \"5px,10px\", or \"\" (solid); got " *
-			"$(repr(text)).",
-		))
-	return text
+const _LINE_DASHES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+# matplotlib's line styles.
+const _LINE_DASH_CODES = Dict("-" => "solid", "--" => "dash", ":" => "dot", "-." => "dashdot")
+# plotly.js also takes the lengths of the dashes and gaps ("5px,10px,2px", "5%,2%").
+const _LINE_DASH_LENGTHS = r"^\d+(\.\d+)?(px|%)?(,\d+(\.\d+)?(px|%)?)*$"
+
+# The plotly.js line dash the keyword `dash` asks for, "" when it is unset. A line of
+# a 3-D scene takes no lengths (`lengths = false`).
+function _line_dash(value, who::AbstractString; lengths::Bool = true)
+	(value isa AbstractString || value isa Symbol) || throw(ArgumentError(
+		"$(who): `dash` must be a string; got $(repr(value)).",
+	))
+	text = replace(lowercase(String(value)), r"\s+" => "")
+	(isempty(text) || text in _LINE_DASHES) && return text
+	haskey(_LINE_DASH_CODES, text) && return _LINE_DASH_CODES[text]
+	lengths && occursin(_LINE_DASH_LENGTHS, text) && return text
+	throw(ArgumentError(
+		"$(who): `dash` must be one of $(join(repr.(_LINE_DASHES), ", ")), a matplotlib " *
+		"line style (\"-\", \"--\", \":\", \"-.\")" *
+		(lengths ? ", the lengths of dashes and gaps such as \"5px,3px\"" : "") *
+		" or \"\" (unset); got $(repr(value)).",
+	))
 end
 
 function _scat_nonnegative(value, who::AbstractString, name::AbstractString)
@@ -10964,7 +11004,7 @@ function _scat_series_styles(
 	simplify = nothing,
 )
 	modes = _scat_per_series(mode, n, "lines", value -> _scat_mode(value, who))
-	dashes = _scat_per_series(dash, n, "", value -> _scat_dash(value, who))
+	dashes = _scat_per_series(dash, n, "", value -> _line_dash(value, who))
 	colors = _scat_per_series(
 		color,
 		n,
@@ -11407,7 +11447,8 @@ end
 # legend it created, or one that still sits where the rule puts it for the
 # figure as it stood before the call (so the rule placed it); a legend
 # anywhere else was placed by the user (`set_legend!`, `relayout!`) and is
-# never moved. A trace the estimate does not model (another type such as a
+# never moved. A heatmap, contour or image under the curves only sets the
+# window they are seen in. A trace the estimate does not model (another type such as a
 # histogram binned by plotly.js, another x axis, a stacked fill or a fill to
 # another trace, a box or violin over log positions or a violin over log
 # values, a multicategory axis) makes the data extent
@@ -11427,10 +11468,7 @@ const _SCAT_LEGEND_ROW_PX = 20.0
 const _SCAT_LEGEND_PAD_PX = 10.0
 const _SCAT_LEGEND_SAMPLE_PX = 50.0
 const _SCAT_LEGEND_CHAR_PX = 7.0
-# Figure size and margins (px) assumed when the layout does not set them:
-# plotly.js' default margins (l = r = 80, t = 100, b = 80) on a 700 x 500 figure
-# (the package's `savefig` default page).
-const _SCAT_LEGEND_FIGURE_PX = (700.0, 500.0)
+# Margins (px) assumed when the layout does not set them: plotly.js' defaults.
 const _SCAT_LEGEND_MARGIN_PX = (l = 80.0, r = 80.0, t = 100.0, b = 80.0)
 # Traces longer than this are sampled with a stride when scoring corners
 # (bounds the cost on million-point traces; the score is an estimate anyway).
@@ -11439,11 +11477,6 @@ const _SCAT_LEGEND_MAX_POINTS = 100_000
 _scat_legend_placed(fig) = begin
 	legend = get(_plot_layout(fig).fields, :legend, nothing)
 	_cmn_mapping_get(legend, :x) !== nothing || _cmn_mapping_get(legend, :y) !== nothing
-end
-
-function _scat_layout_px(layout, key::Symbol, default::Float64)
-	value = get(layout.fields, key, nothing)
-	return value isa Real && !(value isa Bool) && value > 0 ? Float64(value) : default
 end
 
 # Characters plotly.js `Lib.cleanNumber` strips from a string before reading
@@ -11606,6 +11639,7 @@ function _scat_legend_window(
 	padded::Bool,
 	tight_zero::Bool = false,
 	date::Bool = false,
+	shapes::Vector{Float64} = Float64[],
 )::Union{Nothing, Tuple{Float64, Float64}}
 	axis = get(layout.fields, key, nothing)
 	range = _cmn_mapping_get(axis, :range)
@@ -11633,10 +11667,14 @@ function _scat_legend_window(
 	for part in (values isa AbstractVector{<:Real} ? (values,) : values)
 		lo, hi = _scat_legend_extent(part, lo, hi)
 	end
+	# `shapes` beyond the values are padded always (drawn: a line at 11 beside
+	# curves up to 10 that end at the frame stands 5 % inside it).
+	shape_lo, shape_hi = _scat_legend_extent(shapes, Inf, -Inf)
+	pad_lo = shape_lo < lo || (padded && !(tight_zero && lo == 0)) ? _SCAT_LEGEND_AUTORANGE_PAD : 0.0
+	pad_hi = shape_hi > hi || (padded && !(tight_zero && hi == 0)) ? _SCAT_LEGEND_AUTORANGE_PAD : 0.0
+	lo, hi = min(lo, shape_lo), max(hi, shape_hi)
 	lo > hi && return nothing
 	lo == hi && ((lo, hi) = (lo - 0.5, hi + 0.5))
-	pad_lo = padded && !(tight_zero && lo == 0) ? _SCAT_LEGEND_AUTORANGE_PAD : 0.0
-	pad_hi = padded && !(tight_zero && hi == 0) ? _SCAT_LEGEND_AUTORANGE_PAD : 0.0
 	# The data spans the axis length minus both pads.
 	scale = (hi - lo) / (1 - pad_lo - pad_hi)
 	lo, hi = lo - pad_lo * scale, hi + pad_hi * scale
@@ -11693,7 +11731,7 @@ function _scat_best_legend_position(p::Plot)
 		return _legend_best_polar_position(p, eachindex(p.data), polar, w, h, box; outside = :outside_right)
 	end
 	width_px, height_px = _scat_legend_plot_px(p)
-	figure_width = _scat_layout_px(p.layout, :width, Float64(_style_default_figure_size()[1]))
+	figure_width = _scat_legend_page(p.layout)[1]
 	outside = _scat_outside_legend_fit(width_px, figure_width, box)
 	# A legend wider or taller than the plot area covers it wherever it is put
 	# inside, and plotly.js gives such a legend no room: it goes outside, as a
@@ -11712,7 +11750,7 @@ end
 # wide, not 317 px, and with a 232 px legend put inside it the exported plot
 # area was 64 px wide and the y tick labels ran off the page.
 function _scat_legend_plot_px(p::Plot)
-	width, height = _fin_layout_size(p.layout)
+	width, height = _scat_legend_page(p.layout)
 	accs = _fin_collect_axes(p)
 	margins = _fin_margins(p.layout, accs, width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
 	w, h = max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
@@ -11729,8 +11767,8 @@ end
 # has grown its margins for the tick labels a polar subplot draws outside its
 # disk (`_fin_domain_margin_updates!`: a journal style's few px margin).
 function _scat_legend_polar_area_px(p::Plot, width_px::Float64, height_px::Float64)
-	height = _scat_layout_px(p.layout, :height, Float64(_style_default_figure_size()[2]))
-	updates = _fin_domain_margin_updates!(Dict{Symbol, Any}(), p, height)
+	width, height = _scat_legend_page(p.layout)
+	updates = _fin_domain_margin_updates!(Dict{Symbol, Any}(), p, height, width)
 	margin = get(p.layout.fields, :margin, nothing)
 	grow(side) = begin
 		new = get(updates, Symbol(:margin_, side), nothing)
@@ -12372,6 +12410,9 @@ function _scat_legend_scores(
 	blocks = Tuple{Any, String, Symbol}[]
 	ypads = Dict{Symbol, Bool}()       # y axis => plotly.js pads its autorange
 	yzeros = Set{Symbol}()             # y axes bars start from
+	# Heatmaps, contours and images fill their area wherever the legend goes:
+	# they only widen the window, without the padding of curves.
+	field_x, field_y = Float64[], Dict{Symbol, Vector{Float64}}()
 	for trace_index in indices
 		trace = p.data[trace_index]
 		trace isa GenericTrace || return nothing
@@ -12388,6 +12429,17 @@ function _scat_legend_scores(
 		string(get(fields, :xaxis, "x")) == xref || return nothing
 		if type in ("bar", "box", "violin")
 			push!(blocks, (fields, type, _axis_layout_key(string(get(fields, :yaxis, "y")), :y)))
+			continue
+		end
+		if type in _FIN_NATIVE_FIELD_TYPES
+			ykey = _axis_layout_key(string(get(fields, :yaxis, "y")), :y)
+			for (key, letter, ends) in ((xkey, 'x', field_x), (ykey, 'y', get!(() -> Float64[], field_y, ykey)))
+				kind = _axis_type(layout, key)
+				kind in ("", "-", "linear", "log") || return nothing
+				extent = _fin_trace_extent(trace, letter, kind == "log")
+				extent isa Tuple || return nothing
+				append!(ends, kind == "log" ? log10.(extent) : extent)
+			end
 			continue
 		end
 		type in ("scatter", "scattergl") || return nothing
@@ -12453,8 +12505,9 @@ function _scat_legend_scores(
 		axis !== nothing && axis.kind === :date
 	end
 	xwindow = isempty(series) ? (0.0, 1.0) : _scat_legend_window(
-		layout, xkey, push!(Vector{Float64}[s[2] for s in series], shape_x); padded = xpadded, tight_zero = xzero,
-		date = is_date(xkey, :x),
+		layout, xkey, push!(Vector{Float64}[s[2] for s in series], field_x);
+		padded = xpadded && isempty(field_x), tight_zero = xzero,
+		date = is_date(xkey, :x), shapes = shape_x,
 	)
 	xwindow === nothing && return nothing
 	# Concretely typed, so the scoring loop below is type-stable (with `Any`
@@ -12468,12 +12521,13 @@ function _scat_legend_scores(
 			key,
 			push!(
 				Vector{Float64}[s[3] for s in series if s[1] === key],
-				get(shape_y, key, Float64[]),
+				get(field_y, key, Float64[]),
 				filled ? [0.0] : Float64[],
 			);
-			padded = get(ypads, key, true),
+			padded = get(ypads, key, true) && isempty(get(field_y, key, ())),
 			tight_zero = filled || key in yzeros,
 			date = is_date(key, :y),
+			shapes = get(shape_y, key, Float64[]),
 		)
 		ywindows[key] = window === nothing ? nothing : (Float64(window[1]), Float64(window[2]))
 	end
@@ -12947,13 +13001,13 @@ function _scat_legend_fill_scores!(scores::Vector{Int}, us::Vector{Float64}, vs:
 	return scores
 end
 
+# The page (px) legends are placed on: that of the export being laid out, else
+# the figure's own.
+const _SCAT_LEGEND_PAGE = Base.ScopedValues.ScopedValue{Union{Nothing, NTuple{2, Float64}}}(nothing)
+_scat_legend_page(layout) = something(_SCAT_LEGEND_PAGE[], _fin_layout_size(layout))
+
 function _scat_legend_figure_px(layout)
-	# The figure size the export will use when the layout sets none: the
-	# active style's (a journal column under `with_style(:ieee)`), else the
-	# package default page.
-	default_width, default_height = _style_default_figure_size()
-	width = _scat_layout_px(layout, :width, Float64(default_width))
-	height = _scat_layout_px(layout, :height, Float64(default_height))
+	width, height = _scat_legend_page(layout)
 	margin = get(layout.fields, :margin, nothing)
 	side(name) = begin
 		value = _cmn_mapping_get(margin, name)
@@ -13058,7 +13112,8 @@ function _scat_legend_view(p::Plot)
 		for (key, axis) in layout.fields if _fin_is_axis_key(key)]
 	ours = _fin_meta_get(layout, _FIN_SIZE_KEY) isa AbstractVector
 	size(key) = _cmn_mapping_get(_cmn_mapping_get(get(layout.fields, key, nothing), :font), :size)
-	return hash((length(p.data), sort!(axes; by = first), ours ? nothing : _fin_layout_size(layout),
+	return hash((length(p.data), sort!(axes; by = first),
+		ours && _SCAT_LEGEND_PAGE[] === nothing ? nothing : _scat_legend_page(layout),
 		_cmn_mapping_get(get(layout.fields, :font, nothing), :size), size(:legend)))
 end
 
@@ -13078,6 +13133,14 @@ function _scat_legend_follow!(fig)
 	_scat_legend_state(fig) === :auto || return false
 	_scat_place_legend!(fig, :auto)
 	return _scat_legend_memo(fig) !== placed
+end
+
+# The same for a copy of `p` exported at another size, `size` px.
+function _scat_legend_follow_export!(copy_plot::Plot, p::Plot, size::NTuple{2, Float64})
+	placed = _scat_legend_memo(p)
+	(placed === nothing || size == _fin_layout_size(p.layout)) && return false
+	_scat_legend_remember!(copy_plot, placed)
+	return Base.ScopedValues.with(() -> _scat_legend_follow!(copy_plot), _SCAT_LEGEND_PAGE => size)
 end
 
 # A figure's last automatic placement avoids scoring it again before an
@@ -17431,24 +17494,6 @@ function _contour_specs(
 	)
 end
 
-const _CONTOUR_DASHES =
-	("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _CONTOUR_DASH_LIST =
-	r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
-function _field2d_dash(dash, who::AbstractString)
-	(dash isa Symbol || dash isa AbstractString) || throw(ArgumentError(
-		"$(who): `dash` must be a string or symbol; got $(repr(dash)).",
-	))
-	value = strip(String(dash))
-	(isempty(value) || value in _CONTOUR_DASHES ||
-		occursin(_CONTOUR_DASH_LIST, value)) || throw(ArgumentError(
-		"$(who): `dash` must be one of $(join(repr.(_CONTOUR_DASHES), ", ")), a " *
-		"dash-length list such as \"5px,3px\", or \"\"; got $(repr(dash)).",
-	))
-	return String(value)
-end
-
 function _contour_add!(
 	fig,
 	who::AbstractString,
@@ -17529,7 +17574,7 @@ function _contour_add!(
 	title_side = _field2d_title_side(colorbar_title_side, who)
 	line_color = _field2d_color_string(linecolor, who, "linecolor")
 	_field2d_nonnegative(linewidth, who, "linewidth")
-	dash_value = _field2d_dash(dash, who)
+	dash_value = _line_dash(dash, who)
 	log_norm = _normalize_colornorm(colornorm, who) === :log
 	spec = _contour_specs(
 		levels,
@@ -25941,6 +25986,7 @@ function _sankey_trace(
 	_extended_check_numbers(who, "source", source; nonnegative = true, integer = true)
 	_extended_check_numbers(who, "target", target; nonnegative = true, integer = true)
 	_extended_check_numbers(who, "value", value; nonnegative = true)
+	all(iszero, value) && throw(ArgumentError("$(who): every `value` is 0; at least one flow must be positive."))
 	node = Dict{Symbol, Any}()
 	labels = label === nothing ? String[] : _extended_plain_labels(label, who, "label")
 	nodes = _sankey_node_count(label, source, target)
@@ -27042,6 +27088,7 @@ function _image_add!(
 	isempty(yref) || (fields[:yaxis] = yref)
 	first_new = length(_plot_data(fig)) + 1
 	push!(_plot_data(fig), image(; fields...))
+	reversed = _axis_is_reversed(fig, ykey)
 	_field2d_apply_options!(
 		fig,
 		who;
@@ -27078,6 +27125,8 @@ function _image_add!(
 		_field2d_axis_direction!(fig, ykey, placement.y_reversed; force = true)
 	elseif !isempty(origin_value)
 		_field2d_axis_direction!(fig, ykey, origin_value == "upper"; force = true)
+	elseif _field2d_two_sided(yrange) !== nothing
+		_field2d_axis_direction!(fig, ykey, reversed)
 	end
 	# One-sided limits (D11) after the direction: the fixed end is the start
 	# (left/bottom) of the axis as drawn, and a y axis that states no direction

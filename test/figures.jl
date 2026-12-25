@@ -203,6 +203,36 @@ end
     before = layout(f)[:legend][:xanchor]
     xrange!(f, (0, 5))
     @test (before, layout(f)[:legend][:xanchor]) == ("left", "right")
+    # So does a curve over a field, a reference line beyond the data, and another export size.
+    f = plot_heatmap(X, X, _field(101, 101)); plot_scatter!(f, X, X; legend = "path")
+    @test layout(f)[:legend][:xanchor] == "left"
+    f = plot_scatter(X, 10 .* exp.(-X ./ 3); legend = "signal", width = 380, height = 280); vline!(f, 11)
+    @test layout(f)[:legend][:xanchor] == "left"
+    f = plot_bar(1:5, [[5, 4, 3, 2, 1.0], [5, 4, 3, 2, 1.0]]; legend = ["first series", "second series"], width = 900, height = 600)
+    page = PlotlySupply._finalize_export_copy(f, (width = 300, height = 200)).layout
+    figsize!(f, 300, 200)
+    @test [page[:legend][k] for k in (:x, :y)] == [layout(f)[:legend][k] for k in (:x, :y)]
+    # The labels of small slices stand between the pie and the title.
+    f = plot_pie([95, 1, 1, 1, 2]; labels = string.('a':'e'), title = "Energy mix", width = 380, height = 280)
+    b = boxes(f, "g.slicetext", "g.g-gtitle")
+    @test minimum(t -> t[2], b["g.slicetext"]) > only(b["g.g-gtitle"])[4]
+end
+
+@testset "an export and the order of the calls move nothing" begin
+    layout(f) = _model(f).layout
+    build(first) = with_style(:ieee) do
+        sf = subplots(4, 2; sync = false)
+        first && figsize!(sf, 688, 760)
+        for i in 1:4, j in 1:2; _heat!(sf, i, j; equalar = true, colorbar_title = "|E| (V/m)"); title!(sf, "Case $i$j"; row = i, col = j); end
+        first || figsize!(sf, 688, 760)
+        sf
+    end
+    a, b = layout(build(true)), layout(build(false))
+    @test all(k -> isapprox(a[:margin][k], b[:margin][k]; atol = 1), (:l, :r, :t, :b))
+    @test all(((s, t),) -> isapprox(s[:y], t[:y]; atol = 2e-3), zip(a[:annotations], b[:annotations]))
+    sf = _grid(sf -> foreach(i -> _line!(sf, i, 1; ylabel = "a long axis title that needs two lines"), 1:3), 3, 1; size = (336, 420))
+    page = PlotlySupply._finalize_export_copy(_model(sf), (width = 336, height = 420)).layout
+    @test page[:margin] == layout(sf)[:margin]
 end
 
 @testset "state that must not leak or stay behind" begin

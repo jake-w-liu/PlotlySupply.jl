@@ -317,6 +317,11 @@ end
 	err = _ex_err(() -> savefig(plot_scatter(rand(200_000), rand(200_000)); format = "pdf", timeout = 0.05))
 	@test err isa ErrorException && occursin("timeout", lowercase(err.msg))
 	@test startswith(String(savefig(small; format = "pdf")[1:5]), "%PDF-")
+	# A drawing that keeps the page busy ends too.
+	noise = plot_contour(1:160, 1:160, [sin(12.9898i + 78.233j) * 43758.5453 % 1 for i in 1:160, j in 1:160])
+	seconds = @elapsed err = _ex_err(() -> savefig(noise; format = "png", timeout = 1))
+	@test err isa ErrorException && occursin("timeout", lowercase(err.msg)) && seconds < 10
+	@test occursin("AFTER", String(savefig(small; format = "svg")))
 	task = @async savefig(plot_scatter(1.0:60_000, rand(60_000); mode = "markers"); format = "png")
 	@test timedwait(() -> islocked(PlotlySupply._EXPORT_STATE.app.comm_lock), 60.0) === :ok
 	sleep(0.4)
@@ -359,7 +364,23 @@ end
 	@test startswith(String(savefig(fig; format = "pdf")[1:5]), "%PDF-")
 end
 
-# Argument checks use copies of plotly.js's attribute lists.
+@testset "every line of many parallel coordinates is drawn" begin
+	# The last 500 of 10,500 lines run in the upper half, which is empty without them.
+	values = [fill(0.0, 10_000); fill(1.0, 500)]
+	png = savefig(plot_parcoords(["a" => values, "b" => values]; width = 400, height = 300); format = "png", scale = 1)
+	inked = PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, """
+		(async () => {
+			const image = new Image();
+			image.src = 'data:image/png;base64,$(PlotlySupply.Base64.base64encode(png))'; await image.decode();
+			const canvas = Object.assign(document.createElement('canvas'), {width: 400, height: 300}), page = canvas.getContext('2d');
+			page.drawImage(image, 0, 0);
+			const column = page.getImageData(200, 0, 1, 150).data;       // between the axes
+			return column.some((v, i) => i % 4 < 3 && v < 200);
+		})()
+	"""))
+	@test inked === true
+end
+
 @testset "long lines are drawn in pieces that join" begin
 	drawn = _EX_JSON.parse(PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, """
 		(() => {
@@ -377,6 +398,7 @@ end
 	@test all(occursin("stroke-dashoffset: $(first(x))px", piece[2]) && !occursin("opacity", piece[2]) for (x, piece) in zip(xs, drawn["pieces"]))
 end
 
+# Argument checks use copies of plotly.js's attribute lists.
 @testset "the copied attribute lists are those of the bundled plotly.js" begin
 	schema = _EX_JSON.parse(PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, raw"""
 (function () {

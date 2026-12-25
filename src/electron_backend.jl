@@ -1750,6 +1750,8 @@ const _BuiltinMutationDict = Union{Dict,IdDict,JSON.Object}
 # built-in container.
 _stored_key(dict::Dict, key, default) = getkey(dict, key, default)
 _stored_key(dict::IdDict, key, default) = haskey(dict, key) ? key : default
+# (A `Symbol` equals no other key, so the scan for the stored object is not needed.)
+_stored_key(dict::JSON.Object, key::Symbol, default) = haskey(dict, key) ? key : default
 function _stored_key(dict::JSON.Object, key, default)
 	for stored in keys(dict)
 		isequal(stored, key) && return stored
@@ -2557,14 +2559,17 @@ function _merge_raw_setter_dict!(
 	return fields
 end
 
-# plotly.js places an annotation on a logarithmic axis by the log10 of its data
-# value. `f()`, which may change the type of an axis, keeps the annotations it does not
-# write at their data values, as Plotly.relayout does: one at y = 100 stood at 10^100
-# once its axis became logarithmic. A value a logarithmic axis cannot show hides its
-# annotation.
-function _with_annotations_kept(f, layout::Layout)
+# plotly.js stores the range of a logarithmic axis, its one-sided limits and the
+# annotations on it as the log10 of their data values. `f()`, which may change the
+# type of an axis, keeps those it does not write at their data values, as
+# Plotly.relayout does: an annotation at y = 100 stood at 10^100 once its axis became
+# logarithmic, and a range to 3000 reached 10^3000. A range a logarithmic axis cannot
+# show is removed, an annotation is hidden.
+function _with_axis_values_kept(f, layout::Layout)
+	ranges = _axis_scale_conversions(layout)
 	before = _annotation_coordinates(layout)
 	result = f()
+	_keep_axis_ranges!(layout, ranges)
 	isempty(before) && return result
 	after = get(layout.fields, :annotations, nothing)
 	(after isa AbstractVector && length(after) == length(before)) || return result
@@ -2594,6 +2599,54 @@ function _with_annotations_kept(f, layout::Layout)
 	end
 	items === nothing || (layout.fields[:annotations] = items)
 	return result
+end
+
+# For every axis of `layout` with a range or one-sided limits: its key, the range (the
+# stored object) and the limits, whether it is logarithmic, and what both become when
+# that changes (`_axis_range_for_scale`, `_axis_limits_for_scale`).
+function _axis_scale_conversions(layout::Layout)
+	out = NamedTuple[]
+	for (key, axis) in layout.fields
+		_fin_is_axis_key(key) || continue
+		range, limits = _cmn_mapping_get(axis, :range), _stored_axis_limits(layout, key)
+		range === nothing && limits == (nothing, nothing) && continue
+		is_log = _axis_type(layout, key) == "log"
+		to = is_log ? "linear" : "log"
+		push!(out, (; key, range, limits, is_log, range_change = _axis_range_for_scale(layout, key, to),
+			limit_change = _axis_limits_for_scale(layout, key, to)))
+	end
+	return out
+end
+
+function _keep_axis_ranges!(layout::Layout, conversions)
+	for (; key, range, limits, is_log, range_change, limit_change) in conversions
+		type_name = _axis_type(layout, key)
+		(type_name == "log") == is_log && continue
+		axis = layout.fields[key]
+		untouched = _cmn_mapping_get(axis, :range) === range
+		(untouched && _stored_axis_limits(layout, key) == limits) || continue
+		(is_log && !(type_name in ("linear", "-"))) && (range_change = limit_change = (:drop, nothing))
+		fields = _symbol_dict(axis)
+		if range_change[1] === :set
+			fields[:range] = collect(Any, range_change[2])
+		elseif range_change[1] === :drop && range !== nothing
+			delete!(fields, :range)
+			fields[:autorange] = true
+			is_log || @warn "The range $(repr(Tuple(range))) of `$(key)` is removed: a logarithmic axis cannot show it."
+		end
+		if limit_change[1] !== :keep && limits != (nothing, nothing)
+			options = _symbol_dict(fields[:autorangeoptions])
+			foreach(name -> delete!(options, name), _AXIS_LIMIT_OPTION_KEYS)
+			if limit_change[1] === :set
+				merge!(options, limit_change[2])
+			elseif !is_log
+				@warn "The one-sided limit of `$(key)` is removed: a logarithmic axis cannot show it."
+			end
+			isempty(options) ? delete!(fields, :autorangeoptions) : (fields[:autorangeoptions] = attr(; options...))
+		end
+		layout.fields[key] = attr(; fields...)
+	end
+	return nothing
 end
 
 # The coordinates of each annotation of `layout` given as numbers on an axis:
@@ -2627,7 +2680,7 @@ function _apply_relayout_setters!(
 	verb::Symbol,
 )
 	layout isa Layout || return _write_relayout_setters!(layout, args, kwargs, verb)
-	return _with_annotations_kept(() -> _write_relayout_setters!(layout, args, kwargs, verb), layout)
+	return _with_axis_values_kept(() -> _write_relayout_setters!(layout, args, kwargs, verb), layout)
 end
 
 function _write_relayout_setters!(
@@ -6280,7 +6333,7 @@ function _apply_layout_updater!(updater, layout::Layout, with::PlotlyBase.Plotly
 	prefix = String(family)
 	targets = Symbol[key for key in keys(layout.fields) if startswith(String(key), prefix)]
 	family in targets || pushfirst!(targets, family)
-	return _with_annotations_kept(layout) do
+	return _with_axis_values_kept(layout) do
 		for key in targets
 			_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
 		end

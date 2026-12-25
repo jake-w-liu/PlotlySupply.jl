@@ -38,9 +38,12 @@
   bold and italic text and the numbers of the journal fonts are counted at their
   real size. Labels no longer run off the page or into each other in cases where
   the old estimate was too small.
-- The result no longer depends on the order of the calls. `figsize!`, `xrange!`,
-  `set_template!` and the other updaters settle panel sizes, colorbars, legends,
-  panel labels and insets as if the figure had been built that way.
+- `figsize!`, `xrange!`, `set_template!` and the other updaters settle panel
+  sizes, colorbars, legends, panel labels and insets as if the figure had been
+  built that way. On a crowded page the line breaks of titles and legends, and a
+  few px of margin, can still depend on the order of the calls.
+- An image has the layout of the figure in the window. Wrapped titles had
+  widened the margins of the image only, which moved its plots by up to 10 px.
 - Axis titles, panel titles, `row_titles` and the titles of colorbars are wrapped
   when they are longer than their side, with math and markup as well.
 - Panel labels, titles, legends and insets of an equal-aspect cell stand at the
@@ -57,7 +60,9 @@
 - `yticks!(...; offset = :auto)` takes only as many ticks as fit, and the "×10⁶"
   keeps clear of panel labels and of a long axis title.
 - An automatic legend moves when `xrange!` or `yrange!` changes the view, and it
-  lists named curves only.
+  lists named curves only. It also keeps off a curve drawn over a heatmap,
+  contour or image, off a `vline!` or `hline!` beyond the data, and off the data
+  of an image saved at another size (`savefig(fig, file; width, height)`).
 - The "page too small" warning also covers panels that are crowded by their
   neighbours, and it names a size that is large enough.
 
@@ -109,7 +114,7 @@
   bold parts.
 - Figures with a colorbar beside a legend use up to 10 px more of the page for
   the plot.
-- `update_xaxes!`, `update_layout!` and the other layout updaters keep titles and
+- `update_xaxes!`, `relayout!` and the other layout updaters keep titles and
   room settled when they act on a window.
 - A figure shown twice in a notebook is drawn twice.
 - `react!` and `purge!` on a window accept a `Layout` built from a `Dict`.
@@ -190,7 +195,22 @@
 - The last tick label of an axis is no longer cut at the page edge when the room
   for it changes the tick step.
 - `plot_scattermap` and `plot_densitymap` with a `zoom` and no centre show the
-  middle of their points, not the sea at 0°, 0°.
+  middle of their points, not the sea at 0°, 0°, also in a grid cell.
+- The labels of small pie slices no longer lie on the title of a small figure.
+- Images of parallel coordinates show every line. From 10 000 lines on, the later
+  ones were missing.
+- The `timeout` of `savefig` also ends a drawing that keeps the page busy, and the
+  next export works.
+- `yrange = (0, 3)` keeps an image, or a heatmap with `origin = :upper`, the right
+  way up in a grid cell and in an inset, as in a single figure.
+- A new scale (`update_yaxes!(fig; type = "log")`, `yscale = "log"`) converts the
+  range and the one-sided limits in place. A range up to 3000 had become 10³⁰⁰⁰.
+- `xticks!` and `yticks!` with `minor` or `format` on a log axis no longer freeze
+  the automatic decades. After a change to a linear axis more than 1000 labels were
+  drawn, after `yrange!` sometimes none.
+- `dash` takes matplotlib's `"-"`, `"--"`, `":"` and `"-."` in every function.
+- `plot_sankey` with flows that are all 0 throws an `ArgumentError`, and
+  `plot_surface` says when `Z` looks transposed.
 - `axis_equal!` throws an `ArgumentError` on axes of different types, where it had
   no effect.
 

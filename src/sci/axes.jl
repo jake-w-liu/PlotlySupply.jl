@@ -1361,10 +1361,10 @@ end
 const _AXES_LOG_FIT_D2 = 0
 _axes_fit_dtick(step::Int) = step == _AXES_LOG_FIT_D2 ? "D2" : step
 
-# Axis fields that place ticks or format their labels: an axis stating none
-# of them shows plotly's automatic ticks.
+# Axis fields that place ticks: an axis stating none of them shows plotly's
+# automatic ticks. (A `tickformat` only writes the labels of the ticks there are.)
 const _AXES_TICK_PLACEMENT_KEYS = (
-	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :tickformat, :ticklabelstep, :minor,
+	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :ticklabelstep, :minor,
 )
 # Size of the decade labels relative to the tick font (formatLog).
 const _AXES_LOG_DECADE_FONT = 1.25
@@ -1405,17 +1405,18 @@ _axes_real_value_or(value, default) =
 	(value isa Real && !(value isa Bool) && isfinite(value)) ? Float64(value) : default
 
 # Entries of an axis's `minor` mapping that style its grid lines
-# (`grid!(...; which = :minor)`): they place no tick and label nothing.
-const _AXES_MINOR_GRID_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash)
+# (`grid!(...; which = :minor)`) and tick marks (`yticks!(...; minor = true)`):
+# they place no tick and label nothing.
+const _AXES_MINOR_LOOK_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash, :ticks, :ticklen, :tickwidth, :tickcolor)
 
-# Whether an axis's `minor` entry states a tick setting (`relayout!` leaves
-# removed attributes behind as `nothing`; minor grid lines are none, so a
-# paper style still labels the decades of an axis whose minor grid is on).
+# Whether an axis's `minor` entry places ticks (`relayout!` leaves removed
+# attributes behind as `nothing`; minor grid lines and marks place none, so a
+# paper style still labels the decades of an axis that has them).
 function _axes_minor_stated(minor)
 	minor === nothing && return false
 	minor isa PlotlyBase.PlotlyAttribute && (minor = minor.fields)
 	minor isa AbstractDict || return true
-	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_GRID_KEYS), minor)
+	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_LOOK_KEYS), minor)
 end
 
 _axes_is_whole_number(value, low::Real) =
@@ -1433,7 +1434,7 @@ function _axes_is_fitted_decades(axis; linear_mode::Bool = false)
 	_axes_real_value_or(_cmn_mapping_get(axis, :tick0), NaN) == 0 || return false
 	dtick = _cmn_mapping_get(axis, :dtick)
 	(_axes_is_whole_number(dtick, 1) || dtick == "D2") || return false
-	for key in (:tickvals, :ticktext, :nticks, :tickformat, :ticklabelstep)
+	for key in (:tickvals, :ticktext, :nticks, :ticklabelstep)
 		_cmn_mapping_get(axis, key) === nothing || return false
 	end
 	minor = _cmn_mapping_get(axis, :minor)
@@ -2240,6 +2241,10 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			states[m] === :fitted || delete!(fresh, String(m))
 		end
 		writable = Symbol[m for m in members if states[m] !== :user]
+		# Minor marks the axis had before the fit, or got from `yticks!(minor = ...)`
+		# since, are the user's: the fit places them, their look stays.
+		own_minor = Dict(m => states[m] === :fitted ? get(record, String(m), (0, false))[2] :
+			_cmn_mapping_get(_cmn_mapping_get(get(fields, m, nothing), :minor), :ticks) !== nothing for m in writable)
 		view = _axes_log_view(layout, root, members, plan.accs)
 		# plotly's own dtick choice per axis (an Int: decade labels only).
 		choices = Dict{Symbol, Any}()
@@ -2292,14 +2297,12 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 		for m in writable
 			axis = get(fields, m, nothing)
 			if want
-				_axes_fitted_decades_updates!(updates, layout, m, axis, step)
-				fresh[String(m)] = step
+				_axes_fitted_decades_updates!(updates, layout, m, axis, step; own_minor = own_minor[m])
+				fresh[String(m)] = (step, own_minor[m])
 			elseif states[m] === :fitted
 				# plotly's own labels fit again (a wider figure, fewer decades):
 				# hand the axis back to them.
-				for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
-					updates[Symbol(m, :_, name)] = nothing
-				end
+				_axes_drop_fitted_decades!(updates, m, own_minor[m])
 				delete!(fresh, String(m))
 			end
 		end
@@ -2314,9 +2317,7 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 				_cmn_mapping_get(axis, :tickmode) == "array" ? nothing :
 					something(_cmn_mapping_get(axis, :dtick), get(choices, m, nothing))
 			end
-			decade_labels = (dtick isa Real && !(dtick isa Bool)) &&
-				_axes_exponentformat(layout, m) == "power" &&
-				isempty(something(_cmn_mapping_get(axis, :tickformat), ""))
+			decade_labels = (dtick isa Real && !(dtick isa Bool)) && _axes_exponentformat(layout, m) == "power"
 			target = decade_labels ? tick / _AXES_LOG_DECADE_FONT : tick
 			current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
 			isapprox(current, target; rtol = 1e-9) || (updates[Symbol(m, :_tickfont_size)] = target)
@@ -2327,7 +2328,8 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 end
 
 # The decade steps the log-tick fit wrote, kept in `layout.meta` under
-# `_AXES_LOG_FIT_META_KEY` as `axis key => [dtick]` (the bookkeeping of
+# `_AXES_LOG_FIT_META_KEY` as `axis key => [dtick]`, with a second entry 1 when the
+# look of its minor ticks is the user's (the bookkeeping of
 # `_AXES_BAR_ROOM_META_KEY`). An axis switched to linear sheds the decades
 # the fit wrote (`_axes_log_leftover_updates!`), and before this record only
 # a mark of the log axis on the fit told them from linear ticks of the user's
@@ -2342,22 +2344,41 @@ const _AXES_LOG_FIT_META_KEY = Symbol("plotlysupply:logfit")
 function _axes_log_fit_record(layout::Layout)
 	raw = _fin_meta_get(layout, _AXES_LOG_FIT_META_KEY)
 	raw isa PlotlyBase.PlotlyAttribute && (raw = raw.fields)
-	out = Dict{String, Int}()
+	out = Dict{String, Tuple{Int, Bool}}()
 	raw isa AbstractDict || return out
 	for (k, v) in raw
-		(v isa AbstractVector && length(v) == 1 && _axes_is_whole_number(v[1], _AXES_LOG_FIT_D2)) || continue
-		out[String(k)] = Int(v[1])
+		(v isa AbstractVector && length(v) in (1, 2) && _axes_is_whole_number(v[1], _AXES_LOG_FIT_D2)) || continue
+		out[String(k)] = (Int(v[1]), length(v) == 2 && v[2] == 1)
 	end
 	return out
 end
 
-_axes_log_fit_record_write!(layout::Layout, old::Dict{String, Int}, new::Dict{String, Int}) =
+_axes_log_fit_record_write!(layout::Layout, old::T, new::T) where {T <: Dict{String, Tuple{Int, Bool}}} =
 	new == old ? false : _fin_meta_set!(layout, _AXES_LOG_FIT_META_KEY,
-		isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v] for (k, v) in new))
+		isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => own ? Any[step, 1] : Any[step] for (k, (step, own)) in new))
+
+# Records that the look of the minor ticks of axis `key` is the user's (`_apply_ticks!`).
+function _axes_log_fit_own_minor!(layout::Layout, key::Symbol)
+	record = _axes_log_fit_record(layout)
+	haskey(record, String(key)) || return false
+	return _axes_log_fit_record_write!(layout, record, merge(record, Dict(String(key) => (record[String(key)][1], true))))
+end
+
+# Updates that remove a fit from axis `key`; the user's minor marks stay.
+function _axes_drop_fitted_decades!(updates, key::Symbol, own_minor::Bool)
+	for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick)
+		updates[Symbol(key, :_, name)] = nothing
+	end
+	own_minor || (updates[Symbol(key, :_minor_ticks)] = updates[Symbol(key, :_minor_ticklen)] = nothing)
+	return updates
+end
 
 # Exponent format of axis `key`: its own, else its template's (the package
-# templates state "power", D21), else `nothing` (plotly's "B").
+# templates state "power", D21), else `nothing` (plotly's "B"). Labels with a
+# `tickformat` are measured as plain numbers.
 function _axes_exponentformat(layout::Layout, key::Symbol)
+	format = _cmn_mapping_get(get(layout.fields, key, nothing), :tickformat)
+	format isa AbstractString && !isempty(format) && return "none"
 	value = _cmn_mapping_get(get(layout.fields, key, nothing), :exponentformat)
 	value === nothing &&
 		(value = _cmn_mapping_get(_axes_template_entry(layout, Symbol(String(key)[1], "axis")), :exponentformat))
@@ -2440,15 +2461,16 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_is_axis_key(key) || continue
 		_fin_axis_type(layout, key) == "log" && continue
 		minor = _cmn_mapping_get(axis, :minor)
-		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
+		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing ||
+			haskey(record, String(key)) || continue
 		style === nothing && (style = something(_figure_recorded_style(layout), false))
-		step = get(record, String(key), nothing)
-		fitted = step !== nothing && _axes_is_fitted_decades(axis) && _cmn_mapping_get(axis, :dtick) == _axes_fit_dtick(step)
+		# (A call since may have changed the minor ticks: `yticks!(minor = true)`.)
+		step, own_minor = get(record, String(key), (nothing, false))
+		fitted = step !== nothing && _cmn_mapping_get(axis, :tickmode) === nothing &&
+			_cmn_mapping_get(axis, :tick0) == 0 && _cmn_mapping_get(axis, :dtick) == _axes_fit_dtick(step)
 		if fitted || _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
-			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
-				updates[Symbol(key, :_, name)] = nothing
-			end
+			_axes_drop_fitted_decades!(updates, key, own_minor)
 		end
 		style === false && continue
 		tick = style.tick_fontsize
@@ -2499,9 +2521,9 @@ end
 # decade labels every `step` decades (`_AXES_LOG_FIT_D2`: 1, 2, 5) with
 # unlabelled minor ticks: the
 # signature of `_axes_is_fitted_decades`, minor ticks in the direction of the
-# major ones (none when the axis has no tick marks). Only differences are
-# written.
-function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axis, step::Int)
+# major ones (none when the axis has no tick marks); `own_minor`: with the
+# marks they have. Only differences are written.
+function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axis, step::Int; own_minor::Bool = false)
 	minor = _cmn_mapping_get(axis, :minor)
 	direction = _axes_tick_direction(layout, key)
 	want = Pair{Symbol, Any}[
@@ -2510,9 +2532,9 @@ function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axi
 		:minor_tickmode => "linear",
 		:minor_tick0 => 0,
 		:minor_dtick => step <= 1 ? "D1" : 1,
-		:minor_ticks => direction,
 	]
-	isempty(direction) || push!(want, :minor_ticklen => _cmn_minor_ticklen(axis, 0))
+	own_minor || push!(want, :minor_ticks => direction)
+	own_minor || isempty(direction) || push!(want, :minor_ticklen => _cmn_minor_ticklen(axis, 0))
 	for (name, value) in want
 		path = String(name)
 		current = startswith(path, "minor_") ? _cmn_mapping_get(minor, Symbol(path[7:end])) :
@@ -3300,32 +3322,6 @@ end
 
 const _AXES_GRID_AXES = (:both, :x, :y, :none)
 const _AXES_GRID_WHICH = (:major, :minor, :both)
-# Plotly dash names, and the matplotlib line-style codes mapped onto them.
-const _AXES_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _AXES_DASH_ALIASES = Dict(
-	"-" => "solid",
-	"--" => "dash",
-	":" => "dot",
-	"-." => "dashdot",
-)
-# Plotly's custom dash list: lengths in px or % ("5px,10px,2px,2px").
-const _AXES_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
-function _axes_dash(dash, who::AbstractString)
-	(dash isa AbstractString || dash isa Symbol) || throw(ArgumentError(
-		"$(who): `dash` must be a string; got $(repr(dash)).",
-	))
-	name = String(dash)
-	isempty(name) && return ""
-	haskey(_AXES_DASH_ALIASES, name) && return _AXES_DASH_ALIASES[name]
-	(name in _AXES_DASH_NAMES || occursin(_AXES_DASH_LIST, name)) && return name
-	throw(ArgumentError(
-		"$(who): `dash` must be one of $(join(repr.(_AXES_DASH_NAMES), ", ")), " *
-		"a matplotlib style (\"-\", \"--\", \":\", \"-.\") or a px/% list " *
-		"such as \"5px,3px\"; got $(repr(dash)).",
-	))
-end
-
 function _axes_grid!(
 	fig;
 	axis::Union{Symbol, AbstractString} = :both,
@@ -3349,7 +3345,7 @@ function _axes_grid!(
 		"$(who): `which` must be :major, :minor or :both; got $(repr(which)).",
 	))
 	_axes_check_size(width, "width", who)
-	dash_name = _axes_dash(dash, who)
+	dash_name = _line_dash(dash, who)
 	gridcolor = if alpha !== nothing
 		_rgba(_axes_is_unset_color(color) ? "#000000" : color, alpha; who = who)
 	elseif !_axes_is_unset_color(color)

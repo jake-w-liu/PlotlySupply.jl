@@ -61,11 +61,6 @@ const _MESH2D_MAX_RESOLUTION = 2048
 # picking uses plotly's `hoverdistance`, not the marker size.
 const _MESH2D_HOVER_MARKER_SIZE = 4
 
-# plotly.js `line.dash` names, plus the matplotlib shorthands.
-const _MESH2D_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _MESH2D_DASH_ALIASES = Dict("-" => "solid", "--" => "dash", ":" => "dot", "-." => "dashdot")
-const _MESH2D_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
 const _MESH2D_COLORAXIS_KEY = r"^coloraxis([2-9]|[1-9][0-9]+)?$"
 
 # ---------------------------------------------------------------------------
@@ -182,22 +177,6 @@ function _mesh2d_color(value, who::AbstractString, name::AbstractString; allow_f
 		return ""
 	end
 	return _color_hex(text; who = "$(who) (`$(name)`)")
-end
-
-function _mesh2d_dash(value, who::AbstractString)
-	(value isa AbstractString || value isa Symbol) || throw(ArgumentError(
-		"$(who): `dash` must be a string; got $(repr(value)).",
-	))
-	text = strip(String(value))
-	isempty(text) && return ""
-	haskey(_MESH2D_DASH_ALIASES, text) && return _MESH2D_DASH_ALIASES[text]
-	lowercase(text) in _MESH2D_DASH_NAMES && return lowercase(text)
-	occursin(_MESH2D_DASH_LIST, text) && return String(text)
-	throw(ArgumentError(
-		"$(who): unknown `dash` $(repr(String(value))); use one of " *
-		"$(join(repr.(_MESH2D_DASH_NAMES), ", ")), a matplotlib code " *
-		"(\"-\", \"--\", \":\", \"-.\") or a dash length list such as \"5px,3px\".",
-	))
 end
 
 function _mesh2d_ncolors(value, who::AbstractString)
@@ -2729,7 +2708,7 @@ function _mesh2d_triplot_impl!(
 	line_width = _mesh2d_nonnegative(linewidth, who, "linewidth")
 	# `linewidth = 0`: the style's line width (X10), else 0.5 px.
 	line_width > 0 || (line_width = Float64(_field2d_style_linewidth(0.5)))
-	line_dash = _mesh2d_dash(dash, who)
+	line_dash = _line_dash(dash, who)
 	alpha = _mesh2d_opacity(opacity, who)
 	legend_text = _mesh2d_text(legend, who, "legend")
 	isempty(legend_text) || _label(legend_text)
@@ -3101,7 +3080,7 @@ function _mesh2d_tricontour_impl!(
 	line_width = _mesh2d_nonnegative(linewidth, who, "linewidth")
 	# `linewidth = 0`: the style's line width (X10), else 1 px.
 	line_width > 0 || (line_width = Float64(_field2d_style_linewidth(1)))
-	line_dash = _mesh2d_dash(dash, who)
+	line_dash = _line_dash(dash, who)
 	alpha = _mesh2d_opacity(opacity, who)
 	_mesh2d_bool(showlabels, who, "showlabels")
 	label_size = _require_min_font_size(_mesh2d_nonnegative(label_fontsize, who, "label_fontsize"), who,

@@ -132,7 +132,6 @@ function _s3_title_side(value, who::AbstractString)
 end
 
 const _S3_ASPECTMODES = ("auto", "cube", "data", "manual")
-const _S3_LINE_DASHES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
 const _S3_MARKER_SYMBOLS = (
 	"circle", "circle-open", "cross", "diamond", "diamond-open", "square", "square-open", "x",
 )
@@ -146,15 +145,6 @@ function _s3_aspectmode(value, who::AbstractString)
 	value isa Symbol && (value = String(value))
 	value isa AbstractString && isempty(value) && return nothing
 	return _s3_choice(value, _S3_ASPECTMODES, who, "aspectmode")
-end
-
-function _s3_dash(value, who::AbstractString)
-	value isa Symbol && (value = String(value))
-	value isa AbstractString || throw(ArgumentError(
-		"$(who): `dash` must be a string; got $(typeof(value)).",
-	))
-	isempty(value) && return ""
-	return _s3_choice(value, _S3_LINE_DASHES, who, "dash")
 end
 
 # A scatter3d `mode`: "" (default "lines"), "none", or "+"-joined parts of
@@ -5114,7 +5104,8 @@ function _s3_surface_grid(X, Y, Z, who::AbstractString)
 		if ndims(grid) == 1
 			length(grid) == count || throw(ArgumentError(
 				"$(who): `$(name)` has $(length(grid)) values but `Z` has $(count) $(what) " *
-				"(Z[i, j] is drawn at (X[i], Y[j])).",
+				"(Z[i, j] is drawn at (X[i], Y[j]))." * (length(X) == n && length(Y) == m ?
+					" `Z` looks transposed: pass permutedims(Z)." : ""),
 			))
 		elseif ndims(grid) == 2
 			size(grid) == size(Z) || throw(ArgumentError(
@@ -5734,7 +5725,7 @@ function _s3_scatter3d_trace(
 	width_value = _s3_nonnegative(linewidth, who, "linewidth")
 	symbol = _s3_marker_symbol(marker_symbol, who)
 	point = String(marker_symbol) == "."
-	dash_value = _s3_dash(dash, who)
+	dash_value = _line_dash(dash, who; lengths = false)
 	position = textposition isa Symbol ? String(textposition) : String(textposition)
 	isempty(position) || _s3_choice(position, _S3_TEXTPOSITIONS, who, "textposition")
 	text_size = _require_min_font_size(_s3_nonnegative(textsize, who, "textsize"), who, "textsize";
@@ -6753,7 +6744,7 @@ function _s3_line_style(color, linewidth, dash, opacity, fig, scenekey::Symbol, 
 	isempty(line_color) && (line_color = default_color)
 	# `nothing`: the width comes from the active style (`_s3_collection_style`).
 	width = linewidth === nothing ? 0.0 : _s3_nonnegative(linewidth, who, "linewidth")
-	dash_value = _s3_dash(dash, who)
+	dash_value = _line_dash(dash, who; lengths = false)
 	alpha = _s3_unit_interval(opacity, who, "opacity")
 	line = Dict{Symbol, Any}(:color => _s3_line_color(line_color, alpha, fig, scenekey, who))
 	width > 0 && (line[:width] = width)

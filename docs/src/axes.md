@@ -49,7 +49,8 @@ fig2 = plot_scatter([1e-2, 1, 1e3], [1.0, 2.0, 3.0]; xscale = "log", xrange = (1
 
 - The bound is in data units: positive values on log axes, `Date`/`DateTime`
   (or a `"yyyy-mm-dd[ HH:MM[:SS]]"` string) on date axes, the 0-based position
-  on category axes. Anything else raises an `ArgumentError`.
+  on category axes. A number on a date axis counts milliseconds since 1970.
+  Anything else raises an `ArgumentError`.
 - On an axis tied by an aspect constraint (`equalar = true`, images) and on a
   3-D scene axis plotly.js cannot autorange one end. The open end is then taken
   from the data when the call runs, and does not follow data added later.
