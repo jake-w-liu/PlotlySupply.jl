@@ -3305,6 +3305,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	wrote |= _fin_relayout!(ctx, layout_updates)
 	wrote |= _fin_thin_bar_ticks!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_thin_disc_ticks!(ctx, plan.Wp, plan.Hp)
+	wrote |= _fin_turn_radial_labels!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_place_figure_annotations!(ctx, accs, W, H; margins = _fin_drawn_margins(plan))
 	return wrote, restart && (margin_changed || wrapped)
 end
@@ -4494,6 +4495,47 @@ function _fin_thin_disc_ticks!(ctx::_FinContext, Wp::Float64, Hp::Float64)
 	wrote = _fin_relayout!(ctx, updates)
 	value = isempty(kept) ? nothing : kept
 	isequal(record, value) || (wrote |= _fin_meta_set!(layout, _FIN_DISC_TICKS_KEY, value))
+	return wrote
+end
+
+# Turn the radial axis of a small polar disc away from the "0°" label. plotly.js writes the
+# radial labels beside the axis, on the side of 0°: on a disc of 40 px the outermost one
+# touched "0°" although the axis stands at `_SCAT_POLAR_RLABEL_ANGLE`. The labels themselves
+# then come to stand there, with the axis on the 45° spoke at most. `layout.meta`
+# `_FIN_DISC_ANGLE_KEY` holds the angle written per subplot; an angle of the user's stays.
+const _FIN_DISC_ANGLE_KEY = Symbol("plotlysupply:disc_angle")
+# Distance (font sizes) between the axis and the middle of its labels (measured: 10.7 px
+# at 12 px, 9.5 px at 10.7 px), and the distance from the 0° line they need.
+const _FIN_RADIAL_LABEL_EM = 0.9
+const _FIN_RADIAL_LABEL_CLEAR_EM = 1.2
+
+function _fin_turn_radial_labels!(ctx::_FinContext, Wp::Float64, Hp::Float64)
+	layout = ctx.p.layout
+	record = _fin_meta_get(layout, _FIN_DISC_ANGLE_KEY)
+	kept = Dict{Symbol, Any}()
+	updates = Dict{Symbol, Any}()
+	for (key, subplot) in layout.fields
+		occursin(r"^polar\d*$", String(key)) || continue
+		axis = _cmn_mapping_get(subplot, :radialaxis)
+		angle = _cmn_mapping_get(axis, :angle)
+		_fin_isfinite_real(angle) && (angle == _SCAT_POLAR_RLABEL_ANGLE || isequal(angle, _cmn_mapping_get(record, key))) || continue
+		domain = _cmn_mapping_get(subplot, :domain)
+		x, y = something(_domain_tuple(_cmn_mapping_get(domain, :x)), (0.0, 1.0)),
+			something(_domain_tuple(_cmn_mapping_get(domain, :y)), (0.0, 1.0))
+		radius = min((x[2] - x[1]) * Wp, (y[2] - y[1]) * Hp) / 2
+		font = _fin_mapping_font_size(axis, :tickfont, _fin_font_size(layout))
+		beside = _FIN_RADIAL_LABEL_EM * font +
+			(_cmn_mapping_get(axis, :ticks) == "outside" ? something(_lt_real(_cmn_mapping_get(axis, :ticklen)), 5.0) : 0.0)
+		radius > 0 && _cmn_mapping_get(axis, :showticklabels) !== false || continue
+		turn = asind(min(beside / radius, 1.0))
+		clear = radius * sind(_SCAT_POLAR_RLABEL_ANGLE - turn) >= _FIN_RADIAL_LABEL_CLEAR_EM * font
+		want = clear ? _SCAT_POLAR_RLABEL_ANGLE : min(round(_SCAT_POLAR_RLABEL_ANGLE + turn; digits = 1), 45.0)
+		clear || (kept[key] = want)
+		angle == want || (updates[Symbol(key, :_radialaxis_angle)] = want)
+	end
+	wrote = _fin_relayout!(ctx, updates)
+	value = isempty(kept) ? nothing : kept
+	isequal(record, value) || (wrote |= _fin_meta_set!(layout, _FIN_DISC_ANGLE_KEY, value))
 	return wrote
 end
 

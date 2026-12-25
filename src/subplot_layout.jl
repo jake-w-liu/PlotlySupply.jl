@@ -285,17 +285,15 @@ function _apply_subplot_shared_axis!(
 			for (position, row) in enumerate(rows_iter)
 			for col in 1:sp.cols
 		)
-		# plotly.py writes these predicates with 0-based indices
-		# (`c > 0`, `ri > 0`); `col` and `position` are 1-based here. Only the
-		# first column keeps y tick labels and only the bottom row keeps x
-		# tick labels.
-		hide_tick_labels = if axis === :y
-			(_, col, _) -> col > 1
-		elseif sp.start_cell == "bottom-left"
-			(_, _, position) -> position > 1
-		else
-			(row, _, _) -> row < sp.rows
-		end
+		# The left-most cell of a row keeps the y tick labels, the lowest cell of a
+		# column the x tick labels. (plotly.py asks for the first column and the bottom
+		# row: beside an empty or a spanning cell no panel had labels.)
+		members = [(row, col) for row in rows_iter for col in 1:sp.cols
+			if _subplot_axis_candidate(layout, sp, row, col, axis) !== nothing]
+		order = Dict(row => position for (position, row) in enumerate(rows_iter))
+		hide_tick_labels = axis === :y ?
+			((row, col, _) -> any(m -> m[1] == row && m[2] < col, members)) :
+			((_, col, position) -> any(m -> m[2] == col && order[m[1]] < position, members))
 		_share_subplot_axis_group!(
 			layout,
 			sp,

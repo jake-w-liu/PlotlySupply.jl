@@ -170,6 +170,20 @@ _EX_GS && @testset "EPS of a WebGL chart: the page stays white" begin
 	@test sum(px) / length(px) > 220 && 300 < count(red) < length(red) ÷ 10
 end
 
+_EX_GS && @testset "a 3-D scene and a tile map are printed in their places" for format in ("pdf", "eps")
+	f = Plot([scattermap(lon = [10.0], lat = [50.0], marker = attr(color = "red", size = 40)),
+			mesh3d(x = [0, 1, 1, 0], y = [0, 0, 1, 1], z = [0, 0, 0, 0], i = [0, 0], j = [1, 2], k = [2, 3], color = "red")],
+		Layout(width = 400, height = 300, margin = attr(l = 0, r = 0, t = 0, b = 0), showlegend = false,
+			map = attr(style = "white-bg", center = attr(lon = 10, lat = 50), zoom = 3, domain = attr(x = [0, 0.5], y = [0, 1])),
+			scene_domain = attr(x = [0.5, 1], y = [0, 1])))
+	px = _ex_printed(f, format)                                           # 2 px per CSS px
+	red = (px[1, :, :] .> 150) .& (px[2, :, :] .< 90)
+	disc, square = findall(red[1:400, :]), findall(red[401:end, :])
+	@test isapprox(length(disc), pi * 40^2; rtol = 0.1)
+	@test all(i -> isapprox(sum(d -> d[i], disc) / length(disc), (200, 300)[i]; atol = 3), 1:2)
+	@test length(square) > 5000
+end
+
 _EX_GS && @testset "printed colour bars: opacity, smooth steps, stop positions" for format in ("pdf", "eps")
 	# From transparent (bottom) to red: the green channel is the white page behind the bar.
 	fade = Plot(heatmap(z = [0 1; 0 1], colorscale = [[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]], colorbar = attr(thickness = 60, len = 1)),

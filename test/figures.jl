@@ -118,6 +118,11 @@ const FIGURES = [
         for j in 1:2; plot_scatterpolar!(sf, 0:5:360, 1 .+ cosd.(0:5:360); row = 1, col = j); title!(sf, "Pattern $j"; row = 1, col = j); end
         sf
     end),
+    ("small polar cells", :elsevier, () -> begin
+        sf = _kinds(2, 2, "polar")
+        for i in 1:2, j in 1:2; plot_scatterpolar!(sf, 0:5:360, 30 .* (1 .+ cosd.(0:5:360)); row = i, col = j); end
+        sf
+    end),
     ("ternary cells", :default, () -> begin
         sf = _kinds(1, 2, "ternary")
         for j in 1:2
@@ -222,6 +227,36 @@ end
     # Too little height for the labels between the panels is reported.
     sf = _grid(sf -> foreach(i -> _line!(sf, i, 1), 1:4), 4, 1; size = (400, 180))
     @test_logs (:warn, r"too small") match_mode = :any savefig(sf; format = "svg")
+end
+
+@testset "calls on one cell of a grid" begin
+    fields(sf) = _model(sf).layout.fields
+    curves(n; kw...) = _grid(sf -> foreach(j -> plot_scatter!(sf, 1:9, 1:9; row = 1, col = j, legend = "c$j"), 1:n), 1, n; kw...)
+    legend_of(sf, name) = only(t[:legend] for t in _model(sf).data if t[:name] == name)
+    # A legend stays with its cell when traces are deleted, inserted or drawn again.
+    sf = curves(3)
+    for j in 1:3; set_legend!(sf; row = 1, col = j, title = "T$j", position = :bottomright); end
+    boxes() = [(b[:title][:text], b[:x], b[:y], b[:xanchor], b[:yanchor]) for b in (fields(sf)[k] for k in (:legend, :legend2, :legend3))]
+    placed = boxes()
+    deletetraces!(sf, 1)
+    addtraces!(sf, 1, scatter(x = 1:9, y = 9:-1:1, name = "front"); row = 1, col = 3)
+    plot_scatter!(sf, 1:9, 1:9; row = 1, col = 1, legend = "again")
+    @test legend_of.(Ref(sf), ["again", "c2", "c3", "front"]) == ["legend", "legend2", "legend3", "legend3"]
+    @test boxes() == placed && first.(placed) == ["T1", "T2", "T3"]
+    # A new scale converts the limits and notes of the cell, or refuses them, as on one plot.
+    sf = curves(2)
+    yrange!(sf, (nothing, 1000); row = 1, col = 2); annotate!(sf, 5, 100, "note"; row = 1, col = 2)
+    @test_throws ArgumentError (yrange!(sf, (0, nothing); row = 1, col = 1); plot_scatter!(sf, 1:9, 1:9; row = 1, col = 1, yscale = "log"))
+    plot_scatter!(sf, 1:9, 1:9; row = 1, col = 2, yscale = "log")
+    @test fields(sf)[:yaxis2][:autorangeoptions][:maxallowed] ≈ 3 && only(fields(sf)[:annotations])[:y] ≈ 2
+    # A one-sided limit counts all data and the equal aspect of the cell.
+    sf = curves(2); axis_equal!(sf; row = 1, col = 2)
+    plot_scatter!(sf, 1:3, [0.1, 0.2, 0.3]; row = 1, col = 1, yrange = (1, nothing))
+    plot_scatter!(sf, 1:3, 1:3; row = 1, col = 2, yrange = (1, nothing))
+    @test fields(sf)[:yaxis][:autorangeoptions][:minallowed] == 1 && fields(sf)[:yaxis2][:range][1] == 1
+    # Every column has tick labels, also above an empty cell.
+    sf = subplots(2, 2; sync = false, shared_xaxes = "all", specs = [Spec() Spec(); Spec() missing])
+    @test [get(fields(sf)[k], :showticklabels, true) for k in (:xaxis, :xaxis2, :xaxis3)] == [false, true, true]
 end
 
 end

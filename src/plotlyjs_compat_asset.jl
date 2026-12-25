@@ -585,6 +585,12 @@ const _PLOTLYJS_PATCHES = (
 		raw"""if(!r)i._redrawFromAutoMarginCount>4||(delete p[t],delete d[t]);else{""",
 	margin_kept = raw"""p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}},d[t]=1}""" =>
 		raw"""var _k=i._redrawFromAutoMarginCount>4&&p[t],_n=p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}};if(_k)for(var _s in _n)_k[_s].size>_n[_s].size&&(_n[_s]=_k[_s]);d[t]=1}""",
+	# cartesian/axes.js: tick labels turned by 90° in one of these redraws stayed so,
+	# although the next margins had room for level labels: a window showed other
+	# labels than the export. The angle is kept from the third redraw on, which is
+	# enough to end a loop between the two.
+	turned_labels = raw"""i._redrawFromAutoMarginCount&&c===90""" =>
+		raw"""i._redrawFromAutoMarginCount>2&&c===90""",
 	# colorbar/draw.js: with its title in front, the frame of a horizontal bar began
 	# at twice the title's width less 10 px and the colours half a title font size
 	# behind the title. They stuck out of the frame or left a part of it empty.
@@ -604,6 +610,12 @@ const _PLOTLYJS_PATCHES = (
 	# in its row where the two have room (a character is about 0.55 em wide).
 	log_decade_row = raw"""if(e.dtick==="D1"){var v=String(t.text).charAt(0);""" =>
 		raw"""if(e.dtick==="D1"&&e._id.charAt(0)==="x"&&.0458*Math.abs(e._m)<.3*t.fontSize*(1+String(t.text).replace(/<[^>]*>/g,"").length)){var v=String(t.text).charAt(0);""",
+	# parcoords/axisbrush.js: the magenta bar of a selected range is a dashed line whose
+	# first dash has no length. PDF viewers draw that dash as a hairline at the foot of
+	# every axis. The pattern starts just behind it and does not repeat on the line.
+	brush_foot = raw"""function EK(e){e.attr("stroke-dasharray",mir)}""" =>
+		raw"""function EK(e){e.attr("stroke-dashoffset",.01).attr("stroke-dasharray",mir)}""",
+	brush_top = raw"""return"0,"+e.height""" => raw"""return"0,"+(e.height+1)""",
 	# sankey/render.js moves a diagram to its final size (known once the margins
 	# hold the title) in an animation of half a second: an image showed the nodes
 	# and links on their way. A static drawing is put in place at once.

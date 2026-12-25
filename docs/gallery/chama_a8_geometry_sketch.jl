@@ -22,7 +22,7 @@ fig = with_style(:ieee) do
 		xlabel = "x (mm)", ylabel = "y (mm)", zlabel = "z (mm)", aspectmode = "data",
 		view = (20, -120))
 	scene!(fig; yticks = [-20, 0, 20])          # keeps the ticks of the thin direction apart
-	annotate!(fig, 48.0, 5.0, 60.0, " C"; showarrow = false)
+	annotate!(fig, 48.0, 5.0, 60.0, "C"; showarrow = false, yshift = 12)
 	figsize!(fig, :ieee; columns = 1, aspect = 1.0)
 	fig
 end

@@ -1937,7 +1937,28 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
     })();
 """
 
-const _PREPARE_PRINT_IMAGES_JS = _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBAR_GRADIENTS_JS
+# On a static page plotly.js draws the 3-D scenes on one canvas outside the page and shows
+# them only as images, which `Plotly.toImage` asks for (`toSVG` of its gl3d module). The
+# printed page needs the same images; without them it was empty where a scene is. Tile maps
+# become images in the same way, so that they look as in a PNG file and EPS files hold
+# them without an alpha mask.
+const _SCENES_TO_IMAGES_JS = """
+    {
+      const full = div._fullLayout;
+      const kinds = ['gl3d', 'map', 'mapbox'];
+      const modules = ((full && full._basePlotModules) || []).filter(function(m) { return kinds.indexOf(m.name) >= 0; });
+      if (modules.length > 0) {
+        modules.forEach(function(m) {
+          m.toSVG(div);
+          if (m.name === 'gl3d') return;
+          full._subplots[m.name].forEach(function(id) { full[id]._subplot.div.style.display = 'none'; });
+        });
+        await Promise.all(Array.from(div.querySelectorAll('.glimages image'), function(im) { return im.decode(); }));
+      }
+    }
+"""
+
+const _PREPARE_PRINT_IMAGES_JS = _SCENES_TO_IMAGES_JS * _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBAR_GRADIENTS_JS
 
 # EPS has no transparency, and Ghostscript's eps2write either renders a page
 # with transparency to one bitmap or (-dNOTRANSPARENCY, which savefig uses)
@@ -2138,7 +2159,7 @@ $(_PREPARE_PRINT_IMAGES_JS)
       // of a picture of the layer below them; the rest of the page stays vector.
       var container = div.querySelector('.gl-container');
       var layers = !container ? [] : Array.from(container.querySelectorAll('canvas')).filter(function(c) {
-        return !c.classList.contains('gl-canvas-pick') && c.width > 0 && c.height > 0;
+        return c.classList.contains('gl-canvas') && !c.classList.contains('gl-canvas-pick') && c.width > 0 && c.height > 0;
       });
       if (layers.length === 0) return;
       function sheet(w, h) {

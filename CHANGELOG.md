@@ -122,6 +122,11 @@
   show the chart. They were black.
 - EPS files keep the top right corner of the figure; a white box covered it.
 - PDF and EPS files show every entry of a long legend.
+- EPS files keep a tile map inside its panel, at the size it has in the other formats.
+- Parallel coordinates in PDF and EPS files have no magenta mark at the foot of the
+  axes.
+- Tick labels that a window turned by 90° for lack of room turn back when there is
+  room, so a window shows the labels of the export.
 - A Sankey diagram is exported in its final state, not in the middle of its
   opening animation. Its links stay visible with `background = :transparent`.
 - An annotation keeps its data value when its axis becomes logarithmic or linear.
@@ -168,6 +173,17 @@
   fit, the axis is labelled at 1, 2 and 5 of every decade, not at one number.
 - `xticks!`/`yticks!` with `offset = :auto` take the power of ten out of the labels
   from 10⁴ and 10⁻⁴ on, where plotly.js writes it at every tick (before: 10⁶, 10⁻⁵).
+- The radial labels of a small polar panel no longer touch the "0°" label.
+- The legend of a grid cell stays with its cell, with its title, font and place, when
+  traces are deleted, moved or inserted. It had moved to another cell.
+- Inserting a trace in one cell no longer moves the legends of the others.
+- A scale change of one grid cell (`yscale = "log"`, `update_yaxes!(...; row, col)`)
+  converts the one-sided limits and the annotations of that cell. A limit of 2000 had
+  become 10²⁰⁰⁰, an annotation at 100 had moved to 10¹⁰⁰.
+- A one-sided limit given as a keyword (`yrange = (1, nothing)`) counts all data of a
+  grid cell and its equal aspect, as `yrange!` does.
+- With `shared_xaxes = "all"` the lowest panel of every column has x tick labels, also
+  above an empty cell; likewise the first panel of every row with `shared_yaxes = "all"`.
 - Panels of a row with the same axis title break it into the same lines.
 - The colours of a horizontal colour bar with its title in front fill the frame.
   They stuck out of it, or left a part of it empty.

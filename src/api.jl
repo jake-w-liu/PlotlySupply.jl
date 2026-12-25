@@ -1018,9 +1018,10 @@ function _transactional_subplot_call!(
 			staged_ref[] = staged
 			match_snapshot = _subplot_match_snapshot(_plot_obj(candidate), _subplot_inset_axis_keys(sf))
 			_with_figure_style(staged; adopt = adopt) do
-				result[] =
-					mutator(staged, args...; kwargs...)
-				_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
+				_with_annotations_kept(_plot_obj(candidate).layout) do
+					result[] = mutator(staged, args...; kwargs...)
+					_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
+				end
 				_finalize_figure!(staged; live = _plot_data(getfield(sf, :fig)))
 			end
 			return nothing
@@ -2538,9 +2539,59 @@ end
 
 # ── Per-subplot legends ──────────────────────────────────────────────────────
 
+# The cell each cell legend belongs to: `layout.meta` holds cell key => legend
+# number (`_apply_subplot_legends!`). A legend stays with its cell, with its title,
+# font and place, when traces are deleted, reordered or inserted.
+const _LEGEND_CELLS_KEY = Symbol("plotlysupply:legend_cells")
+
+function _legend_cell_record(p::Plot)
+	record = Dict{String, Int}()
+	stored = _fin_meta_get(p.layout, _LEGEND_CELLS_KEY)
+	stored isa AbstractDict || return record
+	for (key, number) in stored
+		number isa Real && isinteger(number) && 1 <= number < _FIGURE_LEGEND_INDEX &&
+			(record[string(key)] = Int(number))
+	end
+	return record
+end
+
+# The number of cell legend `id` ("legend" is 1, "legend3" is 3), else `nothing`.
+function _legend_number(id)
+	(id isa AbstractString || id isa Symbol) || return nothing
+	text = String(id)
+	text == "legend" && return 1
+	startswith(text, "legend") || return nothing
+	number = tryparse(Int, SubString(text, 7))
+	return number !== nothing && 1 < number < _FIGURE_LEGEND_INDEX ? number : nothing
+end
+
+# The legend number of each cell of `order`: the recorded one, else the one the cell's
+# traces carry (`carried`), else the first that no cell has. A figure of one plot
+# without a record has "legend".
+function _legend_cell_numbers(order, carried, record)
+	ids = Dict{String, Int}()
+	isempty(record) && length(order) == 1 && (ids[only(order)] = 1; return ids)
+	taken = Set{Int}()
+	for source in (record, carried), key in order
+		number = get(source, key, nothing)
+		(number === nothing || haskey(ids, key) || number in taken) && continue
+		ids[key] = number
+		push!(taken, number)
+	end
+	reserved = Set{Int}(values(record))
+	for key in order
+		haskey(ids, key) && continue
+		number = findfirst(n -> !(n in taken) && !(n in reserved), 1:(_FIGURE_LEGEND_INDEX - 1))
+		number === nothing && (number = findfirst(n -> !(n in taken), 1:(_FIGURE_LEGEND_INDEX - 1)))
+		ids[key] = number
+		push!(taken, number)
+	end
+	return ids
+end
+
 # Pure: cell legend assignment of `p` — keys in first-appearance order, the
-# legend index of each key and its paper domain. Figure-legend entries
-# (`_FIGURE_LEGEND_META`) are not cell entries.
+# legend index of each key (`_legend_cell_numbers`) and its paper domain.
+# Figure-legend entries (`_FIGURE_LEGEND_META`) are not cell entries.
 const _LegendKeyDomain = Tuple{String, Tuple{Tuple{Float64, Float64}, Tuple{Float64, Float64}}}
 
 # `_trace_subplot_key_domain`'s result with concrete types (an inset host's
@@ -2553,7 +2604,7 @@ end
 
 function _legend_subplot_assignment(p::Plot)
 	order = String[]
-	ids = Dict{String, Int}()
+	carried = Dict{String, Int}()
 	domains = Dict{String, Tuple{Tuple{Float64, Float64}, Tuple{Float64, Float64}}}()
 	trace_keys = Vector{Union{Nothing, String}}(nothing, length(p.data))
 	# Traces on the same x/y axis pair share their key and domain; the lookup
@@ -2583,9 +2634,12 @@ function _legend_subplot_assignment(p::Plot)
 		key = key_domain[1]
 		domain = key_domain[2]
 		trace_keys[index] = key
-		haskey(ids, key) && continue
+		if !haskey(carried, key)
+			number = _legend_number(get(fields, :legend, nothing))
+			number === nothing || (carried[key] = number)
+		end
+		haskey(domains, key) && continue
 		push!(order, key)
-		ids[key] = length(order)
 		domains[key] = domain
 		length(order) < _FIGURE_LEGEND_INDEX || throw(ArgumentError(
 			"subplot legends: at most $(_FIGURE_LEGEND_INDEX - 1) cell legends " *
@@ -2593,7 +2647,7 @@ function _legend_subplot_assignment(p::Plot)
 			"`set_legend!(sf; legend_target=:figure)`).",
 		))
 	end
-	return order, ids, domains, trace_keys
+	return order, _legend_cell_numbers(order, carried, _legend_cell_record(p)), domains, trace_keys
 end
 
 # Fill the style's legend font (`_style_legend_font()`) into `layout.<key>.font`
@@ -2615,14 +2669,13 @@ end
 	_apply_subplot_legends!(p; legend_position, legend_inset, legend_bgcolor, legend_bordercolor, legend_borderwidth, overwrite=false, replace_placement=overwrite, replace_colors=overwrite, fresh=false, xanchor="", yanchor="", ext_opts=nothing)
 
 Give every subplot of `p` its own legend box (`legend`, `legend2`, … in order
-of first appearance) inside its domain. Secondary/overlaying axes share their
+of first appearance; a cell keeps its number, `_LEGEND_CELLS_KEY`) inside its domain. Secondary/overlaying axes share their
 base cell's legend; figure-legend proxies go to the reserved figure legend.
 Traces without `showlegend` get it from `_trace_will_showlegend`. Existing
 boxes keep their placement and colours unless `replace_placement` /
 `replace_colors` (so `relayout!` customisations survive later appends); a box
-is also rebuilt when its id now belongs to traces that had another id (the
-ids were renumbered, e.g. after `deletetraces!`) or to traces that had none
-(a new cell). `fresh` rebuilds every box from scratch. `ext_opts` are
+is also rebuilt when its id now belongs to traces that had another id or none
+and is not recorded as the cell's (a new cell). `fresh` rebuilds every box from scratch. `ext_opts` are
 validated `_legend_options` whose F15 fields (`_legend_layout_ext`) are
 written into every box (the callers lay `ncols` columns out afterwards with
 `_legend_relayout_columns!`); entries new to a column legend join a column.
@@ -2649,6 +2702,7 @@ function _apply_subplot_legends!(
 	auto_from::Integer = 0,
 )
 	order, ids, domains, trace_keys = _legend_subplot_assignment(p)
+	record = _legend_cell_record(p)
 
 	# Legend ids whose traces already carried exactly that id (`kept`) or a
 	# different one (`moved`), to tell a box that still belongs to its cell
@@ -2712,7 +2766,7 @@ function _apply_subplot_legends!(
 		legend_id = _legend_id(ids[key])
 		legend_key = _legend_symbol(ids[key])
 		created = fresh || !haskey(p.layout.fields, legend_key)
-		reassigned = legend_id in moved || !(legend_id in kept)
+		reassigned = get(record, key, 0) != ids[key] && (legend_id in moved || !(legend_id in kept))
 		placement = _legend_placement(
 			legend_position,
 			xdom,
@@ -2809,6 +2863,13 @@ function _apply_subplot_legends!(
 			colors = colors,
 		)
 		_legend_fill_style_font!(p, figure_key, style_font)
+	end
+	# (A cell without traces keeps its number for later ones.)
+	numbers = merge(record, ids)
+	if numbers != record
+		# The live figure may share the mapping.
+		_fin_own_meta!(p.layout)
+		_fin_meta_set!(p.layout, _LEGEND_CELLS_KEY, numbers)
 	end
 	# Entries that joined a column legend (`ncols`) take a column.
 	_legend_extend_columns!(p)
@@ -4653,8 +4714,10 @@ function _subplot_synced_layout_verb!(verb, sf::SubplotFigure, named_args, layou
 		mutation = function (candidate)
 			p = _plot_obj(candidate)
 			snapshot = sync_axes ? _subplot_match_snapshot(p, inset_axes) : nothing
-			verb(p, args...; kwargs...)
-			sync_axes && _subplot_match_sync!(p, snapshot)
+			_with_annotations_kept(p.layout) do
+				verb(p, args...; kwargs...)
+				sync_axes && _subplot_match_sync!(p, snapshot)
+			end
 			# Fit to the staged size before either committing the model or
 			# sending the single renderer refresh.
 			resize && _finalize_figure!(_StagedPlotMutation(p))
@@ -5886,16 +5949,15 @@ function _subplot_addtraces_impl!(
 	for trace in traces
 		PlotlyBase.add_trace!(staged, trace; row = r, col = c, secondary_y = secondary_y)
 	end
-	first_new = if index === nothing
-		append!(p.data, staged.data)
-		length(p.data) - length(staged.data) + 1
-	else
+	first_new = length(p.data) + 1
+	append!(p.data, staged.data)
+	# (Only the legends of cells with new traces may move: "new" is "from `first_new` on".)
+	_refresh_subplot_legends!(sf, p; first_new = first_new, auto = true)
+	if index !== nothing && index < first_new
 		# Same order as PlotlyBase's addtraces!(p, i, traces...): the first
 		# new trace lands at position `index`.
-		splice!(p.data, index:(index - 1), staged.data)
-		index
+		splice!(p.data, index:(index - 1), splice!(p.data, first_new:length(p.data)))
 	end
-	_refresh_subplot_legends!(sf, p; first_new = first_new, auto = true)
 
 	sf.current_row = r
 	sf.current_col = c
@@ -7385,8 +7447,8 @@ _subplot_delegate_needs_full_staging(sf::SubplotFigure, p::Plot) =
 
 # Whether the per-subplot legend pass of an append (`_apply_subplot_legends!`)
 # leaves every trace already in `p` as it is: each carries the legend id of
-# its cell (ids follow the order of first appearance, so appended traces never
-# renumber them) and a `showlegend`, and no legend lays entries out in columns
+# its cell (a cell keeps its id, so appended traces never renumber them) and a
+# `showlegend`, and no legend lays entries out in columns
 # (`_legend_extend_columns!` may give an earlier entry a column). Traces added
 # by the raw verbs, or ids left stale by `deletetraces!`, fail the test.
 function _subplot_legends_append_only(p::Plot)
@@ -7463,6 +7525,7 @@ const _SUBPLOT_SEEDED_AXIS_KEYS = (
 	:exponentformat,
 	:range,
 	:autorange,
+	:autorangeoptions,
 	:tickmode,
 	:tickvals,
 	:ticktext,
@@ -7510,8 +7573,9 @@ end
 # figure's own containers). The range and autorange of an axis that follows a
 # shared-axis group come from the group root, which holds them for the whole
 # group. Returns, per scratch axis, the values seeded, and the group root of
-# each scratch axis whose range was seeded from a root.
-function _subplot_seed_scratch_axes!(scratch::Plot, p::Plot, axis_keys)
+# each scratch axis whose range was seeded from a root. The scratch axes in
+# `replaced` get no range or limit: the call sets a new one on the cell's axis.
+function _subplot_seed_scratch_axes!(scratch::Plot, p::Plot, axis_keys, replaced = ())
 	seeded = Dict{Symbol, Dict{Symbol, Any}}()
 	roots = Dict{Symbol, Symbol}()
 	axis_keys === nothing && return seeded, roots
@@ -7523,6 +7587,7 @@ function _subplot_seed_scratch_axes!(scratch::Plot, p::Plot, axis_keys)
 		root === cell_key || (roots[scratch_key] = root)
 		values = Dict{Symbol, Any}()
 		for name in _SUBPLOT_SEEDED_AXIS_KEYS
+			scratch_key in replaced && name in (:range, :autorange, :autorangeoptions) && continue
 			source = name in _SUBPLOT_MATCH_RANGE_KEYS ? root_axis : axis
 			value = _cmn_mapping_get(source, name)
 			value === nothing || (values[name] = deepcopy(value))
@@ -7559,6 +7624,21 @@ function _subplot_unseed_scratch_axes!(scratch::Plot, seeded)
 		end
 	end
 	return removed
+end
+
+# The one-sided limits (`xrange = (0, nothing)`) among the keywords of a call on the
+# axes `axis_keys` of a cell, as (scratch axis, cell axis, keyword, limit). What such a
+# limit does depends on all data of the cell and on its equal aspect, which the scratch
+# figure lacks: it is applied once the traces are in the figure.
+function _subplot_one_sided_limits(kwargs::NamedTuple, axis_keys)
+	limits = Tuple{Symbol, Symbol, Symbol, Any}[]
+	axis_keys === nothing && return limits
+	for (name, scratch_key, cell_key) in ((:xrange, :xaxis, axis_keys[1]), (:yrange, :yaxis, axis_keys[2]))
+		value = get(kwargs, name, nothing)
+		(value isa Tuple || value isa AbstractVector) && length(value) == 2 &&
+			count(isnothing, value) == 1 && push!(limits, (scratch_key, cell_key, name, value))
+	end
+	return limits
 end
 
 function _subplot_delegate_mutator_impl!(
@@ -7616,7 +7696,11 @@ function _subplot_delegate_mutator_impl!(
 	# The scratch axes start as the target axes (type, range, ticks), so the
 	# mutator converts ranges, validates ticks and builds log-aware traces
 	# exactly as on a single figure with those axes.
-	seeded, seeded_roots = _subplot_seed_scratch_axes!(tmp, p, axis_keys)
+	limits = _subplot_one_sided_limits(call_kwargs, axis_keys)
+	for (_, _, name, _) in limits
+		call_kwargs = merge(call_kwargs, NamedTuple{(name,)}((nothing,)))
+	end
+	seeded, seeded_roots = _subplot_seed_scratch_axes!(tmp, p, axis_keys, first.(limits))
 	# D20: the style cycle (colour, dash, marker) continues the target cell's
 	# traces, not the figure's (`_STYLE_CELL`).
 	cell_scope = _style_delegate_cell(p, r, c, inset_target, secondary_y, who)
@@ -7707,6 +7791,9 @@ function _subplot_delegate_mutator_impl!(
 			trace.fields[:coloraxis] = "coloraxis"
 		end
 	end
+	for (_, cell_key, name, limit) in limits
+		_apply_axis_range_to_key!(p, cell_key, limit, who; name = String(name))
+	end
 	_place_cell_colorbars!(p, start_index)
 	_refresh_subplot_legends!(sf, p; first_new = start_index, auto = true)
 
@@ -7778,13 +7865,15 @@ function _subplot_delegate_mutator!(
 			staged_ref[] = staged
 			match_snapshot = _subplot_match_snapshot(_plot_obj(candidate), _subplot_inset_axis_keys(sf))
 			_with_figure_style(staged; adopt = true) do
-				result[] = _subplot_delegate_mutator_impl!(
-					staged,
-					mutator,
-					args...;
-					kwargs...,
-				)
-				_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
+				_with_annotations_kept(_plot_obj(candidate).layout) do
+					result[] = _subplot_delegate_mutator_impl!(
+						staged,
+						mutator,
+						args...;
+						kwargs...,
+					)
+					_subplot_match_sync!(_plot_obj(candidate), match_snapshot)
+				end
 				# Strict, as for a Plot: a write the existing traces need on
 				# the append-only fast path stages the call in full instead.
 				_finalize_figure!(staged; live = _plot_data(getfield(sf, :fig)), strict = true)
@@ -15572,7 +15661,8 @@ Shared:
   the radial axis that carries the radial tick labels (plotly
   `polar.radialaxis.angle`). `nothing`: 22.5° on a new full-circle subplot
   (off the 0° spoke, whose angular label and data the labels would hit,
-  matplotlib's default), the start of the sector when `trange` sets one, and
+  matplotlib's default; up to 45° on a small panel, where the labels would
+  still touch it), the start of the sector when `trange` sets one, and
   otherwise the subplot's current angle. A radial axis without tick settings
   also gets at most 6 ticks (`polar.radialaxis.nticks`), so that its labels
   along the angled axis do not run into each other; ticks set with
