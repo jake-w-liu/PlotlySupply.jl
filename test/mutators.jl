@@ -122,6 +122,19 @@ end
     restyle!(q, 1; marker_color = nothing)
     relayout!(q; xaxis_title = nothing)
     @test !haskey(q.data[1][:marker], :color) && !haskey(q.layout[:xaxis], :title)
+    # a text for a title keeps the settings the title has
+    t = with_style(() -> plot_scatter(1:3, 1:3), :ieee)
+    relayout!(t; title = "New")
+    @test (_lookup(t.layout, :title, :text), _lookup(t.layout, :title, :automargin)) == ("New", true)
+    # a range written with a new axis type is in its units, also when it equals the old one
+    r = plot_scatter(1:3, [1, 10, 100])
+    for range in ((0, 3), [0, 3])
+        relayout!(r; yaxis_type = "linear", yaxis_range = range)
+        relayout!(r; yaxis_type = "log", yaxis_range = range)
+        @test r.layout[:yaxis][:range] === range
+    end
+    relayout!(r; yaxis_type = "linear")
+    @test r.layout[:yaxis][:range] == [1, 1000]
     for call in (p -> restyle!(p, [1, 4], Dict(:name => ["x"])), p -> update!(p, [1, 4], Dict(:name => ["x"]); layout = Layout(title = "no")),
             p -> restyle!(p; y = Float64[]), p -> restyle!(p, 1, Dict(2.5 => 1)), p -> relayout!(p, Dict(1 => 2)),
             p -> relayout!(p, Dict("annotations[0].text" => "x")), p -> movetraces!(p, [1, 2], [3]))
@@ -133,6 +146,12 @@ end
     p = _mu_three()
     movetraces!(p, [1, 3], [2, 1])
     @test _mu_names(p) == ["three", "two", "one"]
+    h = plot_heatmap(1:3, 1:3, rand(3, 3); colorbar_title = "E")
+    plot_heatmap!(h, 1:3, 1:3, rand(3, 3); colorbar_title = "H")
+    x() = [_lookup(trace, :colorbar, :x) for trace in h.data]
+    before, first_trace = x(), h.data[1]
+    movetraces!(h, 1)                                          # the bars stand in the order of the traces
+    @test h.data[2] === first_trace && x() == before && !PlotlySupply._finalize_figure!(h)
     movetraces!(p, 1)
     addtraces!(p, scatter(y = [9], name = "four"))
     deletetraces!(p, 1, 3)
@@ -256,7 +275,7 @@ end
     for update! in (s -> update_xaxes!(s; title = "t"), s -> relayout!(s; xaxis = attr(title = "t")))
         sp, scripts = _mu_syncplot(plot_heatmap(1:3, 1:3, rand(3, 3); xlabel = "x"))
         update!(sp)
-        @test occursin("\"text\":\"t\"", scripts[end]) && _lookup(sp.plot.layout, :xaxis, :title, :text) == "t"
+        @test occursin(r"(\"text\"|title\.text\"):\"t\"", scripts[end]) && _lookup(sp.plot.layout, :xaxis, :title, :text) == "t"
         @test !PlotlySupply._finalize_figure!(deepcopy(sp.plot))
         close(sp)
     end

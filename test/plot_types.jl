@@ -478,6 +478,10 @@ end
 Base.size(a::_ZeroBased) = size(a.parent)
 Base.axes(a::_ZeroBased) = map(n -> Base.IdentityUnitRange(0:(n - 1)), size(a.parent))
 Base.getindex(a::_ZeroBased{T, N}, i::Vararg{Int, N}) where {T, N} = a.parent[(i .+ 1)...]
+Base.setindex!(a::_ZeroBased{T, N}, v, i::Vararg{Int, N}) where {T, N} = a.parent[(i .+ 1)...] = v
+# (OffsetArrays defines the same for its arrays.)
+Base.similar(::Type{A}, inds::Tuple{I, Vararg{I}}) where {A <: Array, I <: Base.IdentityUnitRange} =
+    _ZeroBased(A(undef, map(length, inds)))
 
 @testset "arrays whose indices start elsewhere" begin
     wire(f) = replace(PlotlySupply.PlotlyBase.JSON.json(_pt_wire(_pt_plot(f))), r"\"uid\":\"[^\"]*\"" => "")

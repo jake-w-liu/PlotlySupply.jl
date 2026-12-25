@@ -46,6 +46,16 @@ _a_grid(rows, cols; kws...) = (sf = subplots(rows, cols; sync = false, kws...);
 	@test _a_rejects(() -> zlabel!(sc, "z"; row = 1, col = 1), sc, "needs a 3-D scene cell")
 end
 
+@testset "an emptied axis label takes no room" begin
+	margins(f) = match(r"class=\"axesclip\" id=\"clip\w+xy\"><rect ([^>]*)/>", String(savefig(f; format = "svg")))[1]
+	never = with_style(() -> plot_scatter(1:3, 1:3; width = 300, height = 200), :ieee)
+	f = with_style(() -> plot_scatter(1:3, 1:3; width = 300, height = 200, xlabel = "x", ylabel = "y"), :ieee)
+	xlabel!(f, ""); relayout!(f; yaxis_title_text = "")
+	@test margins(f) == margins(never)
+	ylabel!(f, "y")
+	@test _a_ax(f, :yaxis, :title, :font, :size) !== nothing         # the style's size is kept
+end
+
 @testset "axis ranges" begin
 	fig = plot_scatter(1:3, [4, 5, 6])
 	xrange!(fig, (5, 0)); yrange!(fig, [1.5, 7])            # a reversed range is kept
@@ -148,6 +158,22 @@ end
 		change!(f); view!(f)
 		@test 3 <= drawn(f) <= 12
 	end
+end
+
+@testset "level numbers of a short x axis" begin
+	turned(f) = count(r"class=\"xtick\"><text[^>]*rotate\((?!0,)", String(savefig(f; format = "svg")))
+	mk(; kw...) = plot_scatter(range(0.01, 1000, 6), 1:6; width = 200, height = 180, kw...)
+	f = mk()
+	@test _a_ax(f, :xaxis, :nticks) isa Int && turned(f) == 0
+	figsize!(f, 700, 400)
+	@test _a_ax(f, :xaxis, :nticks) === nothing                     # plotly's own number again
+	f = mk(); update_xaxes!(f; type = "log"); xlabel!(f, "x")
+	@test _a_ax(f, :xaxis, :nticks) === nothing
+	f = mk(); update_xaxes!(f; nticks = 7); figsize!(f, 210, 180)    # the user's number stays
+	@test _a_ax(f, :xaxis, :nticks) == 7
+	sf = subplots(1, 2; sync = false, shared_xaxes = "all", width = 420, height = 200)
+	plot_scatter!(sf, range(0.01, 1000, 6), 1:6; row = 1, col = 1); plot_scatter!(sf, range(0.01, 1000, 6), 1:6; row = 1, col = 2)
+	@test allequal(_a_ax(sf, key, :nticks) for key in (:xaxis, :xaxis2)) && turned(sf) == 0
 end
 
 @testset "a new scale converts the range in place" begin

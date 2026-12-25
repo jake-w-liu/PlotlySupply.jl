@@ -741,7 +741,7 @@ function _lt_row_title_decorations!(out, plan, cells, items)
 		area = plan.areas[key]
 		# Longer than the axes are high, it reaches down beside the last x tick label,
 		# which is centred on the corner of the axes.
-		if area.kind === :xy && length_px + _TEXT_ANNOTATION_FRAME > _room_span(area.current[2]) * plan.Hp
+		if area.kind === :xy && length_px + _TEXT_ANNOTATION_FRAME > _room_span(_room_solved_box(plan, area)[2]) * plan.Hp
 			clear[key] = _fin_mapping_font_size(get(plan.layout.fields, key, nothing), :tickfont, plan.font)
 		end
 		push!(get!(Vector{String}, found, key), String(name))
@@ -944,7 +944,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 		lift = if role.side === :top
 			max(0.0, _lt_legend_tick_clearance(plan, plan.areas[area], id, d) - expected)
 		elseif role.side === :right && plan.areas[area].kind === :xy &&
-				_lt_legend_depth(plan, id, :top) > _room_span(plan.areas[area].current[2]) * plan.Hp
+				_lt_legend_depth(plan, id, :top) > _room_span(_room_solved_box(plan, plan.areas[area])[2]) * plan.Hp
 			_fin_mapping_font_size(get(plan.layout.fields, area, nothing), :tickfont, plan.font)
 		else
 			0.0
@@ -2312,10 +2312,14 @@ function _lt_follow_rule!(plan, d::_LtDecor)
 	# narrowed the cell it was scored on, and it went below the cell and
 	# back; vm-gridleg: three cell legends moved each other's cells). Every
 	# candidate is scored at the inset it is drawn at.
-	boxes, px = get!(() -> _lt_layout_without_legends(plan), plan.ctx.memo, (:cell_legend_reference, plan.W, plan.H))
+	boxes, px = get!(plan.ctx.memo, (:cell_legend_reference, plan.W, plan.H)) do
+		plan.ctx.memo[_LT_REFERENCE_DRAWN] = _lt_drawn_boxes(plan.p)
+		_lt_layout_without_legends(plan)
+	end
 	xdom, ydom = boxes[d.area]
 	# (Data the rule cannot score: its default, as for a new legend.)
-	best = get!(plan.ctx.memo, (:cell_legend_best, d.id, plan.W, plan.H)) do
+	scored = map(v -> round(v; digits = 5), (xdom..., ydom..., px...))
+	best = get!(plan.ctx.memo, (:cell_legend_best, d.id, scored)) do
 		something(_legend_best_cell_position(plan.p, d.id, xdom, ydom; plot_px = px, inset = _lt_legend_inset(plan)),
 			:topright)
 	end
@@ -2386,6 +2390,29 @@ function _lt_layout_without_legends(plan)
 	end
 end
 const _LT_NO_RULE_LEGENDS = :no_rule_legends
+
+# The solve above starts from the domains drawn. Those a round has moved give it a slightly
+# different layout, and near a limit of the rule a legend another place: the next run (an
+# export, too) moved it. A round after one that moved them solves it again.
+const _LT_REFERENCE_DRAWN = :cell_legend_drawn
+
+function _lt_forget_moved_reference!(ctx)
+	drawn = get(ctx.memo, _LT_REFERENCE_DRAWN, nothing)
+	(drawn === nothing || drawn == _lt_drawn_boxes(ctx.p)) && return nothing
+	filter!(((key, _),) -> !(key isa Tuple && first(key) === :cell_legend_reference), ctx.memo)
+	delete!(ctx.memo, _LT_REFERENCE_DRAWN)
+	return nothing
+end
+
+# The margins and the domains of the axes, subplots and traces of `p`.
+function _lt_drawn_boxes(p::Plot)
+	domain(item) = _is_layout_mapping(item) ? _lt_plain_domain(_cmn_mapping_get(item, :domain)) : nothing
+	return (margin = [_cmn_mapping_get(get(p.layout.fields, :margin, nothing), side) for side in (:l, :r, :t, :b)],
+		layout = Dict(key => d for (key, item) in p.layout.fields for d in (domain(item),) if d !== nothing),
+		traces = [d for t in p.data for d in (_lt_plain_domain(get(t.fields, :domain, nothing)),) if d !== nothing])
+end
+_lt_plain_domain(d) = _is_layout_mapping(d) ? [_cmn_mapping_get(d, :x), _cmn_mapping_get(d, :y)] :
+	d isa Union{AbstractVector, Tuple} ? collect(Any, d) : nothing
 
 # A cell legend (or the legend of a single figure) outside one edge of its
 # plot area: the outward coordinate at the slot, the other one carried along

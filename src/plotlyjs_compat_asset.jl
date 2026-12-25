@@ -582,9 +582,16 @@ const _PLOTLYJS_PATCHES = (
 	# stopped in either state, with the label cut at the page edge. From the fifth
 	# redraw on, the room an item asks for may only grow.
 	margin_grows = raw"""if(!r)delete p[t],delete d[t];else{""" =>
-		raw"""if(!r)i._redrawFromAutoMarginCount>4||(delete p[t],delete d[t]);else{""",
+		raw"""if(!r)delete i._reservedMargin[t],i._redrawFromAutoMarginCount>4||(delete p[t],delete d[t]);else{""",
 	margin_kept = raw"""p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}},d[t]=1}""" =>
 		raw"""var _k=i._redrawFromAutoMarginCount>4&&p[t],_n=p[t]={l:{val:_,size:r.l+v},r:{val:b,size:r.r+v},b:{val:S,size:r.b+v},t:{val:w,size:r.t+v}};if(_k)for(var _s in _n)_k[_s].size>_n[_s].size&&(_n[_s]=_k[_s]);d[t]=1}""",
+	# The room of a title emptied, or of an axis hidden, in a window was kept: 29 px above
+	# the plot, 50 px beside it. (The patch above gives back the strip a hidden legend
+	# below the plot had.)
+	title_margin_gone = raw"""call(wV.positionText,o,v)}}}};function i4t(""" =>
+		raw"""call(wV.positionText,o,v)}return}}var _t="title.automargin";(r._pushmargin[_t]||r._reservedMargin[_t])&&pd.autoMargin(e,_t)};function i4t(""",
+	hidden_axis_margin_gone = raw"""i.automargin&&($3.allowAutoMargin(e,xU(i))""" =>
+		raw"""i.automargin&&i.visible&&($3.allowAutoMargin(e,xU(i))""",
 	# cartesian/axes.js: tick labels turned by 90° in one of these redraws stayed so,
 	# although the next margins had room for level labels: a window showed other
 	# labels than the export. The angle is kept from the third redraw on, which is

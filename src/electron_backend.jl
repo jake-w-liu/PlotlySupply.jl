@@ -765,8 +765,30 @@ end
 # the next command on the shared pipe. As the `finalizer` docstring advises,
 # defer the work to a task that runs outside the finalizer; the task keeps `sp`
 # alive until it has run.
+#
+# Julia runs every finalizer once more after its exit hooks. A task started there compiles
+# `close` on another thread while the process shuts down, and that can deadlock in Julia (1.13.5:
+# the exiting thread waits for a compiler lock the other one never gives back): a script that
+# left a window open then never returned. Nothing is started any more once the exit hook below
+# has run (the windows close with their application), and it lets the tasks under way end.
 function _finalize_syncplot!(sp::SyncPlot)
+	_SYNCPLOT_EXITING[] && return nothing
+	Threads.atomic_add!(_SYNCPLOT_CLOSE_TASKS, 1)
 	Threads.@spawn _close_unreachable_syncplot(sp)
+	return nothing
+end
+
+const _SYNCPLOT_EXITING = Threads.Atomic{Bool}(false)
+const _SYNCPLOT_CLOSE_TASKS = Threads.Atomic{Int}(0)
+const _SYNCPLOT_CLOSE_WAIT_S = 5.0       # a close waits for replies of Electron
+const _SYNCPLOT_ATEXIT = Threads.Atomic{Bool}(false)
+
+_register_syncplot_atexit!() =
+	(Threads.atomic_xchg!(_SYNCPLOT_ATEXIT, true) || atexit(_stop_syncplot_closes_at_exit!); nothing)
+
+function _stop_syncplot_closes_at_exit!()
+	_SYNCPLOT_EXITING[] = true
+	timedwait(() -> _SYNCPLOT_CLOSE_TASKS[] == 0, _SYNCPLOT_CLOSE_WAIT_S; pollint = 0.02)
 	return nothing
 end
 
@@ -778,6 +800,8 @@ function _close_unreachable_syncplot(sp::SyncPlot)
 			err,
 			catch_backtrace(),
 		)
+	finally
+		Threads.atomic_sub!(_SYNCPLOT_CLOSE_TASKS, 1)
 	end
 	return nothing
 end
@@ -935,6 +959,7 @@ function _create_syncplot_window(
 		resources = _SyncPlotResources(tempdir, ec, creation_spec)
 		_record_syncplot_mathjax!(resources, mathjax)
 		sp = SyncPlot(p, electron_app, window, divid, resources)
+		_register_syncplot_atexit!()
 		finalizer(_finalize_syncplot!, sp)
 		_watch_syncplot_window!(sp, ec; retain = options.show)
 		# A 3-D figure without a size of its own is framed for the size this
@@ -1425,6 +1450,23 @@ const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
     }
   }"""
 
+# The part of a refresh script that brings `div` to the given figure (JSON texts).
+_plotlyjs_react_js(data, layout, config) = """
+  const figure = [$data, $layout, $config];
+  // Where equal axes end depends on what was drawn before (3 px): when the links of the
+  // axes change, the figure is drawn anew, as an export draws it.
+  const links = layout => JSON.stringify(Object.keys(layout || {}).sort().map(key => [key, layout[key]])
+    .filter(([key, axis]) => /^[xy]axis/.test(key) && axis && axis.scaleanchor)
+    .map(([key, axis]) => [key, axis.scaleanchor, axis.scaleratio, axis.constrain]));
+  if (links(div.layout) !== links(figure[1])) {
+    const frames = ((div._transitionData || {})._frames || []).slice();
+    await Plotly.newPlot(div, ...figure);
+    if (frames.length > 0) await Plotly.addFrames(div, frames);
+  } else {
+$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
+    await Plotly.react(div, ...figure);
+  }"""
+
 function _plotlyjs_refresh_script(
 	sp::SyncPlot,
 	data,
@@ -1452,8 +1494,7 @@ function _plotlyjs_refresh_script(
   if (typeof Plotly === "undefined") return "plotly-not-loaded";
   const div = document.getElementById($divid_js);
   if (!div) return "plot-div-not-found";
-$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
-  await Plotly.react(div, $data_js, $layout_js, $config_js);
+$(_plotlyjs_react_js(data_js, layout_js, config_js))
   return "ok";
 })();
 """
@@ -1494,8 +1535,7 @@ function _plotlyjs_refresh_payload_script(
   if (typeof Plotly === "undefined") return "plotly-not-loaded";
   const div = document.getElementById($divid_js);
   if (!div) return "plot-div-not-found";
-$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
-  await Plotly.react(div, $(payload.data), $(payload.layout), $(payload.config));
+$(_plotlyjs_react_js(payload.data, payload.layout, payload.config))
   return "ok";
 })();
 """
@@ -2482,6 +2522,18 @@ function _check_setter_path_containers(
 	return nothing
 end
 
+# Whether `value` is a new text for the title with settings of its own at `path`: it
+# keeps their font, position and margin (the title of a journal figure was cut at the
+# top of the page), as in plotly.js, where `title` was short for `title.text`.
+function _rewrites_title(fields, path::Vector{Symbol}, value)
+	(path[end] === :title && path[1] !== :meta && _is_scalar_plotly_title(value)) || return false
+	for key in path
+		fields = _setter_container_fields(get(fields, key, nothing))
+		fields === nothing && return false
+	end
+	return true
+end
+
 function _apply_plotlybase_setter!(
 	target::PlotlyBase.HasFields,
 	key::Symbol,
@@ -2496,6 +2548,10 @@ function _apply_plotlybase_setter!(
 		return target
 	end
 	paths = _setter_write_paths(key, value)
+	if length(paths) == 1 && _rewrites_title(fields, paths[1], value)
+		_set_plotly_property_path!(fields, Symbol[paths[1]; :text], value)
+		return target
+	end
 	_widen_setter_paths!(fields, paths, value)
 	for written in paths
 		_promote_scalar_titles_on_path!(fields, written)
@@ -2546,7 +2602,9 @@ function _merge_raw_setter_dict!(
 		# its Symbol (the fields are Symbol-keyed).
 		key = raw_key isa AbstractString ? Symbol(raw_key) : raw_key
 		path = _plotly_property_path(key, verb)
-		if path === nothing
+		if key isa Symbol && _rewrites_title(fields, Symbol[key], value_for(value))
+			push!(property_paths, [:title, :text] => value_for(value))
+		elseif path === nothing
 			fields[key] = value_for(value)
 			key isa Symbol && _drop_written_nothing!(fields, Symbol[key])
 		else
@@ -2568,8 +2626,18 @@ end
 function _with_axis_values_kept(f, layout::Layout)
 	ranges = _axis_scale_conversions(layout)
 	before = _annotation_coordinates(layout)
-	result = f()
-	_keep_axis_ranges!(layout, ranges)
+	# The call may write the range there is again, and equal tuples are one object: a copy
+	# stands in for each range, which tells whether the call wrote it.
+	marks = [_mark_axis_range!(layout, conversion.key, conversion.range) for conversion in ranges]
+	written = trues(length(ranges))
+	result = try
+		f()
+	finally
+		for (i, (mark, conversion)) in enumerate(zip(marks, ranges))
+			written[i] = !_unmark_axis_range!(layout, conversion.key, mark, conversion.range)
+		end
+	end
+	_keep_axis_ranges!(layout, ranges[.!written])
 	isempty(before) && return result
 	after = get(layout.fields, :annotations, nothing)
 	(after isa AbstractVector && length(after) == length(before)) || return result
@@ -2618,13 +2686,35 @@ function _axis_scale_conversions(layout::Layout)
 	return out
 end
 
+function _axis_range_slot(layout::Layout, key::Symbol)
+	fields = _setter_container_fields(get(layout.fields, key, nothing))
+	fields === nothing && return nothing, :range
+	return fields, haskey(fields, :range) ? :range : "range"
+end
+
+function _mark_axis_range!(layout::Layout, key::Symbol, range)
+	range isa Union{AbstractVector, Tuple} || return range
+	fields, name = _axis_range_slot(layout, key)
+	mark = collect(Any, range)
+	mark isa valtype(fields) || return range
+	fields[name] = mark
+	return mark
+end
+
+# Puts the range back; whether it is still the one `_mark_axis_range!` left there.
+function _unmark_axis_range!(layout::Layout, key::Symbol, mark, range)
+	fields, name = _axis_range_slot(layout, key)
+	(fields === nothing ? nothing : get(fields, name, nothing)) === mark || return false
+	range === nothing || (fields[name] = range)
+	return true
+end
+
 function _keep_axis_ranges!(layout::Layout, conversions)
 	for (; key, range, limits, is_log, range_change, limit_change) in conversions
 		type_name = _axis_type(layout, key)
 		(type_name == "log") == is_log && continue
 		axis = layout.fields[key]
-		untouched = _cmn_mapping_get(axis, :range) === range
-		(untouched && _stored_axis_limits(layout, key) == limits) || continue
+		_stored_axis_limits(layout, key) == limits || continue
 		(is_log && !(type_name in ("linear", "-"))) && (range_change = limit_change = (:drop, nothing))
 		fields = _symbol_dict(axis)
 		if range_change[1] === :set
@@ -6734,16 +6824,6 @@ function _implied_edit_consistent(
 	return _plotly_json_equal(current, expected)
 end
 
-function _layout_has_annotations_or_images(fields)
-	for key in (:annotations, :images)
-		value = get(fields, key, nothing)
-		value === nothing && continue
-		value isa AbstractVector && isempty(value) && continue
-		return true
-	end
-	return false
-end
-
 const _PLOTLY_CARTESIAN_AXIS_KEY = r"^[xy]axis\d*$"
 const _PLOTLY_SCENE_KEY = r"^scene\d*$"
 
@@ -6814,6 +6894,8 @@ function _layout_delta_has_renderer_side_effects(
 		# of the range drawn; width/height/autosize write each other;
 		# `allaxes` fans out to every axis.
 		leaf in ("type", "reverse", "autorange") && return true
+		# Equal axes settle at a full draw only (3 px off the image after `axis_equal!`).
+		leaf in ("scaleanchor", "scaleratio", "constrain", "constraintoward") && return true
 		# plotly.js creates an axis with its first trace: a range written to the
 		# labelled axis of an empty grid cell was a JavaScript error.
 		root = first(eachsplit(path, '.'))
@@ -6823,15 +6905,15 @@ function _layout_delta_has_renderer_side_effects(
 		end
 		# plotly.js widens an automatic range for new shapes only at a full draw.
 		root == "shapes" && _layout_has_automatic_range(fields) && return true
+		# plotly.js reserves the room of a legend that gets a new place only when it is
+		# told of `legend.y`, not for a whole new `legend` (60 px of 91 below the axes).
+		occursin(r"^legend\d*$", path) && return true
 		occursin(_PLOTLY_TICKVALS_PATH, path) &&
 			_plotly_tickvals_overruled(fields, _plotly_path_parent(path)) && return true
 		path in ("width", "height", "autosize") && return true
 		startswith(path, "allaxes") && return true
-		# Replacing a whole axis container converts annotation/image
-		# coordinates when its type changes.
-		occursin(_PLOTLY_AXIS_NAME_LEAF, leaf) &&
-			_layout_has_annotations_or_images(fields) &&
-			return true
+		# A whole axis can hold any of these.
+		occursin(_PLOTLY_AXIS_NAME_LEAF, leaf) && return true
 		# impliedEdits apply only for a non-null value, but removing the
 		# attribute does not undo the edit an earlier call implied (a range
 		# leaves autorange = false, a dtick leaves tickmode = "linear", ...):
@@ -7656,6 +7738,8 @@ function _settled_commit_copy(p::Plot, data, layout)
 	memo = IdDict{Any,Any}()
 	_share_untouched_template!(memo, layout, (), (;))
 	settled = Plot(copy(data), _clone_layout_for_mutation(layout, memo), p.frames; config = p.config)
+	view = _scat_legend_seen(p)
+	view === nothing || (_SCAT_LEGEND_VIEW[settled] = view)
 	return _fin_run!(settled, data, nothing, true) ? settled : nothing
 end
 
@@ -9251,68 +9335,6 @@ function _prepare_high_level_plot_mutation_transaction(
 	end
 end
 
-function _prepare_structural_data_mutation_transaction(
-	sp::Union{Nothing,SyncPlot},
-	p::Plot,
-	mutation,
-)
-	# Membership and ordering operations do not mutate trace/layout graphs.
-	# Stage only the data container so existing and newly supplied trace roots
-	# retain their exact public identities.
-	staged_data = copy(p.data)
-	candidate = Plot(
-		staged_data,
-		p.layout,
-		p.frames,
-		p.divid,
-		p.config,
-	)
-	mutation(candidate)
-
-	committed_data = candidate.data
-	data_unchanged =
-		_data_roots_unchanged(committed_data, p.data)
-	preserve_data_identity =
-		!data_unchanged &&
-		candidate.data === staged_data &&
-		p.data isa Vector
-	if data_unchanged
-		nothing
-	elseif preserve_data_identity
-		# Reserve growth before the renderer effect. The post-render commit can
-		# then resize/copy without failing from an allocation.
-		sizehint!(p.data, length(committed_data))
-	else
-		data_type = fieldtype(typeof(p), :data)
-		committed_data = convert(data_type, committed_data)
-	end
-
-	script = sp === nothing ?
-		nothing :
-		_plotlyjs_refresh_script(
-			sp,
-			candidate.data,
-			candidate.layout;
-			model = candidate,
-		)
-	commit = () -> begin
-		if data_unchanged
-			nothing
-		elseif preserve_data_identity
-			resize!(p.data, length(committed_data))
-			copyto!(p.data, committed_data)
-		else
-			setfield!(p, :data, committed_data)
-		end
-		return p
-	end
-	return (
-		script = script,
-		operation = "react",
-		commit = commit,
-	)
-end
-
 function _mutate_and_refresh_syncplot!(
 	mutation,
 	sp::SyncPlot;
@@ -9330,20 +9352,6 @@ function _mutate_and_refresh_syncplot!(
 			commit_callback,
 			mutation_scope,
 			preserve_layout_vector,
-		)
-	_syncplot_transaction!(sp, prepare)
-	return sp
-end
-
-function _mutate_structural_data_and_refresh_syncplot!(
-	mutation,
-	sp::SyncPlot,
-)
-	prepare = (target, current) ->
-		_prepare_structural_data_mutation_transaction(
-			target,
-			current,
-			mutation,
 		)
 	_syncplot_transaction!(sp, prepare)
 	return sp
@@ -9490,32 +9498,6 @@ function _transactional_high_level_model_mutation!(
 	)
 end
 
-function _transactional_structural_plot_mutation!(
-	mutation,
-	p::Plot,
-)
-	prepare = (target, current) ->
-		_prepare_structural_data_mutation_transaction(
-			target,
-			current,
-			mutation,
-		)
-	local_mutation = () -> begin
-		prepared = _prepare_structural_data_mutation_transaction(
-			nothing,
-			p,
-			mutation,
-		)
-		prepared.commit()
-		return p
-	end
-	return _transactional_model_plot_mutation!(
-		p;
-		prepare = prepare,
-		local_mutation = local_mutation,
-	)
-end
-
 _trace_mutation_scope(indices) = (
 	trace_indices = collect(indices),
 	layout = false,
@@ -9562,15 +9544,17 @@ end
 
 function PlotlyBase.movetraces!(sp::SyncPlot, to_end::Int...; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_movetraces!(current, to_end...)
+		_finalize_figure!(current)
 	end
 end
 
 function PlotlyBase.movetraces!(sp::SyncPlot, src::AbstractVector{Int}, dest::AbstractVector{Int}; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_movetraces!(current, src, dest)
+		_finalize_figure!(current)
 	end
 end
 
@@ -10823,10 +10807,10 @@ function PlotlyBase.restyle!(
 	return _transactional_plot_mutation!(p, prepare, local_mutation)
 end
 
-# addtraces!/deletetraces! change what the layout must hold (a colorbar's
-# room, an axis' autorange bounds): the figure is settled in the same
+# addtraces!/deletetraces!/movetraces! change what the layout must hold (a colorbar's
+# room and place, an axis' autorange bounds): the figure is settled in the same
 # transaction (invariant 1, errors-inputs-r2-09: `json(fig)` kept the deleted
-# heatmap's margin while `savefig` dropped it). movetraces! changes neither.
+# heatmap's margin while `savefig` dropped it).
 function PlotlyBase.addtraces!(p::_RefreshablePlot, traces::AbstractTrace...; kwargs...)
 	_compat_reject_keywords("addtraces!", kwargs)
 	return _transactional_full_plot_mutation!(p) do current
@@ -10860,8 +10844,9 @@ end
 
 function PlotlyBase.movetraces!(p::_RefreshablePlot, to_end::Int...; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	return _transactional_full_plot_mutation!(p) do current
 		_do_movetraces!(current, to_end...)
+		_finalize_figure!(current)
 	end
 end
 
@@ -10872,8 +10857,9 @@ function PlotlyBase.movetraces!(
 	kwargs...,
 )
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	return _transactional_full_plot_mutation!(p) do current
 		_do_movetraces!(current, src, dest)
+		_finalize_figure!(current)
 	end
 end
 

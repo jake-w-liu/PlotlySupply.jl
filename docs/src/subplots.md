@@ -311,8 +311,8 @@ legend yourself: `set_legend!(sf; position = :topright)` or
 `subplot_legends!(sf; position = :topright)`. Bars, boxes and violins, and
 category or date coordinates, are scored like the other data, and so are
 histograms with explicit `bins` or on a log axis (drawn as bars). Cells with
-histograms that plotly.js bins or other trace types (heatmaps, contours,
-stacked areas, fills to another trace), and polar cells with sectors, a hole
+histograms that plotly.js bins or other trace types (stacked areas, fills to
+another trace), and polar cells with sectors, a hole
 or fills to another trace, keep the top right.
 
 `set_legend!(...; ncols = k)` lays the entries out in `k` columns (as

@@ -203,6 +203,21 @@ end
     before = layout(f)[:legend][:xanchor]
     xrange!(f, (0, 5))
     @test (before, layout(f)[:legend][:xanchor]) == ("left", "right")
+    # In whatever way the view changes, but not when it was placed by hand, in copies too.
+    hump(; kw...) = plot_scatter(1:10, exp.(-((1:10) .- 7) .^ 2); legend = "hump", width = 560, height = 400, kw...)
+    exported(f) = PlotlySupply._finalize_export_copy(f, (width = 560, height = 400)).layout[:legend][:xanchor]
+    for view! in (f -> xrange!(f, (5, 7)), f -> relayout!(f; xaxis_range = [5, 7]), f -> update_xaxes!(f; range = [5, 7])), copied in (identity, copy, deepcopy)
+        f = copied(hump()); view!(f)
+        g = hump(); set_legend!(g; position = :topright); g = copied(g); view!(g)
+        @test (exported(hump()), exported(f), exported(g)) == ("right", "left", "right")
+    end
+    # Where nothing is free it goes beside the plot and stays there.
+    for (width, height) in ((500, 400), (560, 420))
+        f = plot_bar(1:10, 5 .* (1:10); legend = "measured data", width, height)
+        yrange!(f, (0, 3))
+        places = [(grid!(f); layout(f)[:legend][:x]) for _ in 1:3]
+        @test all(>(1), places) && allequal(places)
+    end
     # So does a curve over a field, a reference line beyond the data, and another export size.
     f = plot_heatmap(X, X, _field(101, 101)); plot_scatter!(f, X, X; legend = "path")
     @test layout(f)[:legend][:xanchor] == "left"

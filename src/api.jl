@@ -13,19 +13,16 @@ end
 _plot_data(fig) = _plot_obj(fig).data
 _plot_layout(fig) = _plot_obj(fig).layout
 
-mutable struct _StagedPlotMutation
-	const plot::Plot
-	const source::Plot
-	legend_position::Union{Nothing,Symbol}
+struct _StagedPlotMutation
+	plot::Plot
+	source::Plot
 end
-_StagedPlotMutation(p::Plot, source::Plot = p) = _StagedPlotMutation(p, source, nothing)
+_StagedPlotMutation(p::Plot) = _StagedPlotMutation(p, p)
 
-mutable struct _HighLevelStagedPlotMutation
-	const plot::Plot
-	const source::Plot
-	legend_position::Union{Nothing,Symbol}
+struct _HighLevelStagedPlotMutation
+	plot::Plot
+	source::Plot
 end
-_HighLevelStagedPlotMutation(p::Plot, source::Plot) = _HighLevelStagedPlotMutation(p, source, nothing)
 
 function _refresh!(fig)
 	p = _plot_obj(fig)
@@ -256,8 +253,8 @@ function _transactional_high_level_plot_mutation!(
 		return nothing
 	end)
 	commit_legend = function (p)
-		position = staged_target[].legend_position
-		position === nothing || _scat_legend_remember!(p, position)
+		view = get(_SCAT_LEGEND_VIEW, staged_target[].plot, nothing)
+		view === nothing || (_SCAT_LEGEND_VIEW[p] = view)
 		return nothing
 	end
 	fast_path_allowed =
@@ -10932,7 +10929,7 @@ function _line_dash(value, who::AbstractString; lengths::Bool = true)
 	(value isa AbstractString || value isa Symbol) || throw(ArgumentError(
 		"$(who): `dash` must be a string; got $(repr(value)).",
 	))
-	text = replace(lowercase(String(value)), r"\s+" => "")
+	text = replace(strip(lowercase(String(value))), r"\s*,\s*" => ",")
 	(isempty(text) || text in _LINE_DASHES) && return text
 	haskey(_LINE_DASH_CODES, text) && return _LINE_DASH_CODES[text]
 	lengths && occursin(_LINE_DASH_LENGTHS, text) && return text
@@ -11752,7 +11749,12 @@ end
 function _scat_legend_plot_px(p::Plot)
 	width, height = _scat_legend_page(p.layout)
 	accs = _fin_collect_axes(p)
-	margins = _fin_margins(p.layout, accs, width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[])
+	# (Without what the layout engine raised the margins by, for the legend itself among
+	# others: a legend beside a plot 386 px wide left it 289 px, for which the place is
+	# below, and there the plot was 386 px wide again.)
+	base = _fin_margins_base(p.layout)
+	base = (; (letter => min(base[letter], _fin_unraised_margin(p.layout, letter)) for letter in keys(base))...)
+	margins = _fin_margins(p.layout, accs, width, height, Dict{Symbol, NTuple{2, Float64}}(), Any[]; base)
 	w, h = max(width - margins.l - margins.r, 50.0), max(height - margins.t - margins.b, 50.0)
 	# Equal axes are drawn on a box of the data's shape inside that area.
 	for (xkey, ykey, w_per) in _fin_aspect_cells(p.layout, accs)
@@ -13037,12 +13039,20 @@ end
 # Whether the legend of `p` is at `position`. An outside position is matched
 # by its anchors, container references and orientation only: the layout
 # engine places the legend in the room it reserved (`x` or `y`), so the
-# coordinates are not the ones `_legend_placement` writes.
-_scat_legend_is(p::Plot, position::Symbol) = _scat_legend_recorded(p) === position || _scat_legend_at(
-	p, _scat_position_placement(position);
-	keys = position in _SCAT_LEGEND_OUTSIDE_POSITIONS ?
-		(:xanchor, :yanchor, :xref, :yref, :orientation) : _LEGEND_PLACEMENT_KEYS,
-)
+# coordinates are not the ones `_legend_placement` writes. A legend at the top left
+# of the plot has the anchors of one beside it, so `:outside_right` asks for an `x`
+# at the right end of the x axis too (equal axes are drawn up to `_fin_bias` px
+# shorter than their domain, at most a tenth of a plot of the least width).
+function _scat_legend_is(p::Plot, position::Symbol)
+	_scat_legend_recorded(p) === position && return true
+	placement = _scat_position_placement(position)
+	position in _SCAT_LEGEND_OUTSIDE_POSITIONS || return _scat_legend_at(p, placement)
+	_scat_legend_at(p, placement; keys = (:xanchor, :yanchor, :xref, :yref, :orientation)) || return false
+	position === :outside_right || return true
+	x = _cmn_mapping_get(get(p.layout.fields, :legend, nothing), :x)
+	lo, hi = _fin_domain(p.layout, :xaxis)
+	return _fin_isfinite_real(x) && x >= hi - (hi - lo) / 10
+end
 
 # The position in the ownership record of `_legend_record_axes_placement!` while
 # the legend is still where the record says, else `nothing`.
@@ -13103,22 +13113,34 @@ function _scat_place_legend!(fig, before::Symbol)
 	return nothing
 end
 
-# What the best position depends on besides the traces: the ranges and types of
-# the axes, the size of the figure (as the user gave it) and the text sizes.
+# What the best position depends on: a hash of the traces and of the layout without its
+# title, its records and the place of the legend. An array counts by identity and length.
 function _scat_legend_view(p::Plot)
-	layout = p.layout
-	axes = Any[(key, (_cmn_mapping_get(axis, name) for name in
-		(:range, :autorange, :type, :scaleanchor, :scaleratio, :overlaying))...)
-		for (key, axis) in layout.fields if _fin_is_axis_key(key)]
-	ours = _fin_meta_get(layout, _FIN_SIZE_KEY) isa AbstractVector
-	size(key) = _cmn_mapping_get(_cmn_mapping_get(get(layout.fields, key, nothing), :font), :size)
-	return hash((length(p.data), sort!(axes; by = first),
-		ours && _SCAT_LEGEND_PAGE[] === nothing ? nothing : _scat_legend_page(layout),
-		_cmn_mapping_get(get(layout.fields, :font, nothing), :size), size(:legend)))
+	fields = p.layout.fields
+	ours = _fin_meta_get(p.layout, _FIN_SIZE_KEY) isa AbstractVector
+	skip = ours && _SCAT_LEGEND_PAGE[] === nothing ? (:meta, :title, :legend, :width, :height) : (:meta, :title, :legend)
+	legend = _setter_container_fields(get(fields, :legend, nothing))
+	return hash((
+		[trace isa GenericTrace ? _scat_view_hash(trace.fields) : objectid(trace) for trace in p.data],
+		_scat_view_hash(fields, skip), legend === nothing ? nothing : _scat_view_hash(legend, _LEGEND_PLACEMENT_KEYS),
+		_SCAT_LEGEND_PAGE[],
+	))
+end
+function _scat_view_hash(value, skip = ())
+	value isa AbstractArray && return hash((objectid(value), length(value)))
+	value isa Template && return objectid(value)
+	fields = _setter_container_fields(value)
+	fields === nothing && return hash(value)
+	return mapreduce(((key, item),) -> Symbol(key) in skip ? zero(UInt) : hash(Symbol(key), _scat_view_hash(item)),
+		xor, fields; init = zero(UInt))
 end
 
-# The view each figure had when its automatic legend was last scored.
+# The view each figure had when its automatic legend was last scored. Only a record of
+# work done: a figure without one is scored again.
 const _SCAT_LEGEND_VIEW = WeakKeyDict{Plot, UInt64}()
+_scat_legend_seen(p) = get(_SCAT_LEGEND_VIEW, p, nothing)
+_scat_legend_source(fig) = _plot_obj(fig)
+_scat_legend_source(staged::Union{_StagedPlotMutation, _HighLevelStagedPlotMutation}) = staged.source
 
 # An automatic legend follows its curves when only the view changed
 # (`xrange!`, `figsize!`, `relayout!`), as a cell legend of a grid does
@@ -13129,35 +13151,42 @@ function _scat_legend_follow!(fig)
 	(placed === nothing || placed === :fixed) && return false
 	_scat_legend_rule_active() || return false
 	view = _scat_legend_view(p)
-	get(_SCAT_LEGEND_VIEW, p, nothing) == view && return false
+	(_scat_legend_seen(p) == view || _scat_legend_seen(_scat_legend_source(fig)) == view) && return false
 	_scat_legend_state(fig) === :auto || return false
 	_scat_place_legend!(fig, :auto)
 	return _scat_legend_memo(fig) !== placed
 end
 
-# The same for a copy of `p` exported at another size, `size` px.
+# The same for a copy of `p` exported at `size` px: at another size than the figure's, or
+# after `relayout!` of a `Plot`, which settles nothing.
 function _scat_legend_follow_export!(copy_plot::Plot, p::Plot, size::NTuple{2, Float64})
-	placed = _scat_legend_memo(p)
-	(placed === nothing || size == _fin_layout_size(p.layout)) && return false
-	_scat_legend_remember!(copy_plot, placed)
+	view = _scat_legend_seen(p)
+	view === nothing || (_SCAT_LEGEND_VIEW[copy_plot] = view)
+	size == _fin_layout_size(p.layout) && return _scat_legend_follow!(copy_plot)
 	return Base.ScopedValues.with(() -> _scat_legend_follow!(copy_plot), _SCAT_LEGEND_PAGE => size)
 end
 
-# A figure's last automatic placement avoids scoring it again before an
-# append. Explicit placement is fixed, including on an empty figure. Key by
-# the originating Plot so staging reuses the memo and independent figures
-# that share trace objects keep their own legend ownership. Publish a staged
-# position at model commit so a failed renderer write preserves ownership.
-const _SCAT_LEGEND_AUTO = WeakKeyDict{Plot, Symbol}()
-_scat_legend_memo(fig) = get(_SCAT_LEGEND_AUTO, _plot_obj(fig), nothing)
-function _scat_legend_memo(staged::Union{_StagedPlotMutation,_HighLevelStagedPlotMutation})
-	position = staged.legend_position
-	return position === nothing ? _scat_legend_memo(staged.source) : position
+# Where the rule last put the legend of a single figure, or `:fixed` for a legend
+# `set_legend!` placed: `layout.meta` records it, so it goes with the figure into its
+# copies, the staged copy a call works on, and JSON, as the legends of a grid's cells do
+# (`_LEGEND_RULE_META_KEY`). A `meta` of the user's that is no mapping records nothing.
+const _SCAT_LEGEND_RULE_KEY = Symbol("plotlysupply:legendrule")
+function _scat_legend_memo(fig)
+	layout = _plot_obj(fig).layout
+	position = layout isa Layout ? _fin_meta_get(layout, _SCAT_LEGEND_RULE_KEY) : nothing
+	return position isa Union{AbstractString, Symbol} ? Symbol(position) : nothing
 end
-_scat_legend_remember!(fig, position::Symbol) =
-	(_SCAT_LEGEND_AUTO[_plot_obj(fig)] = position)
-_scat_legend_remember!(staged::Union{_StagedPlotMutation,_HighLevelStagedPlotMutation}, position::Symbol) =
-	(staged.legend_position = position)
+function _scat_legend_remember!(fig, position::Symbol)
+	layout = _plot_obj(fig).layout
+	(layout isa Layout && _scat_legend_memo(fig) !== position) || return nothing
+	meta = get(layout.fields, :meta, nothing)
+	(meta === nothing || meta isa AbstractDict || meta isa PlotlyBase.PlotlyAttribute) || return nothing
+	# (A staged layout can share `meta` with the live figure: written to a copy.)
+	owned = _symbol_dict(meta)
+	owned[_SCAT_LEGEND_RULE_KEY] = String(position)
+	layout.fields[:meta] = owned
+	return nothing
+end
 
 function _scat_legend_after_equal!(fig)
 	p = _plot_obj(fig)

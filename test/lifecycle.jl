@@ -248,6 +248,19 @@ end
 	end
 end
 
+@testset "a window redraws the margins and equal axes that a call changes" begin
+	place(sp) = PlotlySupply._ec_run(PlotlySupply._syncplot_backend(sp), sp.window,
+		"(function (f) { return JSON.stringify([f._size, f.xaxis.domain, f.yaxis.range]); })(document.getElementById($(PlotlySupply._json_js(sp.divid)))._fullLayout)")
+	for update! in (sp -> title!(sp, ""), sp -> relayout!(sp; yaxis_visible = false), sp -> (xlabel!(sp, ""); ylabel!(sp, "")), axis_equal!,
+			sp -> set_legend!(sp; position = :outside_bottom), sp -> (set_legend!(sp; position = :outside_bottom); relayout!(sp; showlegend = false)))
+		sp = with_style(() -> to_syncplot(plot_scatter(1:9, 1:9; title = "Title", xlabel = "x", ylabel = "y", legend = "a", width = 480, height = 360); show = false), :publication)
+		update!(sp)
+		fresh = to_syncplot(deepcopy(sp.plot); show = false)
+		@test place(sp) == place(fresh)
+		close(sp); close(fresh)
+	end
+end
+
 @testset "a crashed page is reported at once and leaves the exports working" begin
 	sp = to_syncplot(plot_scatter(1:3, 1:3); show = false)
 	ec = PlotlySupply._syncplot_backend(sp)

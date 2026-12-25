@@ -521,6 +521,35 @@ end
             plot_contour!(f, xs, ys, Z .^ 2; coloring = "lines", colorbar_title = "\$\\psi\$"); f), :elsevier),
         () -> (f = plot_heatmap(reshape(collect(range(0.12, 0.28; length = 100)), 10, 10));
             colorbar!(f; side = :bottom, len = 0.2); f),
+        # The last call moves the cells, and the place of an automatic legend is close to a limit.
+        () -> let t = 0:0.5:10, u = range(0, 2.0, 8), w = range(0, 1.0, 9)
+            sf = subplots(3, 2; sync = false, row_titles = ["Row 1", "Row 2", "Row 3"], x_title = "Common x", width = 542, height = 672)
+            plot_scatter!(sf, t, sin.(t); row = 1, col = 1, xlabel = "\$\\theta\$ (deg)", ylabel = "Normalised transmitted power averaged over angles (a.u.)")
+            plot_scatter!(sf, t, 3 .* sin.(t .+ 3); row = 1, col = 1, legend = "exact 3")
+            plot_scatter!(sf, exp10.(range(-2, 2, 30)), exp10.(range(0, -1, 30)); row = 2, col = 1, xscale = "log", yscale = "log", legend = "model")
+            plot_heatmap!(sf, u, w, [0.01 * sin(3i / 8) * cos(5j / 9) for i in 1:8, j in 1:9]; row = 2, col = 2, xlabel = "Bias (V)", ylabel = "Time (s)")
+            plot_contour!(sf, w, w, [0.01 * sin(i / 3) * cos(5j / 9) for i in 1:9, j in 1:9]; row = 3, col = 1, xlabel = "Imaginary part of the permittivity \$\\varepsilon''(\\omega)\$")
+            plot_heatmap!(sf, u, 5 .* w, [sin(3i / 8) * cos(5j / 9) for i in 1:8, j in 1:9]; row = 3, col = 2, equalar = true)
+            colorbar!(sf; row = 2, col = 2, side = :bottom)
+            colorbar!(sf; row = 3, col = 1, side = :bottom, title = "|E| (V/m)", title_side = :right)
+            panel_labels!(sf); sf
+        end,
+        () -> with_style(:ieee) do
+            t = 0:0.5:10
+            sf = subplots(2, 4; sync = false, specs = [Spec() Spec() Spec() Spec(kind = "domain"); Spec() Spec() Spec(kind = "smith") Spec()])
+            plot_scatter!(sf, t, sin.(t .+ 1); row = 1, col = 1)
+            for (k, name) in enumerate(("data", "Reference solution 2", "Reference solution 3"))
+                plot_scatter!(sf, t, 37.5k .* sin.(t .+ k); row = 1, col = 2, legend = name, xlabel = "Normalised power (a.u.)")
+            end
+            plot_pie!(sf, [3, 5, 2]; labels = ["alpha", "beta", "gamma"], row = 1, col = 4)
+            plot_scatter!(sf, t, sin.(t .+ 1) ./ 100; row = 2, col = 4, xlabel = "Normalised transmitted power averaged over angles (a.u.)")
+            plot_scatter!(sf, t, sin.(t .+ 2) ./ 50; row = 2, col = 4, legend = "exact 2")
+            secondary_xaxis!(sf, x -> 2x .+ 1, x -> (x .- 1) ./ 2; row = 1, col = 2, title = "t (s)")
+            figsize!(sf, :ieee; columns = 2)
+            title!(sf, "Sample 3"; row = 1, col = 2); title!(sf, "Sample 3"; row = 2, col = 2)
+            title!(sf, "Measured and simulated response of the resonator at room temperature and at 4 K")
+            sf
+        end,
     ]
     for build in builds
         fig = build()

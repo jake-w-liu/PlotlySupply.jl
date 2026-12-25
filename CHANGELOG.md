@@ -62,11 +62,15 @@
 - An automatic legend moves when `xrange!` or `yrange!` changes the view, and it
   lists named curves only. It also keeps off a curve drawn over a heatmap,
   contour or image, off a `vline!` or `hline!` beyond the data, and off the data
-  of an image saved at another size (`savefig(fig, file; width, height)`).
+  of an image saved at another size (`savefig(fig, file; width, height)`). It goes
+  beside the plot when a new range leaves it no free place inside.
+- `copy` and `deepcopy` of a figure keep the place that `set_legend!` gave its legend.
 - The tick labels of a short horizontal colorbar stay level where they fit, also with
   powers of ten. They had stood upright in the title of the next panel.
 - The x labels of small equal-aspect fields are level when the page has room for it,
   and turned ones no longer touch the titles below them.
+- A short linear x axis has as many numbers as fit side by side; plotly turns them by
+  30° or 90° instead. `nticks` and ticks of your own stay as they are.
 - The last x label of a cell keeps clear of the y title of a tall cell beside it.
 - The "page too small" warning also covers panels that are crowded by their
   neighbours, and it names a size that is large enough.
@@ -120,7 +124,17 @@
 - Figures with a colorbar beside a legend use up to 10 px more of the page for
   the plot.
 - `update_xaxes!`, `relayout!` and the other layout updaters keep titles and
-  room settled when they act on a window.
+  room settled when they act on a window. A window also gives back the room of a
+  title, an axis or an outside legend that is removed.
+- `relayout!(fig; title = "...")` keeps the font, the position and the room of the
+  title. In the journal styles the text was cut at the top of the page.
+- An axis label emptied with `xlabel!(fig, "")` leaves no blank line.
+- `movetraces!` puts the colorbars in the new order in a window as well, and a window
+  whose axes become equal shows the plot at the place it has in the file.
+- A `yaxis_range` written together with a new `yaxis_type` is always in the units of
+  the new type.
+- A script that ends with windows open always returns. In rare cases Julia had waited
+  for itself without end.
 - A figure shown twice in a notebook is drawn twice.
 - `react!` and `purge!` on a window accept a `Layout` built from a `Dict`.
 - An open window always shows its Julia figure. It had kept an old axis range,

@@ -1636,8 +1636,8 @@ _fin_domain(layout::Layout, key::Symbol) =
 # `:outside_bottom` legend of a single figure under :ieee drew the plot 43 px
 # shorter than estimated (vm3-05: a y title wrapped for a plot it did not have
 # ran off the page top).
-function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars; reserve = nothing)
-	base = _fin_margins_base(layout)
+function _fin_margins(layout::Layout, accs, W::Float64, H::Float64, domains, bars; reserve = nothing,
+		base = _fin_margins_base(layout))
 	pad = _fin_automargin_pad(base)
 	domain_of(key) = begin
 		haskey(domains, key) && return domains[key]
@@ -3359,6 +3359,7 @@ function _fin_fit_pass!(ctx::_FinContext, accs, restart::Bool)
 	wrote |= _fin_relayout!(ctx, layout_updates)
 	wrote |= _fin_thin_bar_ticks!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_thin_disc_ticks!(ctx, plan.Wp, plan.Hp)
+	wrote |= _fin_thin_axis_ticks!(ctx, accs, plan.Wp, plan.Hp)
 	wrote |= _fin_turn_radial_labels!(ctx, plan.Wp, plan.Hp)
 	wrote |= _fin_place_figure_annotations!(ctx, accs, W, H; margins = _fin_drawn_margins(plan))
 	return wrote, restart && (margin_changed || wrapped)
@@ -4778,8 +4779,8 @@ function _fin_turned_labels(plan, fits)
 			(entry.side === :bottom && hasproperty(entry, :flat) && !entry.item.inset) || continue
 			(_room_region_area(_cbar_trace_region(plan.p, plan.p.data[entry.item.index]).key) === xkey &&
 				!_fin_isfinite_real(get(entry.item.bar, :tickangle, nothing))) || continue
-			len = max(_room_bar_len(entry.item.bar, _room_span(plan.areas[xkey].current[1]), _room_span(fit.box)),
-				_room_min_hbar_len(plan.font, entry.item.bar, plan.Wp))
+			len = _room_bar_len(entry.item.bar, _room_span(plan.areas[xkey].current[1]), _room_span(fit.box);
+				floor = _room_min_hbar_len(plan.font, entry.item.bar, plan.Wp), wrote = _room_cbar_wrote(plan, key))
 			_fin_hbar_turned_px(layout, entry.item, len, plan.Wp, plan.Hp) == 0 || push!(turned, key)
 		end
 	end
@@ -5139,8 +5140,78 @@ end
 
 # The tick step of linear axis `axis` showing [`lo`, `hi`] over `len` px: its own, else plotly.js's.
 function _fin_tick_step(axis, lo::Float64, hi::Float64, len::Float64, vertical::Bool)
-	dtick = _cmn_mapping_get(axis, :dtick)
-	return _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) : _fin_nice_step(hi - lo, max(len, 1.0), vertical)
+	dtick, nticks = _cmn_mapping_get(axis, :dtick), _cmn_mapping_get(axis, :nticks)
+	return _fin_isfinite_real(dtick) && dtick > 0 ? Float64(dtick) :
+		_fin_isfinite_real(nticks) && nticks > 0 ? _fin_plotly_step((hi - lo) / nticks) :
+		_fin_nice_step(hi - lo, max(len, 1.0), vertical)
+end
+
+# Fewer automatic numbers on a short x axis. plotly.js divides it into five steps at least and
+# turns labels that do not fit side by side ("0, 200, ... 1000" below a panel of 100 px), where
+# fewer would stand level. The axis gets the most numbers that are level, two at least; without
+# such a count it is left to plotly.js. `layout.meta` `_FIN_AXIS_TICKS_KEY` holds the `nticks`
+# written per axis, so that ticks or an angle the user sets stay.
+const _FIN_AXIS_TICKS_KEY = Symbol("plotlysupply:axis_ticks")
+
+function _fin_automatic_ticks(layout::Layout, key::Symbol)
+	axis = get(layout.fields, key, nothing)
+	nticks = _cmn_mapping_get(axis, :nticks)
+	return (nticks === nothing || nticks == 0 || isequal(nticks, _cmn_mapping_get(_fin_meta_get(layout, _FIN_AXIS_TICKS_KEY), key))) &&
+		_cmn_mapping_get(axis, :tickmode) in (nothing, "auto") && _cmn_mapping_get(axis, :tickangle) in (nothing, "auto") &&
+		all(field -> _cmn_mapping_get(axis, field) === nothing, (:tickvals, :dtick, :ticklabelstep))
+end
+
+# `(step, nticks)` of the numbers on linear x axis `key` showing [`lo`, `hi`] over `len` px;
+# `nticks` is `nothing` where the step is plotly.js's own or the user's.
+function _fin_x_ticks(layout::Layout, key::Symbol, accs, lo::Float64, hi::Float64, len::Float64, font::Float64)
+	_fin_automatic_ticks(layout, key) ||
+		return (_fin_tick_step(get(layout.fields, key, nothing), lo, hi, len, false), nothing)
+	function level(step)
+		labels = _fin_axis_numbers(layout, key, accs, lo, hi, step, font)
+		return labels === nothing || labels.pair + _FIN_AUTO_ANGLE_GAP < step / (hi - lo) * len
+	end
+	own = _fin_nice_step(hi - lo, max(len, 1.0), false)
+	level(own) && return (own, nothing)
+	for n in 4:-1:2
+		step = _fin_plotly_step((hi - lo) / n)
+		step > own || continue
+		_fin_auto_tick_count(lo, hi, n) >= 2 || break
+		level(step) && return (step, n)
+	end
+	return (own, nothing)
+end
+
+function _fin_thin_axis_ticks!(ctx::_FinContext, accs, Wp::Float64, Hp::Float64)
+	layout = ctx.p.layout
+	record = _fin_meta_get(layout, _FIN_AXIS_TICKS_KEY)
+	updates, kept = Dict{Symbol, Any}(), Dict{Symbol, Any}()
+	automatic = Dict{Symbol, Symbol}()      # axis => root of its `matches` group
+	fewest = Dict{Symbol, Int}()            # root => the fewest numbers one of the group has room for
+	for (key, axis) in layout.fields
+		(key isa Symbol && _fin_is_axis_key(key) && startswith(String(key), "x")) || continue
+		if _fin_axis_type(layout, key) == "log" || !_fin_automatic_ticks(layout, key)
+			nticks = _cmn_mapping_get(axis, :nticks)
+			nticks !== nothing && isequal(nticks, _cmn_mapping_get(record, key)) && (updates[Symbol(key, :_nticks)] = nothing)
+			continue
+		end
+		root = automatic[key] = something(_fin_match_root_of_run(layout, key, accs), key)
+		(_cmn_mapping_get(axis, :visible) === false || _cmn_mapping_get(axis, :showticklabels) === false) && continue
+		_fin_tick_data(layout, key, accs).kind === :number || continue
+		shown = _fin_shown_range(layout, key, accs)
+		(shown !== nothing && all(isfinite, shown) && shown[2] > shown[1] && isfinite(shown[2] - shown[1])) || continue
+		len = _fin_drawn_x_len(y -> _room_span(_fin_domain(layout, y)) * Hp, layout, key, accs, _room_span(_fin_domain(layout, key)) * Wp)
+		n = _fin_x_ticks(layout, key, accs, shown..., len, _fin_mapping_font_size(axis, :tickfont, _fin_font_size(layout)))[2]
+		n === nothing || (fewest[root] = min(n, get(fewest, root, n)))
+	end
+	for (key, root) in automatic
+		n = get(fewest, root, nothing)
+		n === nothing || (kept[key] = n)
+		isequal(_cmn_mapping_get(layout.fields[key], :nticks), n) || (updates[Symbol(key, :_nticks)] = n)
+	end
+	wrote = _fin_relayout!(ctx, updates)
+	value = isempty(kept) ? nothing : kept
+	isequal(record, value) || (wrote |= _fin_meta_set!(layout, _FIN_AXIS_TICKS_KEY, value))
+	return wrote
 end
 
 # The outermost labels of log axis `axis` showing [`lo`, `hi`] (log10) over `len` px, as
@@ -5210,7 +5281,8 @@ function _fin_end_labels_px(layout::Layout, key::Symbol, accs, len::Float64)
 			room = 0.0
 			for _ in 1:2
 				found = islog ? _fin_log_end_labels(axis, lo, hi, len + room, font, faces, isx) :
-					_fin_axis_numbers(layout, key, accs, lo, hi, _fin_tick_step(axis, lo, hi, len + room, !isx), font)
+					_fin_axis_numbers(layout, key, accs, lo, hi, isx ? _fin_x_ticks(layout, key, accs, lo, hi, len + room, font)[1] :
+						_fin_tick_step(axis, lo, hi, len + room, true), font)
 				found === nothing && break
 				append!(ends, ((found.low, found.first), (1 - found.high, found.last)))
 				power |= found.power
@@ -5305,7 +5377,7 @@ function _fin_x_label_set(layout::Layout, key::Symbol, accs, len::Float64, turne
 		turned || return nothing
 		return (_fin_tick_chars(axis, lo, hi, len, true, false) * 0.6 * font, nothing, font, 0.0, 0.0, lines)
 	end
-	step = _fin_tick_step(axis, lo, hi, len, false)
+	step = _fin_x_ticks(layout, key, accs, lo, hi, len, font)[1]
 	faces = _fin_tick_faces(layout, key, accs)
 	labels = _fin_axis_numbers(layout, key, accs, lo, hi, step, font)
 	if labels === nothing
@@ -6870,6 +6942,7 @@ function _room_build(ctx::_FinContext, accs, bars, W::Float64, H::Float64, aspec
 	for pass in 1:2
 		plan = _room_new_plan(ctx, accs, bars, W, H, margins, aspect, skip)
 		compress === nothing || (plan.memo[:compress] = compress)
+		domains === nothing || (plan.memo[_ROOM_SOLVED_DOMAINS] = domains)
 		_room_collect_areas!(plan)
 		_room_set_refs!(plan)
 		_room_vacated!(plan)
@@ -7490,21 +7563,23 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 				_fin_bar_unplaced(group[1].bar) && a.current[1][2] >= 1 - 1e-9 && a.own[:right] == 0
 			anchored = _room_bar_anchored(plan, group[1], side, _room_edge(a.current, side), a.own[side],
 				_CBAR_CELL_PAD)
-			span = _room_span(a.current[2])
+			width, span = map(_room_span, _room_solved_box(plan, a))
 			lead = keep_default ? 0.02 * plan.Wp : _CBAR_CELL_PAD * plan.Wp
 			for item in group
 				key = _room_bar_key(item)
 				plan.bar_items[key] = (item = item, side = side, keep_default = keep_default,
 					flat = a.kind === :xy)
+				wrote = _room_cbar_wrote(plan, key)
+				floor = side === :right ? _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = span) :
+					_room_min_hbar_len(plan.font, item.bar, plan.Wp)
+				len = _room_bar_len(item.bar, _room_span(a.current[side === :right ? 2 : 1]), side === :right ? span : width;
+					floor, wrote)
 				px = side === :right ?
-					_fin_bar_width(layout, item, plan.Hp; len_px = _room_bar_len(item.bar, span, span) * plan.Hp) +
-					max(0.0, lead - _ROOM_GAP) :
-					_fin_hbar_depth(plan, item, max(_room_bar_len(item.bar, _room_span(a.current[1]), _room_span(a.current[1])),
-						_room_min_hbar_len(plan.font, item.bar, plan.Wp)))
+					_fin_bar_width(layout, item, plan.Hp; len_px = len * plan.Hp) + max(0.0, lead - _ROOM_GAP) :
+					_fin_hbar_depth(plan, item, len)
 				_request_room!(plan, area_key, side, px; owner = :colorbar, key = key, order = 10,
 					anchored = anchored, margin_pushed = !_fin_bar_end_math_title(layout, item))
 				if side === :right
-					len = max(_room_bar_len(item.bar, span, span), _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = span))
 					_room_request_vbar_title!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 					_room_request_vbar_title_below!(plan, item, (area_key,), key, (span - len) / 2 * plan.Hp)
 				end
@@ -7530,15 +7605,16 @@ function _room_requests!(plan::_RoomPlan, ::Val{:colorbar})
 				anchored = entry.anchored, margin_pushed = !_fin_bar_end_math_title(plan.layout, item))
 		end
 		if entry.side === :right
-			top = maximum(plan.areas[k].current[2][2] for k in entry.areas)
-			bottom = minimum(plan.areas[k].current[2][1] for k in entry.areas)
+			ends(k) = _room_solved_box(plan, plan.areas[k])[2]
+			top = maximum(k -> ends(k)[2], entry.areas)
+			bottom = minimum(k -> ends(k)[1], entry.areas)
 			extent = top - bottom
 			len = max(entry.ratio * extent, _room_min_bar_len(plan.font, item.bar, plan.Hp; cap = extent))
 			_room_request_vbar_title!(plan, item,
-				[k for k in entry.areas if abs(plan.areas[k].current[2][2] - top) <= 1e-9], key,
+				[k for k in entry.areas if abs(ends(k)[2] - top) <= 1e-9], key,
 				(extent - len) / 2 * plan.Hp)
 			_room_request_vbar_title_below!(plan, item,
-				[k for k in entry.areas if abs(plan.areas[k].current[2][1] - bottom) <= 1e-9], key,
+				[k for k in entry.areas if abs(ends(k)[1] - bottom) <= 1e-9], key,
 				(extent - len) / 2 * plan.Hp)
 		end
 	end
@@ -7700,6 +7776,8 @@ function _room_coloraxis_entry(plan::_RoomPlan, item::_FinBar)
 	rec = get(_room_cbar_record(plan), something(item.coloraxis, _room_bar_key(item)), nothing)
 	len_now = _cbar_real(item.bar, :len, nothing)
 	(rec !== nothing && len_now !== nothing && isapprox(len_now, rec[2]; atol = 1e-9)) && (ratio = rec[1])
+	spans = [_room_solved_box(plan, plan.areas[k])[along] for k in areas]
+	solved = maximum(last, spans) - minimum(first, spans)
 	pad = length(regions) == 1 ? _CBAR_CELL_PAD : _CBAR_SHARED_PAD
 	anchored = _room_bar_anchored(plan, item, side, edge, own, pad)
 	if side === :right
@@ -7715,10 +7793,10 @@ function _room_coloraxis_entry(plan::_RoomPlan, item::_FinBar)
 			pad = other
 		end
 		keep_default && (pad = 0.02)
-		px = _fin_bar_width(plan.layout, item, plan.Hp; len_px = ratio * extent * plan.Hp) +
+		px = _fin_bar_width(plan.layout, item, plan.Hp; len_px = ratio * solved * plan.Hp) +
 			max(0.0, pad * plan.Wp - _ROOM_GAP)
 	else
-		px = _fin_hbar_depth(plan, item, max(ratio * extent, _room_min_hbar_len(plan.font, item.bar, plan.Wp)))
+		px = _fin_hbar_depth(plan, item, max(ratio * solved, _room_min_hbar_len(plan.font, item.bar, plan.Wp)))
 	end
 	return (item = item, side = side, areas = areas, edge_areas = edge_areas, pad = pad, ratio = ratio, px = px,
 		anchored = anchored, keep_default = keep_default, grid_bottom = grid_bottom)
@@ -8073,23 +8151,22 @@ end
 # longer than its axis. The other decorations on that side leave more room than that.
 # The provider places nothing.
 function _room_requests!(plan, ::Val{:end_labels})
-	cells = [plan.areas[k] for k in plan.area_order if plan.areas[k].kind === :xy && plan.areas[k].grid]
+	cells = [(a, _room_solved_box(plan, a)) for a in (plan.areas[k] for k in plan.area_order) if a.kind === :xy && a.grid]
 	layout = plan.layout
-	for a in cells
+	for (a, box) in cells
 		(a.own[:right] == 0 && !any(q -> q.area === a.key && q.side === :right, plan.requests)) || continue
-		after = [b for b in cells if b.current[1][1] >= a.current[1][2] - 1e-9]
-		isempty(after) && continue
-		stop = minimum(b -> b.current[1][2], after)
-		filter!(b -> b.current[1][1] < stop && b.own[:left] > 0, after)
+		stop = minimum(((_, other),) -> other[1][1] >= box[1][2] - 1e-9 ? other[1][2] : Inf, cells)
+		isfinite(stop) || continue
+		after = [(b, other[2]) for (b, other) in cells if box[1][2] - 1e-9 <= other[1][1] < stop && b.own[:left] > 0]
 		over = _fin_axis_ref(a.key)
 		px = 0.0
 		for key in [a.key; [entry[1] for entry in _room_overlays(plan) if entry[2] == 'x' && entry[3] == over]]
 			axis = layout.fields[key]
 			top = _fin_string(_cmn_mapping_get(axis, :side)) == "top"
 			depth = (_fin_tick_len(axis) + 1.4 * _fin_mapping_font_size(axis, :tickfont, plan.font)) / plan.Hp
-			row = top ? (a.current[2][2], a.current[2][2] + depth) : (a.current[2][1] - depth, a.current[2][1])
-			any(b -> _room_y_decoration_passes(plan, b, row), after) || continue
-			len = _fin_drawn_x_len(_ -> _room_span(a.current[2]) * plan.Hp, layout, key, plan.accs, _room_span(a.current[1]) * plan.Wp)
+			row = top ? (box[2][2], box[2][2] + depth) : (box[2][1] - depth, box[2][1])
+			any(((b, span),) -> _room_y_decoration_passes(plan, b, span, row), after) || continue
+			len = _fin_drawn_x_len(_ -> _room_span(box[2]) * plan.Hp, layout, key, plan.accs, _room_span(box[1]) * plan.Wp)
 			px = max(px, _fin_end_labels_px(layout, key, plan.accs, len)[2])
 		end
 		px > 0 && _request_room!(plan, a.key, :right, px; owner = :end_labels, key = String(a.key), order = 95)
@@ -8097,11 +8174,22 @@ function _room_requests!(plan, ::Val{:end_labels})
 	return nothing
 end
 
-# Whether the y title of cell `b`, or its tick labels without one, reach into the paper heights `row`.
-function _room_y_decoration_passes(plan, b::_RoomArea, row::NTuple{2, Float64})
+# The plot box of cell `a` in the last solve (`_fin_plan_settle`), else as drawn. A request that
+# depends on the place or the size of the cells reads this: measured on the drawn domains, the
+# layout differed between the call that moved the cells and the next one.
+const _ROOM_SOLVED_DOMAINS = :solved_domains
+
+function _room_solved_box(plan, a::_RoomArea)::_RoomBox
+	domains = get(plan.memo, _ROOM_SOLVED_DOMAINS, nothing)::Union{Nothing, Dict{Symbol, NTuple{2, Float64}}}
+	return domains !== nothing && haskey(domains, a.key) ? (domains[a.key], domains[a.ykey]) : a.current
+end
+
+# Whether the y title of cell `b` of height `span`, or its tick labels without one, reach into
+# the paper heights `row`.
+function _room_y_decoration_passes(plan, b::_RoomArea, span::NTuple{2, Float64}, row::NTuple{2, Float64})
 	axis = get(plan.layout.fields, b.ykey, nothing)
 	title = _fin_title_text(axis)
-	low, high = b.current[2]
+	low, high = span
 	if !isempty(title)
 		size = _fin_mapping_font_size(_cmn_mapping_get(axis, :title), :font, plan.font)
 		half = _text_extent(title, size)[1] / 2 / plan.Hp
@@ -8624,6 +8712,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	keyed |= _fin_upgrade_retired!(ctx)
 	keyed |= _fin_bar_slots!(ctx)
 	keyed |= _fin_bin_slots!(ctx)
+	keyed |= _fin_drop_empty_titles!(ctx)
 	records = _fin_owned_meta_snapshot(p.layout)
 	hosts_written = ctx.sf !== nothing && _fin_sync_inset_hosts!(p.layout, ctx.insets)
 	updates = _fin_geo_scope_updates!(Dict{Symbol, Any}(), p.layout)
@@ -8659,6 +8748,7 @@ function _fin_run_scoped!(fig, live, size, clone_readonly::Bool, strict::Bool = 
 	rounds = 0
 	for _ in 1:_FIN_FIT_ROUNDS
 		rounds += 1
+		rounds > 1 && _lt_forget_moved_reference!(ctx)
 		fitted = _fin_fit!(ctx, accs)
 		refit = false
 		if fitted
@@ -8714,6 +8804,19 @@ function _fin_symbol_keys!(layout::Layout)
 		changed = true
 	end
 	return changed
+end
+
+# The text of an axis title emptied by `xlabel!(fig, "")` is removed: plotly.js draws
+# nothing for "", but keeps the line it would take. (A template's text stays hidden by it.)
+function _fin_drop_empty_titles!(ctx::_FinContext)
+	updates = Dict{Symbol, Any}()
+	for (key, axis) in ctx.p.layout.fields
+		(_fin_is_axis_key(key) && _cmn_mapping_get(_cmn_mapping_get(axis, :title), :text) == "") || continue
+		base = Symbol(rstrip(isdigit, String(key)))
+		_legend_template_layout_value(ctx.p, (base, :title, :text)) === nothing &&
+			(updates[Symbol(key, :_title_text)] = nothing)
+	end
+	return _fin_relayout!(ctx, updates)
 end
 
 _fin_has_string_keys(x) = false
