@@ -98,16 +98,14 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # Text is measured without the renderer, from advance widths measured in it
-# (D19). In the export window (Electron's Chromium, plotly.js 2.35.2, MathJax
-# 2.7.9) every character of `_TEXT_ADVANCE_CHARS` was measured, for each
-# family below, with canvas `measureText` at 100 px, regular and bold (the
-# shaping SVG <text> gets), with the family's CSS x-height (the `ex` MathJax
-# sizes math by); and for the Latin-Modern and STIX-Web MathJax fonts, the
-# width (math em) of the SVG box MathJax draws for each math token, with the
-# spacing TeX puts around it between two ordinary letters; and the pair
+# (D19). In the export window (Electron's Chromium) every character of
+# `_TEXT_ADVANCE_CHARS` was measured, for each family below, with canvas
+# `measureText` at 100 px, regular and bold (the shaping SVG <text> gets),
+# with the family's CSS x-height (the `ex` MathJax sizes math by) and the pair
 # adjustment (kerning, ligatures) of every pair of printable ASCII characters
 # and typographic quotes and dashes, width("ab") - width("a") - width("b").
-# Values are rounded up to 1/1000 em to leave room for the drawn text.
+# Values are rounded up to 1/1000 em to leave room for the drawn text. Math is
+# set by mathbox.jl.
 
 # Metrics of one font family: its CSS x-height (em), the advance (em) of each
 # character of `_TEXT_ADVANCE_CHARS`, regular and bold, how far its ink
@@ -192,40 +190,6 @@ function _text_family_max(name::String, families)
 		elementwise(:ink_left), elementwise(:ink_right), elementwise(:ink_left_bold), elementwise(:ink_right_bold),
 		pairs(:kern), pairs(:kern_bold),
 		maximum(f.fallback for f in families), maximum(f.fallback_bold for f in families),
-	)
-end
-
-# Metrics of one MathJax SVG font, in math em: math-mode letters and digits
-# (`italic`), text-mode characters (`roman`, `\text{…}` without
-# `inherit_text_font`, and `\mathrm`), math-mode punctuation and operators
-# with their spacing between two letters (`ops`), named commands (`commands`,
-# symbols with their spacing), the text-mode space and the radical sign.
-struct _TextMathMetrics
-	name::String
-	italic::Dict{Char, Float64}
-	roman::Dict{Char, Float64}
-	ops::Dict{Char, Float64}
-	commands::Dict{String, Float64}
-	space::Float64
-	radical::Float64
-end
-
-function _text_math_metrics(name::String; italic, roman, ops, commands, space::Integer, radical::Integer)
-	table(chars, values) = (length(chars) == length(values) ||
-		error("math metrics of $(name): $(length(values)) values for $(length(chars)) entries");
-		Dict(zip(chars, values ./ 1000)))
-	return _TextMathMetrics(
-		name, table(collect(italic[1]), italic[2]), table(collect(roman[1]), roman[2]),
-		table(collect(ops[1]), ops[2]), table(String.(commands[1]), commands[2]),
-		space / 1000, radical / 1000,
-	)
-end
-
-function _text_math_max(name::String, a::_TextMathMetrics, b::_TextMathMetrics)
-	merged(x, y) = mergewith(max, x, y)
-	return _TextMathMetrics(
-		name, merged(a.italic, b.italic), merged(a.roman, b.roman), merged(a.ops, b.ops),
-		merged(a.commands, b.commands), max(a.space, b.space), max(a.radical, b.radical),
 	)
 end
 
@@ -645,102 +609,6 @@ const _TEXT_FAMILY_MONOSPACE = _text_family_metrics("monospace", 0.5468,
 		],
 	),
 )
-const _TEXT_MATH_LATIN_MODERN = _text_math_metrics("Latin-Modern";
-	italic = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", Int16[
-		530, 430, 434, 521, 467, 553, 478, 577, 346, 414, 522, 299, 879, 601, 486, 507, 453, 452, 470,
-		362, 573, 486, 717, 573, 491, 468, 751, 760, 761, 829, 764, 749, 787, 882, 498, 634, 890, 682,
-		1045, 882, 764, 755, 792, 760, 646, 705, 761, 770, 1049, 852, 763, 724, 501, 501, 501, 501, 501,
-		501, 501, 501, 501, 501,
-	]),
-	roman = ("!\"\$'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]`abcdefghijklmnopqrstuvwxyz{|}", Int16[
-		279, 375, 501, 279, 390, 390, 501, 779, 279, 334, 279, 501, 501, 501, 501, 501, 501, 501, 501,
-		501, 501, 501, 279, 279, 779, 779, 779, 473, 779, 751, 709, 723, 765, 682, 654, 786, 751, 362,
-		515, 779, 626, 918, 751, 779, 682, 779, 737, 557, 723, 751, 751, 1029, 751, 751, 612, 279, 279,
-		501, 501, 557, 445, 557, 445, 312, 501, 557, 279, 311, 529, 279, 834, 557, 501, 557, 529, 393,
-		395, 390, 557, 529, 723, 529, 529, 445, 501, 279, 501,
-	]),
-	ops = ("+-=<>*/,.;:!?'()[]|", Int16[1223, 1223, 1334, 1334, 1334, 945, 501, 446, 446, 446, 834, 278, 473, 388, 390, 390, 278, 278, 278]),
-	commands = (
-		split("""
-		alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi
-		varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi
-		Pi Sigma Upsilon Phi Psi Omega infty partial nabla hbar ell imath jmath aleph emptyset varnothing
-		Re Im wp prime angle triangle cdot times pm mp div ast star circ bullet otimes oplus odot wedge
-		vee cup cap setminus leq geq le ge neq ne approx sim simeq equiv propto ll gg perp parallel mid in
-		notin ni subset supset subseteq supseteq cong doteq models to rightarrow leftarrow Rightarrow
-		Leftarrow leftrightarrow Leftrightarrow longrightarrow Longrightarrow longleftarrow Longleftarrow
-		longleftrightarrow Longleftrightarrow mapsto longmapsto uparrow downarrow Uparrow Downarrow
-		nearrow searrow hookrightarrow ldots cdots dots vdots ddots langle rangle lfloor rfloor lceil
-		rceil vert Vert backslash sum prod int iint oint coprod bigcup bigcap bigoplus bigotimes sin cos
-		tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp max min sup inf lim det arg dim
-		ker deg gcd Pr quad qquad enspace thinspace checkmark dagger ddagger S
-		"""),
-		Int16[
-			641, 575, 544, 453, 407, 467, 475, 498, 470, 592, 355, 577, 584, 604, 525, 447, 571, 829, 518,
-			518, 572, 410, 512, 541, 597, 655, 627, 652, 623, 626, 834, 779, 695, 668, 751, 723, 779, 723,
-			779, 723, 1001, 587, 834, 577, 418, 279, 347, 612, 501, 501, 829, 555, 637, 408, 779, 969, 723,
-			1223, 1223, 1223, 1223, 945, 945, 857, 945, 1223, 1223, 1223, 1112, 1112, 1112, 1112, 1013, 1334,
-			1334, 1334, 1334, 1334, 1334, 1329, 1329, 1334, 1334, 1334, 1556, 1556, 1334, 1056, 834, 1223,
-			1223, 1223, 1334, 1334, 1334, 1334, 1334, 1334, 1168, 1556, 1556, 1556, 1556, 1556, 1556, 1556,
-			2019, 2013, 2019, 2013, 1998, 2090, 1533, 1999, 1056, 1056, 1167, 1167, 1556, 1556, 1553, 1171,
-			1110, 1171, 219, 947, 390, 390, 445, 445, 445, 445, 279, 399, 569, 1390, 1278, 999, 1369, 999,
-			1278, 1167, 1167, 1445, 1445, 1563, 1673, 1780, 1668, 1617, 1617, 2900, 3010, 3117, 2119, 2229,
-			2336, 1613, 1168, 1112, 1863, 2196, 2002, 1841, 1475, 1724, 1724, 1727, 2002, 1699, 1835, 1835,
-			1407, 1001, 2000, 500, 167, 834, 889, 889, 445,
-		],
-	),
-	space = 332,
-	radical = 834,
-)
-const _TEXT_MATH_STIX = _text_math_metrics("STIX-Web";
-	italic = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", Int16[
-		503, 471, 416, 533, 446, 616, 493, 514, 312, 391, 543, 319, 711, 498, 459, 493, 464, 409, 441,
-		314, 475, 507, 776, 551, 497, 500, 718, 697, 712, 791, 735, 724, 735, 924, 531, 621, 803, 709,
-		1056, 902, 733, 705, 782, 741, 681, 671, 776, 761, 1102, 811, 696, 803, 501, 501, 501, 501, 501,
-		501, 501, 501, 501, 501,
-	]),
-	roman = ("!\"\$'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]`abcdefghijklmnopqrstuvwxyz{|}", Int16[
-		334, 409, 501, 181, 334, 334, 501, 686, 251, 334, 251, 281, 501, 501, 501, 501, 501, 501, 501,
-		501, 501, 501, 279, 279, 686, 686, 686, 445, 922, 723, 668, 668, 723, 612, 557, 723, 723, 334,
-		375, 723, 612, 890, 723, 723, 558, 723, 668, 557, 612, 723, 723, 945, 723, 723, 613, 334, 334,
-		334, 445, 501, 445, 501, 445, 339, 501, 501, 279, 286, 501, 279, 779, 501, 501, 501, 501, 334,
-		390, 279, 501, 501, 723, 501, 501, 445, 481, 321, 481,
-	]),
-	ops = ("+-=<>*/,.;:!?'()[]|", Int16[1131, 1131, 1242, 1242, 1242, 968, 279, 418, 418, 446, 834, 334, 445, 341, 334, 334, 334, 334, 321]),
-	commands = (
-		split("""
-		alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi
-		varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi
-		Pi Sigma Upsilon Phi Psi Omega infty partial nabla hbar ell imath jmath aleph emptyset varnothing
-		Re Im wp prime angle triangle cdot times pm mp div ast star circ bullet otimes oplus odot wedge
-		vee cup cap setminus leq geq le ge neq ne approx sim simeq equiv propto ll gg perp parallel mid in
-		notin ni subset supset subseteq supseteq cong doteq models to rightarrow leftarrow Rightarrow
-		Leftarrow leftrightarrow Leftrightarrow longrightarrow Longrightarrow longleftarrow Longleftarrow
-		longleftrightarrow Longleftrightarrow mapsto longmapsto uparrow downarrow Uparrow Downarrow
-		nearrow searrow hookrightarrow ldots cdots dots vdots ddots langle rangle lfloor rfloor lceil
-		rceil vert Vert backslash sum prod int iint oint coprod bigcup bigcap bigoplus bigotimes sin cos
-		tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp max min sup inf lim det arg dim
-		ker deg gcd Pr quad qquad enspace thinspace checkmark dagger ddagger S
-		"""),
-		Int16[
-			530, 519, 459, 464, 431, 485, 481, 461, 485, 555, 268, 550, 542, 580, 463, 444, 569, 867, 503,
-			510, 548, 465, 473, 461, 646, 667, 646, 712, 682, 588, 723, 723, 703, 644, 723, 625, 723, 764,
-			747, 745, 927, 472, 732, 580, 580, 279, 403, 683, 763, 524, 875, 763, 827, 341, 686, 1146, 731,
-			1085, 1131, 1131, 1010, 968, 1145, 796, 796, 1287, 1287, 1207, 1065, 1065, 1065, 1065, 968, 1242,
-			1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1490, 1490, 1242, 1079, 822, 1242,
-			1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1242, 1482, 1482, 1482, 1482, 1482, 1482, 1482,
-			2130, 2130, 2130, 2130, 2130, 2130, 1482, 2130, 1068, 1068, 1242, 1242, 1482, 1482, 1482, 1334,
-			1260, 1334, 512, 1260, 401, 401, 470, 470, 470, 470, 321, 524, 524, 1248, 1334, 973, 1215, 973,
-			1334, 1258, 1258, 1460, 1460, 1502, 1668, 1557, 1557, 1612, 1612, 2725, 2890, 2779, 2003, 2168,
-			2058, 1613, 1113, 1113, 1779, 2057, 1891, 1724, 1446, 1669, 1557, 1612, 1891, 1612, 1779, 1779,
-			1225, 1001, 2000, 500, 167, 865, 945, 945, 501,
-		],
-	),
-	space = 250,
-	radical = 929,
-)
-const _TEXT_MATH_DEFAULT = _text_math_max("default", _TEXT_MATH_LATIN_MODERN, _TEXT_MATH_STIX)
-
 # Family names (lower case) with a table. Liberation, Tinos/Arimo/Cousine
 # and the URW Nimbus faces are the metric-compatible substitutes Linux
 # systems draw for Times New Roman, Arial, Courier New, Times and Helvetica
@@ -921,7 +789,7 @@ _text_run_break!(box::_TextRunBox) = (box.prev_scale = -1.0; box)
 const _TEXT_GLYPH_ROUNDING_PX = 1 / 64
 
 # Character an HTML entity (`amp`, `#38`, `#x26`) stands for as plotly.js
-# 2.35.2 decodes it in SVG text (svg_text_utils convertEntities,
+# decodes it in SVG text (svg_text_utils convertEntities,
 # /&(#\d+|#x[\da-fA-F]+|[a-z]+);/): the named entities of
 # `_MATHTEXT_ENTITIES` and decimal or `#x` hexadecimal code points up to
 # U+10FFFF; `nothing` for any other name, which plotly draws as written
@@ -942,7 +810,7 @@ function _text_entity_char(name::AbstractString)
 	return c == '\u00a0' ? ' ' : c
 end
 
-# The tags plotly.js 2.35.2 styles in SVG text (svg_text_utils TAG_STYLES, in
+# The tags plotly.js styles in SVG text (svg_text_utils TAG_STYLES, in
 # `_MATHTEXT_HTML_TAGS` with `br`): `sup`/`sub` at 70 % of the size, `b`
 # bold, `i` italic, `em` italic and bold, and `s`, `u`, `a`, `span` without a
 # change of size or weight. A tag is a `<…>` holding no other `<` or `>`
@@ -1031,604 +899,16 @@ _text_plain_em(s::AbstractString) =
 	maximum(m -> _text_plain_em(s, m), _text_family_candidates(_text_scope_family()))
 
 # plotly.js lays plain text out at 1.3 em per line (svg_text_utils
-# LINE_SPACING). A MathJax row with scripts or parentheses is ~1.2 em tall
-# (array rows are spaced 1.2 em apart), one with a fraction, root or stacked
-# operator up to ~1.9 em.
+# LINE_SPACING). A math label is drawn on the baseline of a plain one and is as
+# tall, unless its formula reaches higher or lower (`_TYPESET_MATH_JS`): a line
+# is drawn 0.89 to 1.0 em above and 0.21 to 0.24 em below its baseline.
 const _TEXT_PLAIN_LINE_EM = 1.3
-const _TEXT_MATH_ROW_EM = 1.3
-const _TEXT_MATH_TALL_ROW_EM = 1.9
-# Rows taller than that (tm-extent-under, drawn at 12 px under :default and
-# :ieee): a display-style big operator with limits (\int_0^1 2.58 em,
-# \sum_{i=1}^{n} 2.67 em, \prod_{k=1}^{N} 2.87 em, \oint_C 2.37 em), a
-# display integral without limits (2.32 em), and a brace with its label
-# (\underbrace{abcdefgh}_{n} 2.15 em; the brace deepens with its width),
-# a display-style fraction ($$\frac{a}{b}$$ 1.94 em).
-const _TEXT_DISPLAY_LIMITS_ROW_EM = 2.9
-const _TEXT_DISPLAY_FRACTION_ROW_EM = 2.0
-const _TEXT_DISPLAY_INTEGRAL_ROW_EM = 2.35
-const _TEXT_BRACE_LABEL_ROW_EM = 2.2
-# A brace is at least 1.03 em wide (\underbrace{x}_{n} drew 12.4 px at
-# 12 px) and reaches past its content (\underbrace{abc}_{n} drew 18.7 px
-# around an estimated 17.4 px: 0.11 em, rounded up so the estimate errs
-# large).
-const _TEXT_BRACE_MIN_EM = 1.05
-const _TEXT_BRACE_EXTRA_EM = 0.15
+const _TEXT_LINE_ABOVE_EM = 1.0
+const _TEXT_LINE_BELOW_EM = 0.25
 # Script size relative to its base: plotly.js <sub>/<sup> (70 %).
 const _TEXT_SCRIPT_SCALE = 0.7
 # plotly.js line break (svg_text_utils BR_TAG_ALL, applied to `<…>` tokens).
 const _TEXT_BR_TAG = r"<br(\s+[^<>]*)?>"i
-
-# ── MathJax ──────────────────────────────────────────────────────────────────
-# MathJax 2 sizes math so that its x-height (TeX x_height, 0.430554 em) is the
-# ex of the <div> plotly.js typesets in: the label's family under
-# `inherit_text_font` (the page sets it, `_MATHJAX_PAGE_EXTENSIONS_JS`), else
-# the page's default font (Chromium: Times, `_TEXT_FAMILY_TIMES`).
-const _TEXT_MATH_X_HEIGHT = 0.430554
-# Style levels: display, text, script, scriptscript (MathJax 2
-# scriptsizemultiplier 0.71, scriptminsize lifted by the page).
-const _TEXT_LEVEL_SCALE = (1.0, 1.0, 0.7071, 0.5)
-# Space after a script (scriptspace 0.05 em) and the italic correction
-# MathJax adds before it (measured: x^2, x_2, x_{aa}^{aa}).
-const _TEXT_SCRIPT_EXTRA_EM = 0.1
-# A fraction or binomial: the null delimiters and the rule overhang
-# (measured: \frac{a}{a} 0.734 em at text size, 0.889 em in display).
-const _TEXT_FRACTION_EXTRA_EM = 0.36
-# A \left/\right or \big delimiter (measured 0.39 to 0.42 em around rows of
-# one line).
-const _TEXT_DELIMITER_EM = 0.45
-const _TEXT_BIG_DELIMITER_EM = 0.6
-const _TEXT_NULL_DELIMITER_EM = 0.12
-# \mathbf over \mathrm (measured 5.594 / 5.004).
-const _TEXT_MATH_BOLD = 1.12
-# A large operator in display style over text style (\sum 1.444 / 1.056).
-const _TEXT_DISPLAY_OPERATOR = 1.4
-# A character the math font has no glyph for (CJK, most symbols): MathJax
-# draws it as text at the label's size (CJK measured 1.1 em of the label).
-const _TEXT_MATH_FOREIGN_EM = 1.1
-# A math-mode character or command without a measured width; arrows named by
-# a command the table does not list (`\Longleftrightarrow`-like when "long").
-const _TEXT_MATH_UNKNOWN_EM = 1.0
-const _TEXT_MATH_ARROW_EM = 1.56
-const _TEXT_MATH_LONG_ARROW_EM = 2.13
-# A literal that MathJax prints from its text font (`\%`, `\#`, `\&`, `\_`):
-# the widest of them, 0.834 em.
-const _TEXT_MATH_ESCAPED_EM = 0.834
-# Spacing on both sides of a binary/relation command, an operator name
-# (`\sin`) beside a letter, the gap between array columns.
-const _TEXT_MATH_OPERATOR_SPACE_EM = 0.333
-const _TEXT_ARRAY_COLUMN_GAP_EM = 1.0
-# The brace of `cases`, two delimiters of a matrix environment.
-const _TEXT_CASES_BRACE_EM = 0.9
-
-# MathJax 2 size switches (relative to \normalsize; MathJax 2 has no
-# \footnotesize, kept at LaTeX's 0.8 for labels written by hand).
-const _TEXT_TEX_SIZES = Dict(
-	"tiny" => 0.5, "Tiny" => 0.6, "scriptsize" => 0.7, "footnotesize" => 0.8, "small" => 0.85,
-	"normalsize" => 1.0, "large" => 1.2, "Large" => 1.44, "LARGE" => 1.73,
-	"huge" => 2.07, "Huge" => 2.49,
-)
-# Style switches: the level the rest of the group is set at.
-const _TEXT_TEX_STYLES = Dict("displaystyle" => 0, "textstyle" => 1, "scriptstyle" => 2, "scriptscriptstyle" => 3)
-# Commands whose single argument is set in text mode (literal characters).
-const _TEXT_TEX_TEXT_MODE = Set([
-	"text", "textbf", "textit", "textrm", "textsf", "texttt", "textup", "textnormal", "emph", "mbox", "hbox",
-])
-const _TEXT_TEX_TEXT_BOLD = Set(["textbf"])
-# Commands whose argument is set in a math alphabet.
-const _TEXT_TEX_ALPHABETS = Dict(
-	"mathrm" => :mathrm, "mathsf" => :mathrm, "mathtt" => :mathrm, "mathup" => :mathrm,
-	"operatorname" => :mathrm, "mathbf" => :mathbf, "boldsymbol" => :mathbf, "bm" => :mathbf,
-	"pmb" => :mathbf, "mathcal" => :mathbf, "mathscr" => :mathbf, "mathfrak" => :mathbf,
-	"mathbb" => :mathbf, "mathit" => :math, "mathnormal" => :math,
-)
-# Commands whose argument keeps its width (accents, over/underlines, class
-# changes, colour boxes).
-const _TEXT_TEX_WRAPPERS = Set([
-	"hat", "bar", "vec", "tilde", "dot", "ddot", "dddot", "check", "breve", "acute", "grave",
-	"widehat", "widetilde", "overline", "underline", "mathring", "overrightarrow",
-	"overleftarrow", "mathord", "mathopen", "mathclose", "mathpunct", "mathinner", "boxed",
-	"phantom", "hphantom", "smash", "cancel", "bcancel", "xcancel",
-])
-# Two-argument constructs drawn one above the other.
-const _TEXT_TEX_FRACTIONS = Dict(
-	"frac" => :auto, "cfrac" => :auto, "binom" => :auto, "genfrac" => :auto,
-	"dfrac" => :display, "dbinom" => :display, "tfrac" => :text, "tbinom" => :text,
-)
-const _TEXT_TEX_STACKED = Set(["overset", "underset", "stackrel"])
-const _TEXT_TEX_BIG_OPERATORS = Set([
-	"sum", "prod", "int", "iint", "iiint", "oint", "coprod", "bigcup", "bigcap", "bigoplus",
-	"bigotimes", "bigodot", "biguplus", "bigvee", "bigwedge", "bigsqcup",
-])
-const _TEXT_TEX_DELIMITER_SIZES = Set([
-	"big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
-	"bigm", "Bigm", "biggm", "Biggm",
-])
-# Explicit spaces (em).
-const _TEXT_TEX_SPACES = Dict(
-	"quad" => 1.0, "qquad" => 2.0, "enspace" => 0.5, "thinspace" => 0.17, "enskip" => 0.5,
-	"," => 0.17, ":" => 0.22, ">" => 0.22, ";" => 0.28, "!" => -0.17, " " => 0.333,
-	"negthinspace" => -0.17, "medspace" => 0.22, "thickspace" => 0.28,
-)
-# Commands drawn as nothing.
-const _TEXT_TEX_INVISIBLE = Set(["limits", "nolimits", "displaylimits", "label", "nonumber", "notag", "hline", "vphantom", "strut", "relax"])
-
-# TeX parser state: the characters and read position, the math font, the
-# label's text family when text runs are drawn in it (`inherit_text_font`),
-# the math em per px of font size `k`, and the style level (0 display,
-# 1 text, 2 script, 3 scriptscript).
-mutable struct _TextTeX
-	chars::Vector{Char}
-	pos::Int
-	math::_TextMathMetrics
-	text::Union{Nothing, _TextFamilyMetrics}
-	k::Float64
-	level::Int
-	# The tallest row height (em) a token of the current row asked for beyond
-	# the tall/plain rows (_TEXT_DISPLAY_LIMITS_ROW_EM and the like); 0 if none.
-	height::Float64
-end
-
-_TextTeX(chars::Vector{Char}, pos::Int, math::_TextMathMetrics, text::Union{Nothing, _TextFamilyMetrics}, k::Float64, level::Int) =
-	_TextTeX(chars, pos, math, text, k, level, 0.0)
-_TextTeX(chars::Vector{Char}, pos::Int) = _TextTeX(chars, pos, _TEXT_MATH_LATIN_MODERN, nothing, 1.0, 1)
-
-_text_tex_peek(t::_TextTeX) = t.pos <= length(t.chars) ? t.chars[t.pos] : nothing
-_text_tex_scale(t::_TextTeX) = _TEXT_LEVEL_SCALE[t.level + 1]
-
-function _text_tex_skip_spaces!(t::_TextTeX)
-	while (c = _text_tex_peek(t)) !== nothing && isspace(c)
-		t.pos += 1
-	end
-	return nothing
-end
-
-# Read a command name after a backslash (letters, or one non-letter).
-function _text_tex_command!(t::_TextTeX)
-	t.pos += 1  # the backslash
-	start = t.pos
-	while t.pos <= length(t.chars) && isletter(t.chars[t.pos])
-		t.pos += 1
-	end
-	if t.pos == start
-		t.pos > length(t.chars) && return ""
-		t.pos += 1
-		return string(t.chars[start])
-	end
-	return String(t.chars[start:(t.pos - 1)])
-end
-
-# A `{…}` group read and thrown away (colour names, column specs); returns
-# its content.
-function _text_tex_skip_group!(t::_TextTeX)
-	_text_tex_skip_spaces!(t)
-	_text_tex_peek(t) == '{' || return ""
-	start = t.pos + 1
-	depth = 0
-	while (c = _text_tex_peek(t)) !== nothing
-		t.pos += 1
-		if c == '\\'
-			t.pos += 1
-		elseif c == '{'
-			depth += 1
-		elseif c == '}'
-			depth -= 1
-			depth == 0 && return String(t.chars[start:(t.pos - 2)])
-		end
-	end
-	return String(t.chars[start:end])
-end
-
-# Width (math em, at the base size) of one text-mode character.
-function _text_tex_text_char(t::_TextTeX, c::Char, bold::Bool)
-	if t.text !== nothing
-		# Drawn in the label's family at the label's size: em of the label.
-		return _text_family_advance(t.text, c, bold) / t.k
-	end
-	c == ' ' && return t.math.space
-	w = get(t.math.roman, c, nothing)
-	w !== nothing && return bold ? _TEXT_MATH_BOLD * w : w
-	c in "#%&_^~\\" && return _TEXT_MATH_ESCAPED_EM
-	return _text_tex_foreign_char(t, c)
-end
-
-function _text_tex_foreign_char(t::_TextTeX, c::Char)
-	textwidth(c) == 0 && !isspace(c) && return 0.0
-	return _TEXT_MATH_FOREIGN_EM / t.k
-end
-
-# Width of one math-mode character in alphabet `mode`.
-function _text_tex_math_char(t::_TextTeX, c::Char, mode::Symbol)
-	isspace(c) && return 0.0  # TeX ignores spaces in math mode
-	m = t.math
-	if mode !== :math && (isletter(c) || isdigit(c))
-		w = get(m.roman, c, nothing)
-		w !== nothing && return mode === :mathbf ? _TEXT_MATH_BOLD * w : w
-	end
-	w = get(m.italic, c, nothing)
-	w === nothing || return w
-	w = get(m.ops, c, nothing)
-	w === nothing || return w
-	w = get(m.roman, c, nothing)
-	w === nothing || return w
-	c in "#%&_^~\\" && return _TEXT_MATH_ESCAPED_EM
-	return _text_tex_foreign_char(t, c)
-end
-
-# The argument of a text-mode command: MathJax prints it literally (`\$`,
-# `\{`, `\}` and `\\` stand for the character; inner braces are printed).
-function _text_tex_text_argument!(t::_TextTeX, bold::Bool)
-	s = _text_tex_scale(t)
-	_text_tex_skip_spaces!(t)
-	c = _text_tex_peek(t)
-	c === nothing && return 0.0
-	if c != '{'
-		t.pos += 1
-		return s * _text_tex_text_char(t, c, bold)
-	end
-	t.pos += 1
-	depth = 1
-	run = Char[]
-	while (c = _text_tex_peek(t)) !== nothing
-		t.pos += 1
-		if c == '}'
-			depth -= 1
-			depth == 0 && break
-		elseif c == '{'
-			depth += 1
-		elseif c == '\\' && (n = _text_tex_peek(t)) !== nothing && n in "\${}\\"
-			t.pos += 1
-			c = n
-		end
-		push!(run, c)
-	end
-	if t.text !== nothing
-		# One <text> in the label's family: MathJax sizes it by its bounding box.
-		box = _TextRunBox()
-		foreach(c -> _text_run_add!(box, t.text, c, bold, 1.0), run)
-		return s * _text_run_width(box) / t.k
-	end
-	return s * sum((_text_tex_text_char(t, c, bold) for c in run); init = 0.0)
-end
-
-# One argument at `level`: a `{…}` group, a command, or one character.
-# Returns (width, tall).
-function _text_tex_argument!(t::_TextTeX, mode::Symbol; level::Int = t.level)
-	outer = t.level
-	t.level = level
-	try
-		_text_tex_skip_spaces!(t)
-		c = _text_tex_peek(t)
-		c === nothing && return (0.0, false)
-		if c == '{'
-			t.pos += 1
-			return _text_tex_sequence!(t, mode; stop = '}')
-		end
-		return _text_tex_token!(t, mode)
-	finally
-		t.level = outer
-	end
-end
-
-_text_tex_script_level(level::Int) = level <= 1 ? 2 : 3
-_text_tex_fraction_level(level::Int, kind::Symbol) =
-	kind === :display ? 1 : kind === :text ? 2 : level == 0 ? 1 : level == 1 ? 2 : 3
-
-# One token at the current position (a command with its arguments, a group, a
-# script with no base, a character). Returns (width, tall).
-function _text_tex_token!(t::_TextTeX, mode::Symbol)
-	s = _text_tex_scale(t)
-	c = _text_tex_peek(t)
-	c === nothing && return (0.0, false)
-	if c == '{'
-		t.pos += 1
-		return _text_tex_sequence!(t, mode; stop = '}')
-	elseif c == '}'
-		# A closing brace with no group open here (literal braces are \{ \}).
-		t.pos += 1
-		return (0.0, false)
-	elseif c == '^' || c == '_'
-		t.pos += 1
-		w, tall = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-		return (w + s * _TEXT_SCRIPT_EXTRA_EM, tall)
-	elseif c == '&'
-		# A raw `&` outside an array: MathJax reports "Misplaced &".
-		t.pos += 1
-		return (s * _TEXT_MATH_ESCAPED_EM, false)
-	elseif c != '\\'
-		t.pos += 1
-		return (s * _text_tex_math_char(t, c, mode), false)
-	end
-	name = _text_tex_command!(t)
-	isempty(name) && return (0.0, false)
-	haskey(_TEXT_TEX_SPACES, name) && return (s * _TEXT_TEX_SPACES[name], false)
-	name in ("{", "}") && return (s * 0.5, false)
-	name == "\$" && return (s * 0.5, false)
-	name in ("%", "#", "&", "_") && return (s * _TEXT_MATH_ESCAPED_EM, false)
-	name == "|" && return (s * get(t.math.commands, "Vert", 0.4), false)
-	name in ("\\", "cr", "newline") && return (0.0, false)
-	name in _TEXT_TEX_INVISIBLE && (name == "vphantom" && _text_tex_skip_group!(t); return (0.0, false))
-	name in _TEXT_TEX_TEXT_MODE && return (_text_tex_text_argument!(t, name in _TEXT_TEX_TEXT_BOLD), false)
-	if haskey(_TEXT_TEX_ALPHABETS, name)
-		w, tall = _text_tex_argument!(t, _TEXT_TEX_ALPHABETS[name])
-		name == "operatorname" && (w += s * _TEXT_MATH_OPERATOR_SPACE_EM)
-		return (w, tall)
-	end
-	name in _TEXT_TEX_WRAPPERS && return _text_tex_argument!(t, mode)
-	if name in ("underbrace", "overbrace")
-		w, _ = _text_tex_argument!(t, mode)
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) in ('_', '^')
-			t.pos += 1
-			label, _ = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-			w = max(w, label)
-			t.height = max(t.height, _TEXT_BRACE_LABEL_ROW_EM)
-		end
-		return (max(w, s * _TEXT_BRACE_MIN_EM) + s * _TEXT_BRACE_EXTRA_EM, true)
-	elseif haskey(_TEXT_TEX_FRACTIONS, name)
-		kind = _TEXT_TEX_FRACTIONS[name]
-		name == "genfrac" && foreach(_ -> _text_tex_skip_group!(t), 1:4)
-		level = _text_tex_fraction_level(t.level, kind)
-		w1, _ = _text_tex_argument!(t, mode; level = level)
-		w2, _ = _text_tex_argument!(t, mode; level = level)
-		extra = startswith(name, "binom") || endswith(name, "binom") ? 2 * _TEXT_DELIMITER_EM : 0.0
-		# A display-style fraction (its parts in text style) is taller than a tall row.
-		level == 1 && (t.height = max(t.height, s * _TEXT_DISPLAY_FRACTION_ROW_EM))
-		return (max(w1, w2) + s * (_TEXT_FRACTION_EXTRA_EM + extra), true)
-	elseif name in _TEXT_TEX_STACKED
-		w1, _ = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-		w2, _ = _text_tex_argument!(t, mode)
-		return (max(w1, w2) + s * _TEXT_MATH_OPERATOR_SPACE_EM, true)
-	elseif name == "sqrt"
-		index = 0.0
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) == '['
-			close = findnext(==(']'), t.chars, t.pos)
-			if close !== nothing
-				inner = _TextTeX(t.chars[(t.pos + 1):(close - 1)], 1, t.math, t.text, t.k, 3)
-				index, _ = _text_tex_sequence!(inner, mode)
-				t.pos = close + 1
-			end
-		end
-		w, _ = _text_tex_argument!(t, mode)
-		return (w + index + s * t.math.radical, true)
-	elseif name in ("left", "right", "middle")
-		_text_tex_skip_spaces!(t)
-		if _text_tex_peek(t) == '.'
-			t.pos += 1
-			return (s * _TEXT_NULL_DELIMITER_EM, false)
-		end
-		w, _ = _text_tex_argument!(t, mode)
-		return (max(w, s * _TEXT_DELIMITER_EM), false)
-	elseif name in _TEXT_TEX_DELIMITER_SIZES
-		w, _ = _text_tex_argument!(t, mode)
-		return (max(w, s * _TEXT_BIG_DELIMITER_EM), name[1] == 'B' || startswith(name, "bigg"))
-	elseif name in ("color", "hspace", "kern", "mkern", "hskip", "mskip")
-		spec = _text_tex_skip_group!(t)
-		name == "color" && return (0.0, false)
-		return (s * _text_tex_length_em(spec), false)
-	elseif name in ("textcolor", "colorbox")
-		_text_tex_skip_group!(t)
-		return _text_tex_argument!(t, mode)
-	elseif name == "unicode"
-		code = tryparse(Int, strip(_text_tex_skip_group!(t)))
-		return (s * (code == 36 ? 0.5 : _TEXT_MATH_FOREIGN_EM / t.k), false)
-	elseif name in ("mathbin", "mathrel", "mathop")
-		w, tall = _text_tex_argument!(t, mode)
-		return (w + s * 2 * _TEXT_MATH_OPERATOR_SPACE_EM, tall)
-	elseif name == "not"
-		return _text_tex_token!(t, mode)
-	elseif name == "begin"
-		return _text_tex_environment!(t, mode)
-	elseif name == "end"
-		_text_tex_skip_group!(t)
-		return (0.0, false)
-	elseif haskey(_TEXT_TEX_SIZES, name) || haskey(_TEXT_TEX_STYLES, name)
-		return (0.0, false)  # switches: handled by the enclosing sequence
-	end
-	w = get(t.math.commands, name, nothing)
-	if w !== nothing
-		big = name in _TEXT_TEX_BIG_OPERATORS
-		if big && t.level == 0
-			# Display style: limits above and below (scripts, past any
-			# \limits), integrals drawn large.
-			save = t.pos
-			while true
-				_text_tex_skip_spaces!(t)
-				_text_tex_peek(t) == '\\' || break
-				command = t.pos
-				_text_tex_command!(t) in ("limits", "nolimits", "displaylimits") && continue
-				t.pos = command
-				break
-			end
-			limits = _text_tex_peek(t) in ('_', '^')
-			t.pos = save
-			row = limits ? _TEXT_DISPLAY_LIMITS_ROW_EM : endswith(name, "int") ? _TEXT_DISPLAY_INTEGRAL_ROW_EM : 0.0
-			t.height = max(t.height, row)
-		end
-		return (s * w * (big && t.level == 0 ? _TEXT_DISPLAY_OPERATOR : 1.0), big)
-	end
-	occursin("arrow", lowercase(name)) &&
-		return (s * (startswith(lowercase(name), "long") ? _TEXT_MATH_LONG_ARROW_EM : _TEXT_MATH_ARROW_EM), false)
-	return (s * _TEXT_MATH_UNKNOWN_EM, false)
-end
-
-# Length (em) of a TeX dimension (`1em`, `0.5ex`, `3pt`, `2mu`); an unknown
-# one counts as 1 em.
-function _text_tex_length_em(spec::AbstractString)
-	m = match(r"^\s*(-?[0-9]*\.?[0-9]+)\s*(em|ex|pt|mu|px)?\s*$", spec)
-	m === nothing && return 1.0
-	value = parse(Float64, m.captures[1])
-	unit = something(m.captures[2], "em")
-	unit == "ex" && return value * _TEXT_MATH_X_HEIGHT
-	unit == "pt" && return value / 10
-	unit == "mu" && return value / 18
-	unit == "px" && return value / 12
-	return value
-end
-
-# A token sequence up to `stop` (consumed) or the end; with `cells`, up to an
-# unconsumed `&`, `\\` or `\end` (an array cell). Size and style switches
-# apply to the rest of the sequence; a token's scripts follow it (both share
-# one column). Returns (width, tall).
-function _text_tex_sequence!(t::_TextTeX, mode::Symbol; stop = nothing, cells::Bool = false)
-	width = 0.0
-	tall = false
-	scale = 1.0
-	outer = t.level
-	try
-		while (c = _text_tex_peek(t)) !== nothing
-			if stop !== nothing && c == stop
-				t.pos += 1
-				break
-			end
-			cells && c == '&' && break
-			if c == '\\'
-				save = t.pos
-				name = _text_tex_command!(t)
-				if haskey(_TEXT_TEX_SIZES, name)
-					scale = _TEXT_TEX_SIZES[name]
-					continue
-				elseif haskey(_TEXT_TEX_STYLES, name)
-					t.level = _TEXT_TEX_STYLES[name]
-					continue
-				elseif cells && name in ("\\", "cr", "end")
-					t.pos = save
-					break
-				end
-				t.pos = save
-			end
-			w, h = _text_tex_token!(t, mode)
-			# Scripts of this token: a superscript and a subscript share a column.
-			sup = -1.0
-			sub = -1.0
-			while true
-				_text_tex_skip_spaces!(t)
-				n = _text_tex_peek(t)
-				if n == '^' && sup < 0
-					t.pos += 1
-					sup, sh = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-					h |= sh
-				elseif n == '_' && sub < 0
-					t.pos += 1
-					sub, sh = _text_tex_argument!(t, mode; level = _text_tex_script_level(t.level))
-					h |= sh
-				elseif n == '\'' && sup < 0
-					# A prime is a superscript.
-					t.pos += 1
-					sup = _TEXT_LEVEL_SCALE[_text_tex_script_level(t.level) + 1] * get(t.math.commands, "prime", 0.41)
-				else
-					break
-				end
-			end
-			(sup >= 0 || sub >= 0) && (w += max(sup, sub) + _text_tex_scale(t) * _TEXT_SCRIPT_EXTRA_EM)
-			width += scale * w
-			tall |= h
-		end
-	finally
-		t.level = outer
-	end
-	return (width, tall)
-end
-
-# An environment after `\begin`: its rows, each the sum of its `&`-separated
-# cells and the column gaps, plus a matrix's delimiters or the brace of
-# `cases`. Returns (width, tall).
-function _text_tex_environment!(t::_TextTeX, mode::Symbol)
-	name = strip(_text_tex_skip_group!(t))
-	name == "array" && _text_tex_skip_group!(t)   # column spec
-	gap = name in ("aligned", "align", "align*", "alignedat", "eqnarray", "split", "gathered") ? 0.0 :
-		_TEXT_ARRAY_COLUMN_GAP_EM
-	rows = _text_tex_rows!(t, mode, gap)
-	width = isempty(rows) ? 0.0 : maximum(first, rows)
-	s = _text_tex_scale(t)
-	name in ("pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix") && (width += s * 2 * _TEXT_DELIMITER_EM)
-	name in ("cases", "rcases") && (width += s * _TEXT_CASES_BRACE_EM)
-	return (width, length(rows) > 1 || any(row -> row[2], rows))
-end
-
-# Rows of an environment body up to `\end{…}` (consumed): each row is the sum
-# of its `&`-separated cells, `gap` em between cells. Returns
-# [(width, tall, height), …] with each row's own `t.height`; `t.height` keeps
-# the tallest of what it held and the rows.
-function _text_tex_rows!(t::_TextTeX, mode::Symbol, gap::Float64 = _TEXT_ARRAY_COLUMN_GAP_EM)
-	rows = Tuple{Float64, Bool, Float64}[]
-	row_width = 0.0
-	row_tall = false
-	cells = 0
-	outer = t.height
-	t.height = 0.0
-	while true
-		w, tall = _text_tex_sequence!(t, mode; cells = true)
-		row_width += w + (cells > 0 ? _text_tex_scale(t) * gap : 0.0)
-		row_tall |= tall
-		cells += 1
-		c = _text_tex_peek(t)
-		if c == '&'
-			t.pos += 1
-			continue
-		end
-		push!(rows, (row_width, row_tall, t.height))
-		outer = max(outer, t.height)
-		t.height = 0.0
-		row_width, row_tall, cells = 0.0, false, 0
-		c === nothing && break
-		save = t.pos
-		name = _text_tex_command!(t)
-		if name in ("\\", "cr")
-			continue
-		elseif name == "end"
-			_text_tex_skip_group!(t)
-			break
-		end
-		t.pos = save + 1  # not a row end: skip the backslash and go on
-	end
-	t.height = outer
-	return rows
-end
-
-# Rows (width, size scale, tall, height) of one math expression (math em at
-# the base size; height is a row height in em beyond the tall/plain rows, 0 if
-# none). A top-level environment (as `mathtext` writes multi-line labels)
-# gives one row per environment row.
-function _text_tex_box(math::AbstractString, metrics::_TextMathMetrics,
-	text::Union{Nothing, _TextFamilyMetrics}, k::Float64, display::Bool)
-	t = _TextTeX(collect(math), 1, metrics, text, k, display ? 0 : 1)
-	scale = 1.0
-	# Leading size and style switches and braces around the whole expression.
-	while true
-		while (c = _text_tex_peek(t)) !== nothing && (isspace(c) || c == '{')
-			t.pos += 1
-		end
-		_text_tex_peek(t) == '\\' || break
-		save = t.pos
-		name = _text_tex_command!(t)
-		if haskey(_TEXT_TEX_SIZES, name)
-			scale = _TEXT_TEX_SIZES[name]
-			continue
-		elseif haskey(_TEXT_TEX_STYLES, name)
-			t.level = _TEXT_TEX_STYLES[name]
-			continue
-		elseif name == "begin"
-			name_env = strip(_text_tex_skip_group!(t))
-			name_env == "array" && _text_tex_skip_group!(t)
-			rows = _text_tex_rows!(t, :math)
-			# Anything after the environment (rare) extends the last row.
-			t.height = 0.0
-			rest, rest_tall = _text_tex_sequence!(t, :math)
-			isempty(rows) && push!(rows, (0.0, false, 0.0))
-			rows[end] = (rows[end][1] + rest, rows[end][2] || rest_tall, max(rows[end][3], t.height))
-			return [(scale * w, scale, tall, height) for (w, tall, height) in rows]
-		end
-		t.pos = save
-		break
-	end
-	# The sequence applies the leading switches itself.
-	t.pos = 1
-	t.level = display ? 0 : 1
-	t.height = 0.0
-	w, tall = _text_tex_sequence!(t, :math)
-	return [(w, scale, tall, t.height)]
-end
 
 # Split `s` at unescaped `$` signs into (is_math, segment, display) triples;
 # `$$…$$` is display math.
@@ -1669,18 +949,16 @@ function _text_math_segments(s::AbstractString)
 	return [x for x in segments if !isempty(x[2])]
 end
 
-# Mathjax font metrics of the SVG font in effect (`set_default_mathtext!(;
-# font)`); a font that was not measured gets the larger of the two.
-function _text_math_font_metrics()
+# Metrics of the math font in effect (`set_default_mathtext!(; font)`). An
+# invalid name in the environment variable is reported where the font is used.
+function _text_math_font()
 	name = try
-		_mathjax_svg_font()
+		_mathjax_font()
 	catch err
 		err isa ArgumentError || rethrow()
-		""
+		"Latin-Modern"
 	end
-	name == "Latin-Modern" && return _TEXT_MATH_LATIN_MODERN
-	name == "STIX-Web" && return _TEXT_MATH_STIX
-	return _TEXT_MATH_DEFAULT
+	return _math_font(name)
 end
 
 """
@@ -1690,7 +968,7 @@ Whether MathJax draws the text runs of a math label (`\\text{…}`) in the
 label's own font: `set_default_mathtext!(; inherit_text_font)` when set, else
 whether the style in scope sets a text font family (every journal preset and
 `:publication` do; `:default` does not). The page decides the same per figure
-from the style it records (`_MATHJAX_PAGE_EXTENSIONS_JS`).
+from the style it records (`_TYPESET_MATH_JS`).
 """
 function _text_inherits_text_font()
 	forced = _MATHTEXT_SETTINGS[].inherit_text_font
@@ -1706,13 +984,11 @@ legend entry at `fontsize` px, without any frame or padding: plain text with
 HTML markup as plotly.js reads it (`<br>`/newline line breaks; the tags it
 styles, `<b>` bold, `<i>` italic, `<em>` both, `<sub>`/`<sup>` at script size,
 `<s>`/`<u>`/`<a>`/`<span>` plain; the entities it decodes; any other `<…>` or
-`&…;` counted as written) at 1.3 em per line, and MathJax (`\$…\$`, as
-[`mathtext`](@ref) writes it) with TeX commands, braces, scripts, fractions
-and size switches interpreted: a top-level environment gives one row per
-`\\\\`. Widths come from advances measured in the renderer for the font family
-`family` (a CSS list; default: the scoped style's, `_text_scope_family`) and
-the MathJax font in effect; with several possible families, the widest. Never
-throws: an unknown character or command counts as a wide glyph.
+`&…;` counted as written) at 1.3 em per line, and math (`\$…\$`, as
+[`mathtext`](@ref) writes it) as MathJax sets it (`_math_box`). Widths come
+from advances measured in the renderer for the font family `family` (a CSS
+list; default: the scoped style's, `_text_scope_family`) and the math font in
+effect; with several possible families, the widest. Never throws.
 """
 function _text_extent(text::AbstractString, fontsize::Real; family::Union{Nothing, AbstractString} = nothing, bold::Bool = false)
 	return _text_extent_over(_text_family_candidates(family === nothing ? _text_scope_family() : family), text, fontsize, bold)
@@ -1753,7 +1029,7 @@ function _text_extent_over(candidates, text::AbstractString, fontsize::Real, bol
 	isempty(strip(s)) && return (0.0, 0.0)
 	segments = _text_math_segments(s)
 	inherit = any(first, segments) && _text_inherits_text_font()
-	math = any(first, segments) ? _text_math_font_metrics() : _TEXT_MATH_LATIN_MODERN
+	math = _text_math_font()
 	width = 0.0
 	height = 0.0
 	for m in candidates
@@ -1764,27 +1040,23 @@ function _text_extent_over(candidates, text::AbstractString, fontsize::Real, bol
 	return (width, height)
 end
 
-function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math::_TextMathMetrics, inherit::Bool, bold::Bool)
-	# Math em per px of font size: MathJax matches its x-height to the ex of
-	# the label's family (inherit) or of the page's default font.
-	k = (inherit ? m.ex : _TEXT_FAMILY_TIMES.ex) / _TEXT_MATH_X_HEIGHT
-	# Lines: plain text breaks at <br>/newline; a math segment contributes
-	# its rows (the first continues the current line, further rows add lines).
+# The box of a math segment in em of the label: MathJax matches the x-height
+# of its font to that of the label's family.
+function _text_math_box(math::AbstractString, m::_TextFamilyMetrics, font, inherit::Bool, display::Bool, bold::Bool = false)
+	k = m.ex / font.x_height
+	return _math_scaled(_math_box(math, font, inherit ? m : nothing, k, display; bold = bold), k)
+end
+
+function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math, inherit::Bool, bold::Bool)
 	# The current line is (lw px, lh em); the finished ones are kept as their
-	# widest width and summed height (em), in line order.
+	# widest width and summed height (em).
 	lw::Float64, lh::Float64 = 0.0, _TEXT_PLAIN_LINE_EM
 	widest::Float64, height_em::Float64 = -Inf, 0.0
 	for (is_math, segment, display) in segments
 		if is_math
-			rows = _text_tex_box(segment, math, inherit ? m : nothing, k, display)
-			for (index, (w, scale, tall, height)) in enumerate(rows)
-				if index > 1
-					widest, height_em = max(widest, lw), height_em + lh
-					lw, lh = 0.0, 0.0
-				end
-				row = max(tall ? _TEXT_MATH_TALL_ROW_EM : _TEXT_MATH_ROW_EM, height)
-				lw, lh = lw + w * k * fs, max(lh, scale * row)
-			end
+			box = _text_math_box(segment, m, math, inherit, display, bold)
+			lw += box.w * fs
+			lh = max(lh, max(box.h, _TEXT_LINE_ABOVE_EM) + max(box.d, _TEXT_LINE_BELOW_EM))
 		else
 			# (no `<`: no line break, and no regex split)
 			parts = occursin('<', segment) ? split(segment, _TEXT_BR_TAG) : (segment,)
@@ -1797,214 +1069,61 @@ function _text_extent_in(segments, fs::Float64, m::_TextFamilyMetrics, math::_Te
 				end
 				run = _text_plain_run(part, m, bold; styles = styles)
 				lw = lw + _text_run_width(run) * fs + run.glyphs * _TEXT_GLYPH_ROUNDING_PX
-				lh = max(lh, _TEXT_PLAIN_LINE_EM)
 			end
 		end
 	end
 	return (max(widest, lw), (height_em + lh) * fs)
 end
 
+"""
+	_text_math_overhang(text, fontsize; family = nothing) -> (above, below)
+
+Px the math label `text` reaches above and below a plain line of its font:
+`(0.0, 0.0)` for plain text and for most formulas; a fraction, a matrix or the
+rows of a wrapped title reach further.
+"""
+function _text_math_overhang(text::AbstractString, fontsize::Real; family::Union{Nothing, AbstractString} = nothing)
+	above = below = 0.0
+	occursin('$', text) || return (above, below)
+	font, inherit = _text_math_font(), _text_inherits_text_font()
+	for m in _text_family_candidates(family === nothing ? _text_scope_family() : family), (is_math, math, display) in _text_math_segments(String(text))
+		is_math || continue
+		box = _text_math_box(math, m, font, inherit, display)
+		above, below = max(above, box.h - _TEXT_LINE_ABOVE_EM), max(below, box.d - _TEXT_LINE_BELOW_EM)
+	end
+	return (Float64(fontsize) * above, Float64(fontsize) * below)
+end
+
 # ── Baseline depth ──────────────────────────────────────────────────────────
-# plotly.js aligns annotations by their box: titles of one line placed at the
-# same `y` with `yanchor = "bottom"` share the bottom of their boxes, not their
-# baselines, and the baseline sits higher in a plain-text box (the font's
-# descent) than in a MathJax box (the depth of the expression). The depths
-# below (em; MathJax 2 TeX font metrics, rounded) estimate where it sits:
-# descenders (g, j, p, q, y, Q, comma, semicolon; also an italic f and the
-# Greek letters with a tail) 0.2, delimiters ((, ), [, ], \{, \}, |, /, a
-# radical) 0.25, large operators 0.36, a fraction 0.47; a subscript is lowered
-# 0.15 em (0.25 with a superscript on the same base) and set at script size.
-const _TEXT_DEPTH_DESCENDER_EM = 0.2
-const _TEXT_DEPTH_DELIMITER_EM = 0.25
-const _TEXT_DEPTH_BIG_OPERATOR_EM = 0.36
-const _TEXT_DEPTH_FRACTION_EM = 0.47
-const _TEXT_DEPTH_SUB_EM = 0.15
-const _TEXT_DEPTH_SUBSUP_EM = 0.25
-const _TEXT_DEPTH_DESCENDERS = Set("gjpqyQ,;")
-const _TEXT_DEPTH_DELIMITERS = Set("()[]|/")
-const _TEXT_DEPTH_GREEK = Set([
-	"beta", "gamma", "zeta", "eta", "mu", "xi", "rho", "varrho", "phi", "varphi", "chi", "psi",
-])
-const _TEXT_DEPTH_DELIMITER_COMMANDS = Set([
-	"{", "}", "|", "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil", "vert", "Vert",
-	"lvert", "rvert", "lVert", "rVert", "backslash",
-])
-# Upright fonts and text mode, where an f has no tail.
-const _TEXT_DEPTH_UPRIGHT = Set([
-	"text", "textbf", "textrm", "textsf", "texttt", "textup", "mbox", "hbox", "mathrm", "mathbf",
-	"mathsf", "mathtt", "operatorname", "boldsymbol", "bm", "pmb",
-])
-# Commands whose argument sets the depth as it is, and constructs drawn one
-# above the other (a fraction's depth, or the base's under \overset).
-const _TEXT_DEPTH_WRAPPERS = Set([
-	"text", "textbf", "textit", "textrm", "textsf", "texttt", "textup", "emph",
-	"mbox", "hbox", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal",
-	"mathbb", "mathfrak", "mathscr", "boldsymbol", "bm", "operatorname", "mathnormal",
-	"hat", "bar", "vec", "tilde", "dot", "ddot", "check", "breve", "acute", "grave",
-	"widehat", "widetilde", "overline", "underline", "mathring", "pmb", "displaystyle",
-	"textstyle", "underbrace", "overbrace",
-])
-const _TEXT_DEPTH_STACKED = Set(["frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom", "overset", "underset", "stackrel"])
-const _TEXT_DEPTH_SWITCHES = Dict("rm" => true, "bf" => true, "sf" => true, "tt" => true, "it" => false)
-# Box bottom to baseline, px, beyond the depth: half of `_TEXT_ANNOTATION_FRAME`
-# plus the font descent (0.2 em) for plain text, 0.25 px for MathJax.
-# Calibrated against the plotly.js 2.35.2 renderer (the bottom of the box
-# plotly anchors, to the baseline; titles at 12 and 13 px, sans and serif,
-# plain, scripts, delimiters, fractions and large operators): plain text
-# within 0.4 px, MathJax within 0.8 px. plotly.js rounds box sizes and
-# positions to whole px, so baselines meet within about 1 px; at 16 px it
-# draws MathJax up to 5 px below its box (measured), deeper than estimated.
-const _TEXT_PLAIN_DESCENT_EM = 0.2
-const _TEXT_MATH_BASELINE_PX = 0.25
-# With `inherit_text_font` (`set_default_mathtext!`), MathJax 2.7.9 draws the
-# text runs of a math label (`\text{…}`, `\textbf{…}`, `\mbox{…}`) in the
-# label's font, measured by the browser: their depth is the font's descent at
-# a size of MathJax's own (measured 2.45 to 3.48 px for 12 to 16 px labels,
-# sans and serif), whatever the glyphs.
-const _TEXT_INHERITED_TEXT_DEPTH_PX = 3.0
+# plotly.js aligns annotations by their box: titles placed at the same `y` with
+# `yanchor = "bottom"` share the bottom of their boxes. The baselines meet too
+# unless a formula reaches below its line.
 
-# A depth scan of a TeX fragment: the parser state, whether text runs are
-# drawn in the label's font (`inherit`; they are skipped and noted in `text`).
-mutable struct _TextDepthScan
-	t::_TextTeX
-	inherit::Bool
-	text::Bool
-end
-
-# Depth (em) of one TeX argument (group, command or character).
-function _text_tex_depth_argument!(scan::_TextDepthScan, upright::Bool)
-	t = scan.t
-	while (c = _text_tex_peek(t)) !== nothing && c == ' '
-		t.pos += 1
-	end
-	c = _text_tex_peek(t)
-	c === nothing && return 0.0
-	c == '{' && (t.pos += 1; return _text_tex_depth_sequence!(scan, upright; stop = '}'))
-	c == '\\' && return _text_tex_depth_command!(scan, upright)
-	t.pos += 1
-	return _text_tex_depth_char(c, upright)
-end
-
-function _text_tex_depth_char(c::Char, upright::Bool)
-	c in _TEXT_DEPTH_DELIMITERS && return _TEXT_DEPTH_DELIMITER_EM
-	(c in _TEXT_DEPTH_DESCENDERS || (!upright && c == 'f')) && return _TEXT_DEPTH_DESCENDER_EM
-	return 0.0
-end
-
-# Depth (em) of the command at the current position, with its arguments.
-function _text_tex_depth_command!(scan::_TextDepthScan, upright::Bool)
-	t = scan.t
-	name = _text_tex_command!(t)
-	isempty(name) && return 0.0
-	if scan.inherit && name in _TEXT_TEX_TEXT_MODE
-		# Drawn in the label's font: its depth is the font's (the caller).
-		_text_tex_depth_argument!(scan, true)
-		scan.text = true
-		return 0.0
-	end
-	name in _TEXT_DEPTH_DELIMITER_COMMANDS && return _TEXT_DEPTH_DELIMITER_EM
-	name in _TEXT_DEPTH_UPRIGHT && return _text_tex_depth_argument!(scan, true)
-	name in ("textit", "mathit", "emph") && return _text_tex_depth_argument!(scan, false)
-	name in _TEXT_DEPTH_WRAPPERS && return _text_tex_depth_argument!(scan, upright)
-	if name in _TEXT_DEPTH_STACKED
-		_text_tex_depth_argument!(scan, upright)
-		base = _text_tex_depth_argument!(scan, upright)
-		return name in ("overset", "stackrel") ? base : _TEXT_DEPTH_FRACTION_EM
-	elseif name == "sqrt"
-		if _text_tex_peek(t) == '['
-			close = findnext(==(']'), t.chars, t.pos)
-			close === nothing || (t.pos = close + 1)
-		end
-		return max(_TEXT_DEPTH_DELIMITER_EM, _text_tex_depth_argument!(scan, upright))
-	elseif name in ("left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr")
-		delimiter = _text_tex_depth_argument!(scan, upright)
-		return delimiter > 0 ? max(delimiter, _TEXT_DEPTH_DELIMITER_EM) : 0.0
-	elseif name in ("color", "label", "hspace", "vspace", "phantom", "hphantom", "vphantom", "unicode")
-		_text_tex_skip_group!(t)
-		return 0.0
-	elseif name == "textcolor"
-		_text_tex_skip_group!(t)
-		return _text_tex_depth_argument!(scan, upright)
-	elseif name in _TEXT_TEX_BIG_OPERATORS
-		return _TEXT_DEPTH_BIG_OPERATOR_EM
-	elseif name in _TEXT_DEPTH_GREEK
-		return _TEXT_DEPTH_DESCENDER_EM
-	end
-	return 0.0
-end
-
-# Depth (em) of a TeX sequence up to `stop` (consumed) or the end. A size
-# switch scales the rest of the sequence.
-function _text_tex_depth_sequence!(scan::_TextDepthScan, upright::Bool; stop::Union{Nothing, Char} = nothing)
-	t = scan.t
-	depth = 0.0
-	scale = 1.0
-	superscript = false     # the current base already has a superscript
-	while (c = _text_tex_peek(t)) !== nothing
-		if stop !== nothing && c == stop
-			t.pos += 1
-			break
-		elseif c == ' '
-			t.pos += 1
-		elseif c == '^'
-			t.pos += 1
-			_text_tex_depth_argument!(scan, upright)       # raised: no depth
-			superscript = true
-		elseif c == '_'
-			t.pos += 1
-			script = _text_tex_depth_argument!(scan, upright)
-			while (n = _text_tex_peek(t)) !== nothing && n == ' '
-				t.pos += 1
-			end
-			shift = (superscript || _text_tex_peek(t) == '^') ? _TEXT_DEPTH_SUBSUP_EM : _TEXT_DEPTH_SUB_EM
-			depth = max(depth, scale * (shift + _TEXT_SCRIPT_SCALE * script))
-		elseif c == '\\'
-			save = t.pos
-			name = _text_tex_command!(t)
-			if haskey(_TEXT_DEPTH_SWITCHES, name)
-				upright = _TEXT_DEPTH_SWITCHES[name]
-				continue
-			elseif haskey(_TEXT_TEX_SIZES, name)
-				scale = _TEXT_TEX_SIZES[name]
-				continue
-			end
-			t.pos = save
-			depth = max(depth, scale * _text_tex_depth_command!(scan, upright))
-			superscript = false
-		else
-			depth = max(depth, scale * _text_tex_depth_argument!(scan, upright))
-			superscript = false
-		end
-	end
-	return depth
-end
+# The descent of a line of text (em).
+const _TEXT_PLAIN_DESCENT_EM = 0.22
 
 """
-	_text_baseline_depth(text, fontsize) -> Union{Float64, Nothing}
+	_text_baseline_depth(text, fontsize) -> Float64
 
 Estimated px from the bottom of the box plotly.js draws around annotation
 `text` at `fontsize` px (its default 1 px padding and border included) up to
-the baseline of its last line: half the frame plus the font descent for plain
-text, the depth of the expression for MathJax (the first `\$…\$` segment, the
-part plotly.js typesets; its text runs as the label's font draws them under
-`inherit_text_font`). `nothing` when it is not estimated: a multi-row MathJax
-array or `<sub>` markup.
+the baseline of its last line: half the frame plus the descent of the line, or
+the depth of a formula that reaches lower.
 """
 function _text_baseline_depth(text::AbstractString, fontsize::Real)
 	fs = (fontsize isa Real && isfinite(fontsize) && fontsize > 0) ? Float64(fontsize) : 12.0
-	s = String(text)
-	isempty(strip(s)) && return nothing
-	segments = _text_math_segments(s)
+	depth = _TEXT_PLAIN_DESCENT_EM
+	segments = _text_math_segments(String(text))
 	index = findfirst(first, segments)
-	if index === nothing
-		occursin(r"<sub\b"i, s) && return nothing
-		return _TEXT_ANNOTATION_FRAME / 2 + _TEXT_PLAIN_DESCENT_EM * fs
+	if index !== nothing
+		_, math, display = segments[index]
+		font, inherit = _text_math_font(), _text_inherits_text_font()
+		for m in _text_family_candidates(_text_scope_family())
+			box = _text_math_box(math, m, font, inherit, display)
+			depth = max(depth, box.d - box.last)
+		end
 	end
-	math = segments[index][2]
-	(occursin("\\begin", math) || occursin("\\\\", math)) && return nothing
-	scan = _TextDepthScan(_TextTeX(collect(math), 1), _text_inherits_text_font(), false)
-	depth = _TEXT_MATH_BASELINE_PX + fs * _text_tex_depth_sequence!(scan, false)
-	return scan.text ? max(depth, _TEXT_INHERITED_TEXT_DEPTH_PX) : depth
+	return _TEXT_ANNOTATION_FRAME / 2 + depth * fs
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2172,7 +1291,7 @@ function _legend_options(
 end
 
 """
-	_legend_layout_ext(opts; span = 1.0)::Dict{Symbol,Any}
+	_legend_layout_ext(p, legend_id, opts; span = 1.0)::Dict{Symbol,Any}
 
 Legend fields of the F15/A3 keywords (validated by `_legend_options`):
 `orientation` (explicit, or "h" when `ncols > 0`), `entrywidth` +
@@ -2183,12 +1302,13 @@ the existing `title`/`font`. `ncols` itself is laid out by
 [`_legend_apply_columns!`](@ref) (legend groups, one per column), which needs
 the entries; `span` is accepted for the callers' convenience and unused.
 """
-function _legend_layout_ext(opts; span::Real = 1.0)
+function _legend_layout_ext(p::Plot, legend_id::AbstractString, opts; span::Real = 1.0)
 	ext = Dict{Symbol, Any}()
 	if opts.orientation !== nothing
 		ext[:orientation] = opts.orientation
 	elseif opts.ncols > 1
-		ext[:orientation] = "h"
+		# Entries of slices are not laid out in columns: such a legend stays as it is.
+		_legend_lists_slices(p, legend_id) || (ext[:orientation] = "h")
 	elseif opts.ncols == 1
 		ext[:orientation] = "v"  # one column: plotly's vertical legend
 	end
@@ -2207,7 +1327,7 @@ end
 
 # ── Legend columns (`ncols`, wrapped horizontal cell legends) ────────────────
 #
-# plotly.js 2.35.2 (components/legend/draw.js, computeLegendDimensions) draws a
+# plotly.js (components/legend/draw.js, computeLegendDimensions) draws a
 # horizontal legend whose `traceorder` contains "grouped" as one column per
 # legendgroup: the group's entries are stacked, the column is as wide as its
 # widest entry plus `itemGap`, and whole columns wrap onto a new row only when
@@ -2272,6 +1392,153 @@ _legend_lists_slices(p::Plot, legend_id::AbstractString) = any(p.data) do trace
 		_legend_trace_legend_id(trace) == legend_id
 end
 
+# One entry of a legend: the trace it belongs to and its text.
+struct _LegendItem
+	index::Int
+	label::String
+end
+
+# The entries plotly.js draws in legend `legend_id`, in the order of
+# `_legend_entry_indices`: one per trace that is not hidden, one per slice of a
+# pie or funnel area. `before > 0`: those of the traces before index `before`.
+function _legend_items(p::Plot, legend_id::AbstractString; before::Integer = 0)
+	return _legend_items(p, filter!(_legend_entry_indices(p, legend_id)) do index
+		(before <= 0 || index < before) && get(p.data[index].fields, :visible, true) !== false
+	end)
+end
+
+function _legend_items(p::Plot, indices::Vector{Int})
+	items = _LegendItem[]
+	slices = nothing
+	for index in indices
+		trace = p.data[index]
+		if _trace_has_slice_legend(trace)
+			slices === nothing && (slices = _legend_slices(p))
+			append!(items, (_LegendItem(index, label) for label in get(slices, index, ())))
+		else
+			name = get(trace.fields, :name, "")
+			push!(items, _LegendItem(index, name isa AbstractString ? name : string(name)))
+		end
+	end
+	return items
+end
+
+# The slices each pie or funnel area of `p` adds to its legend, by trace index.
+# plotly.js lists a label once among the pies of one legend group, whatever
+# legend they are in (legend/get_legend_data.js).
+function _legend_slices(p::Plot)
+	out = Dict{Int, Vector{String}}()
+	seen = Dict{String, Set{String}}()
+	for (index, trace) in enumerate(p.data)
+		(trace isa GenericTrace && _trace_has_slice_legend(trace) && _trace_will_showlegend(trace)) || continue
+		get(trace.fields, :visible, true) === false && continue
+		listed = get!(Set{String}, seen, string(something(get(trace.fields, :legendgroup, nothing), "")))
+		out[index] = filter!(label -> !(label in listed) && (push!(listed, label); true), first.(_pie_slices(trace)))
+	end
+	return out
+end
+
+# The slices plotly.js draws for a pie or funnel area (pie/calc.js), label =>
+# value, in the order of the data. The values of one label are summed; a
+# missing or empty label is the position of its value, counted from 0. A value
+# that is not a number has no slice, nor has a negative sum, and nothing is
+# drawn without a positive value.
+# `texts`, when given, gets the first text (`trace.text`) of each slice that is not empty.
+function _pie_slices(trace::GenericTrace, texts::Union{Nothing, Dict{String, String}} = nothing)
+	written = texts === nothing ? nothing : get(trace.fields, :text, nothing)
+	values = get(trace.fields, :values, nothing)
+	labels = get(trace.fields, :labels, nothing)
+	values isa AbstractVector || (values = nothing)
+	labels isa AbstractVector || (labels = nothing)
+	slices = Pair{String, Float64}[]
+	(values === nothing && labels === nothing) && return slices
+	n = min(values === nothing ? typemax(Int) : length(values), labels === nothing ? typemax(Int) : length(labels))
+	step = labels === nothing ? _legend_real(get(trace.fields, :dlabel, nothing)) : nothing
+	start = something(_legend_real(get(trace.fields, :label0, nothing)), 0.0)
+	position = Dict{String, Int}()
+	positive = values === nothing
+	for i in 1:n
+		value = values === nothing ? 1.0 : values[begin + i - 1]
+		value isa AbstractString && (value = _scat_legend_numeric_string(value))
+		_fin_isfinite_real(value) || continue
+		positive |= value > 0
+		label = labels !== nothing ? labels[begin + i - 1] : (step === nothing || step == 0) ? nothing : start + (i - 1) * step
+		text = (label === nothing || label === missing || label == "") ? string(i - 1) : _scat_legend_category_name(label)
+		k = get!(position, text, length(slices) + 1)
+		own = written isa AbstractVector ? (i <= length(written) ? written[begin + i - 1] : nothing) : written
+		(own === nothing || own === missing || own == "") || get!(texts, text, string(own))
+		k > length(slices) ? push!(slices, text => value) : (slices[k] = text => slices[k].second + value)
+	end
+	return positive ? filter!(slice -> slice.second >= 0, slices) : empty!(slices)
+end
+
+# Width over height of the outline map `geo` (`layout.geo`) on the page: of the
+# box of its scope's longitudes and latitudes in its projection, also when the
+# map is zoomed to its data (measured in plotly.js 4.4).
+const _GEO_SCOPE_ASPECT = Dict("africa" => 1.0, "antarctica" => 12.0, "asia" => 1.6, "europe" => 1.05,
+	"north america" => 1.5, "oceania" => 3.9, "south america" => 0.77, "usa" => 1.9)
+# Projections that draw the world as a disk or a square; the others draw it
+# about twice as wide as high.
+const _GEO_ROUND_PROJECTIONS = ("airy", "azimuthal equal area", "azimuthal equidistant", "gnomonic",
+	"gringorten quincuncial", "lagrange", "mercator", "orthographic", "peirce quincuncial", "satellite",
+	"stereographic", "van der grinten", "van der grinten2", "van der grinten3", "wiechel")
+function _geo_aspect(geo)
+	scope = string(something(_cmn_mapping_get(geo, :scope), "world"))
+	haskey(_GEO_SCOPE_ASPECT, scope) && return _GEO_SCOPE_ASPECT[scope]
+	type = _cmn_mapping_get(_cmn_mapping_get(geo, :projection), :type)
+	return type !== nothing && string(type) in _GEO_ROUND_PROJECTIONS ? 1.0 : 2.0
+end
+
+# Width over height of the chart legend `legend_id` belongs to when that chart
+# is drawn as large as its plot area of `w` x `h` px allows, so that a legend
+# inside would cover it: 1 for a pie, a funnel area or a Smith chart, that of the
+# triangle of a ternary plot, the shape of an outline map, and the plot area's own for
+# a tile map, which fills it. `nothing` for every other legend.
+function _legend_chart_aspect(p::Plot, legend_id::AbstractString, w::Real, h::Real)
+	_legend_lists_slices(p, legend_id) && return 1.0
+	chart = nothing
+	for trace in p.data
+		(trace isa GenericTrace && _legend_trace_legend_id(trace) == legend_id) || continue
+		kind = _subplot_kind_of_trace_type(Symbol(get(trace.fields, :type, "scatter")))
+		kind in ("geo", "map", "smith", "ternary") || return nothing
+		key = string(get(trace.fields, kind == "geo" ? :geo : :subplot, kind))
+		(chart === nothing || chart == key) || return nothing
+		chart = key
+	end
+	chart === nothing && return nothing
+	return startswith(chart, "geo") ? _geo_aspect(get(p.layout.fields, Symbol(chart), nothing)) :
+		startswith(chart, "map") ? w / h : startswith(chart, "ternary") ? 2 / sqrt(3) : 1.0
+end
+
+# Whether the legend box of `size` px fits beside the top corner of the triangle of a
+# ternary plot in a plot area of `w` x `h` px, clear of the tick labels on its edge.
+function _legend_beside_triangle(p::Plot, legend_id::AbstractString, w::Real, h::Real, size)
+	index = findfirst(t -> t isa GenericTrace && _legend_trace_legend_id(t) == legend_id, p.data)
+	(index !== nothing && get(p.data[index].fields, :type, nothing) == "scatterternary") || return false
+	key = Symbol(string(get(p.data[index].fields, :subplot, "ternary")))
+	lookup(k) = get(p.layout.fields, k, nothing)
+	tick = _fin_domain_tick_font(lookup, (key,), _tight_root_font_size(lookup))
+	inset = _DEFAULT_LEGEND_INSET[]
+	high = min(h, w * sqrt(3) / 2)
+	down = inset[2] * h + size[2] + tick - (h - high) / 2
+	edge = w / 2 + clamp(down, 0.0, high) / sqrt(3) + _text_extent("0.8", tick)[1] + _ROOM_LABEL_PAD
+	return edge + _ROOM_GAP <= w * (1 - inset[1]) - size[1]
+end
+
+# Where the legend of such a chart goes in a plot area of `w` x `h` px: beside the top
+# corner of a triangle when it fits there; else right
+# of the chart as a column of `size` px, or below it when that leaves the
+# larger chart: as one row, else (a row wider than the plot area) as `below` px
+# of rows.
+function _legend_chart_side(p::Plot, legend_id::AbstractString, w::Real, h::Real, size, aspect::Real;
+		before::Integer = 0, below::Real = size[2])
+	_legend_beside_triangle(p, legend_id, w, h, size) && return :topright
+	_legend_row_width(p, legend_id, before) <= w &&
+		(below = _legend_box_size(p, legend_id; before = before, orientation = "h", wrap = Inf)[2])
+	beside = min(w - size[1] - _ROOM_GAP, aspect * h)
+	return min(w, aspect * (h - below - _ROOM_GAP)) > beside ? :outside_bottom : :outside_right
+end
+
 # Font size (px) plotly.js uses for the entries of legend box `box`: the box's
 # font, the template's legend font, the layout font, the template font, 12.
 function _legend_entry_font_size(p::Plot, box::AbstractDict)
@@ -2306,7 +1573,7 @@ end
 # rounds a half up (Julia's `round` takes it to the even neighbour).
 _plotly_round(x::Real) = Float64(round(x, RoundNearestTiesUp))
 
-# The size plotly.js 2.35.2 gives a title over text of `size` px when the
+# The size plotly.js gives a title over text of `size` px when the
 # title sets none (`Lib.bigFont`: Math.round(1.2 × size); axis, colorbar,
 # legend and 3-D axis titles, and the categories per label of a category
 # axis): 8.75 px text gets an 11 px title, not the 10 px of rounding to even.
@@ -2322,11 +1589,11 @@ function _legend_title_size(p::Plot, box::AbstractDict)
 	return _plotly_big_font(_legend_entry_font_size(p, box))
 end
 
-# Estimated px width of each entry of `indices` as plotly.js lays it out
+# Estimated px width of each entry of `items` as plotly.js lays it out
 # (legend/draw.js `getLegendItemWidth`): textGap (indentation + itemwidth + 2
 # itemGap) plus the trace's own `legendwidth`, else the box's `entrywidth` in
 # pixels, else the label.
-function _legend_entry_widths(p::Plot, box::AbstractDict, indices::Vector{Int})
+function _legend_entry_widths(p::Plot, box::AbstractDict, items::Vector{_LegendItem})
 	fontsize = _legend_entry_font_size(p, box)
 	family = _legend_entry_font_family(p, box)
 	itemwidth = something(_legend_real(get(box, :itemwidth, nothing)), Float64(_LEGEND_DEFAULT_ITEMWIDTH))
@@ -2334,13 +1601,11 @@ function _legend_entry_widths(p::Plot, box::AbstractDict, indices::Vector{Int})
 	textgap = indentation + itemwidth + 2 * _LEGEND_ITEM_GAP
 	entrywidth = get(box, :entrywidthmode, "pixels") == "fraction" ? nothing :
 		_legend_real(get(box, :entrywidth, nothing))
-	return map(indices) do index
-		fields = p.data[index].fields
-		own = _legend_real(get(fields, :legendwidth, nothing))
+	return map(items) do item
+		own = _legend_real(get(p.data[item.index].fields, :legendwidth, nothing))
 		(own !== nothing && own > 0) && return textgap + own
 		(entrywidth !== nothing && entrywidth > 0) && return textgap + entrywidth
-		name = get(fields, :name, "")
-		return textgap + _text_extent(name isa AbstractString ? name : string(name), fontsize; family = family)[1]
+		return textgap + _text_extent(item.label, fontsize; family = family)[1]
 	end
 end
 
@@ -2444,7 +1709,7 @@ function _legend_available_width(p::Plot, box::AbstractDict, span::Float64; lege
 		get(box, :xanchor, nothing) == "left" ? hi - x :
 		get(box, :xanchor, nothing) == "center" ? 2 * min(x - lo, hi - x) : nothing
 	reach === nothing && return cell
-	# plotly.js 2.35.2 wraps a horizontal legend anchored inside the paper at
+	# plotly.js wraps a horizontal legend anchored inside the paper at
 	# the plot-area width (`computeLegendDimensions`, `_maxWidth = gs.w`).
 	return clamp(reach * area, cell, area)
 end
@@ -2471,23 +1736,7 @@ function _legend_band_interval(p::Plot, xdom, ydom)
 	area = _legend_plot_area_width(p)
 	lo = -_legend_margin_lr(p, :l) / area
 	hi = 1 + _legend_margin_lr(p, :r) / area
-	for (key, value) in p.layout.fields
-		name = String(key)
-		domains = if occursin(r"^xaxis[0-9]*$", name)
-			entry = _symbol_dict(value)
-			cx = _domain_tuple(get(entry, :domain, nothing))
-			anchor = get(entry, :anchor, nothing)
-			(cx === nothing || !(anchor isa AbstractString) || !startswith(anchor, "y")) && continue
-			cy = _layout_axis_domain(p.layout, _axis_layout_key(anchor, :y))
-			cy === nothing && continue
-			(cx, cy)
-		elseif occursin(r"^(scene|polar|geo|ternary|smith|map|mapbox)[0-9]*$", name)
-			_layout_subplot_domain(p.layout, key)
-		else
-			nothing
-		end
-		domains === nothing && continue
-		cx, cy = domains
+	for (cx, cy, _) in _fin_plot_area_boxes(p.layout)
 		# another row: no overlap with the cell's y domain
 		(cy[2] <= ydom[1] + 1e-9 || cy[1] >= ydom[2] - 1e-9) && continue
 		cx[2] <= xdom[1] + 1e-9 && (lo = max(lo, cx[2]))
@@ -2525,12 +1774,14 @@ end
 # Box fields of a legend after its columns are removed: plotly's own default
 # order would become "grouped" again if other legend groups remain.
 function _legend_uncolumn_box!(p::Plot, legend_id::AbstractString)
+	_legend_columns_record!(p, legend_id, nothing)
 	key = Symbol(legend_id)
 	haskey(p.layout.fields, key) || return nothing
 	d = _symbol_dict(p.layout.fields[key])
 	order = get(d, :traceorder, nothing)
 	if order isa AbstractString && occursin("grouped", order)
 		d[:traceorder] = occursin("reversed", order) ? "reversed" : "normal"
+		delete!(d, :groupclick)
 		p.layout.fields[key] = attr(; d...)
 	end
 	return nothing
@@ -2548,9 +1799,9 @@ legend never runs into the neighbouring cell; with `who` non-empty a reduction
 is reported with a warning. Each entry's previous legend group (a stem or
 merged-duplicate group, or a user group) is replaced; the box gets
 `orientation="h"`, `traceorder="grouped"` (keeping "reversed"), no fraction
-`entrywidth` (a pixel one is kept and sizes the entries), and a title on top
-unless `title.side` is set; `layout.legend`
-gets `groupclick="toggleitem"` so a click toggles one entry, not its column.
+`entrywidth` (a pixel one is kept and sizes the entries), a title on top
+unless `title.side` is set, and `groupclick="toggleitem"` so a click toggles
+one entry, not its column.
 Legends that list pie slices, and legends without entries, get no columns.
 Returns the number of columns used (0 = none).
 """
@@ -2572,12 +1823,12 @@ function _legend_apply_columns!(
 		_legend_uncolumn_box!(p, legend_id)
 		return 0
 	end
-	widths = _legend_entry_widths(p, box, indices)
+	widths = _legend_entry_widths(p, box, _legend_items(p, indices))
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	title = _symbol_dict(get(box, :title, nothing))
 	title_text = get(title, :text, "")
 	has_title = title_text isa AbstractString && !isempty(strip(title_text))
-	# plotly.js 2.35.2 shifts the entries right by the title width for every
+	# plotly.js shifts the entries right by the title width for every
 	# side containing "left" ("left" and "top left": `computeLegendDimensions`).
 	title_left = has_title && occursin("left", string(get(title, :side, "top")))
 	# The title is drawn at its own size in the legend's family, as
@@ -2603,9 +1854,11 @@ function _legend_apply_columns!(
 	for (j, index) in enumerate(indices)
 		p.data[index].fields[:legendgroup] = _legend_column_group(legend_id, fill, columns[j], used)
 	end
+	_legend_columns_record!(p, legend_id, (Int(ncols), span < 1))
 	order = get(box, :traceorder, nothing)
 	box[:traceorder] = (order isa AbstractString && occursin("reversed", order)) ? "reversed+grouped" : "grouped"
 	box[:orientation] = "h"
+	box[:groupclick] = "toggleitem"
 	# A fraction `entrywidth` scales with the plot area (G59); a pixel one is
 	# kept, and the widths above already use it.
 	if get(box, :entrywidthmode, "pixels") == "fraction"
@@ -2617,17 +1870,54 @@ function _legend_apply_columns!(
 		box[:title] = attr(; title...)
 	end
 	p.layout.fields[key] = attr(; box...)
-	_legend_set_groupclick!(p)
 	return used
 end
 
-# plotly.js 2.35.2 reads `groupclick` from `layout.legend` for every legend.
-function _legend_set_groupclick!(p::Plot)
-	haskey(p.layout.fields, :legend) || return nothing
-	d = _symbol_dict(p.layout.fields[:legend])
-	get(d, :groupclick, nothing) == "toggleitem" && return nothing
-	d[:groupclick] = "toggleitem"
-	p.layout.fields[:legend] = attr(; d...)
+# What was asked of the columns of each legend, `[column count, cell legend?]`
+# under its id: a count reduced to the room a legend had is raised again when
+# the figure grows (`_legend_reflow_columns!`).
+const _LEGEND_COLUMNS_KEY = Symbol("plotlysupply:legendcolumns")
+
+function _legend_columns_records(p::Plot)
+	record = _fin_meta_get(p.layout, _LEGEND_COLUMNS_KEY)
+	return record isa AbstractDict ? Dict{String, Any}(string(k) => v for (k, v) in record) : Dict{String, Any}()
+end
+
+function _legend_columns_record!(p::Plot, legend_id::AbstractString, wanted)
+	records = _legend_columns_records(p)
+	if wanted === nothing
+		haskey(records, legend_id) || return nothing
+		delete!(records, legend_id)
+	else
+		records[String(legend_id)] = Any[wanted...]
+	end
+	_fin_meta_set!(p.layout, _LEGEND_COLUMNS_KEY, isempty(records) ? nothing : records)
+	return nothing
+end
+
+# The columns of every column legend again, for the room of a new figure size
+# (`figsize!`): the row break of the old page width was kept, and a legend of
+# three entries stood in two rows on a page twice as wide.
+function _legend_reflow_columns!(fig)
+	p = _plot_obj(fig)
+	legends = Dict{String, Tuple{Char, Int}}()
+	for trace in p.data
+		trace isa GenericTrace || continue
+		info = _legend_column_info(get(trace.fields, :legendgroup, nothing))
+		info === nothing || (legends[info[1]] = (info[2], info[4]))
+	end
+	isempty(legends) && return nothing
+	# The fast path shares the traces with the live figure: the call is staged
+	# again with traces of its own.
+	fig isa _HighLevelStagedPlotMutation && throw(_FinNeedsFullStaging())
+	records = _legend_columns_records(p)
+	area = _legend_settled_area_width(p)
+	for (legend_id, (fill, n)) in legends
+		wanted, cell = get(records, legend_id, (n, false))
+		domain = cell ? _legend_cell_domain(p, legend_id) : nothing
+		_legend_apply_columns!(p, legend_id, fill == 'r' ? length(p.data) : max(Int(wanted), 1);
+			fill = fill, span = domain === nothing ? 1.0 : domain[1][2] - domain[1][1], who = "", area = area)
+	end
 	return nothing
 end
 
@@ -2750,7 +2040,7 @@ end
 # stacked or fill-to-another-trace areas, and polar cells the estimate does
 # not model (sectors, holes, fills to another trace) keep the top right.
 
-# Angular tick labels of a polar cell (measured on plotly.js 2.35.2 renders,
+# Angular tick labels of a polar cell (measured on plotly.js renders,
 # 12 px font): one every 45 degrees (whatever the size) unless `dtick` or
 # `tickvals` say otherwise, each about 26 x 15 px ("135°"), its near edge
 # 3 px outside the circle.
@@ -2787,10 +2077,9 @@ function _legend_box_size(
 )
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
 	get(box, :visible, true) === false && return nothing
-	indices = _legend_entry_indices(p, legend_id)
-	before > 0 && filter!(index -> index < before, indices)
-	isempty(indices) && return nothing
-	widths = _legend_entry_widths(p, box, indices)
+	items = _legend_items(p, legend_id; before = before)
+	isempty(items) && return nothing
+	widths = _legend_entry_widths(p, box, items)
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	title = _symbol_dict(get(box, :title, nothing))
 	title_text = get(title, :text, "")
@@ -2801,8 +2090,8 @@ function _legend_box_size(
 	title_left = title_px > 0 &&
 		occursin("left", string(get(title, :side, orientation == "h" ? "left" : "top")))
 	width = if _legend_column_layout(p, legend_id) !== nothing
-		columns = map(indices) do index
-			info = _legend_column_info(get(p.data[index].fields, :legendgroup, nothing))
+		columns = map(items) do item
+			info = _legend_column_info(get(p.data[item.index].fields, :legendgroup, nothing))
 			info === nothing ? 0 : info[3]
 		end
 		_legend_columns_width(widths, columns, frame, 0.0)
@@ -2814,11 +2103,11 @@ function _legend_box_size(
 		maximum(widths) + _LEGEND_ITEM_GAP + 2 * frame
 	end
 	width = title_left ? width + title_px : max(width, title_px + 2 * frame)
-	return (width, _legend_box_height(p, legend_id, indices; orientation = orientation, wrap = wrap))
+	return (width, _legend_box_height(p, legend_id, items; orientation = orientation, wrap = wrap))
 end
 
 # Entries per row and rows of a horizontal legend with entry widths `widths`
-# (px) and border `frame` wrapped at `max_width` px, as plotly.js 2.35.2 lays
+# (px) and border `frame` wrapped at `max_width` px, as plotly.js lays
 # it out (legend/draw.js computeLegendDimensions, no `entrywidth`): one row
 # of their own widths when they fit, else every entry takes the widest one's
 # width plus the item gap, a new row starting at the entry that would reach
@@ -2843,19 +2132,13 @@ end
 
 # Slack (px) added to the estimated (width, height) of a cell legend before
 # scoring positions: `_legend_box_size` is within about 5 px of the width and
-# exact in height for the boxes plotly.js 2.35.2 draws (measured: 74.8 vs 78,
+# exact in height for the boxes plotly.js draws (measured: 74.8 vs 78,
 # 107 vs 110, 246.7 vs 242 px wide; 31 and 50 px high), and a Cartesian marker
 # reaches a few px beyond its centre.
 const _LEGEND_CELL_SLACK_PX = (4.0, 2.0)
 
-# Share of the cell width by which the side of an outside cell legend (right
-# of the cell or below it) must be the wrong one before the rule moves it to
-# the other: the choice is a soft one (a column leaving the plot area half
-# its width), and moving the legend moves the cell it is scored on.
-const _LEGEND_SIDE_HYSTERESIS = 0.05
-
 """
-	_legend_best_cell_position(p, legend_id, xdom, ydom; before = 0, plot_px = nothing, current = nothing, inset = _DEFAULT_LEGEND_INSET[]) -> Union{Symbol, Nothing}
+	_legend_best_cell_position(p, legend_id, xdom, ydom; before = 0, plot_px = nothing, inset = _DEFAULT_LEGEND_INSET[]) -> Union{Symbol, Nothing}
 
 The position of `_SCAT_LEGEND_POSITIONS` (relative to the cell's axes) where
 cell legend `legend_id` of the cell with paper domains `xdom` x `ydom` covers
@@ -2864,15 +2147,11 @@ apply. `before > 0` scores only the traces before index `before` (the cell as
 it was before an append), to tell an automatic placement from the user's.
 `plot_px` (width, height) is the plot px the domains are fractions of; by
 default the layout's size less its margins (`_scat_legend_figure_px`).
-`current` is the outside position (`:outside_right`, `:outside_bottom`) the
-legend has now, if any: it keeps it while the choice between the two is
-within `_LEGEND_SIDE_HYSTERESIS` of the cell width (see the note below).
 `inset` is the legend inset the box is drawn at (the SubplotFigure's
 `legend_inset`): every candidate is scored where `_legend_placement` puts it.
 """
 function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, ydom; before::Integer = 0,
-		plot_px = nothing, current::Union{Nothing, Symbol} = nothing,
-		inset::Tuple{Float64, Float64} = _DEFAULT_LEGEND_INSET[])
+		plot_px = nothing, inset::Tuple{Float64, Float64} = _DEFAULT_LEGEND_INSET[])
 	indices = Int[]
 	for (index, trace) in enumerate(p.data)
 		before > 0 && index >= before && break
@@ -2894,6 +2173,8 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	legend_size = _legend_box_size(p, legend_id; before = before, orientation = orientation)
 	legend_size === nothing && return nothing
 	legend_size = (legend_size[1] + _LEGEND_CELL_SLACK_PX[1], legend_size[2] + _LEGEND_CELL_SLACK_PX[2])
+	aspect = _legend_chart_aspect(p, legend_id, w, h)
+	aspect === nothing || return _legend_chart_side(p, legend_id, w, h, legend_size, aspect; before = before)
 	first_trace = p.data[indices[1]]
 	if string(get(first_trace.fields, :type, "scatter")) in ("scatterpolar", "scatterpolargl")
 		subplot = Symbol(string(get(first_trace.fields, :subplot, "polar")))
@@ -2944,15 +2225,9 @@ function _legend_best_cell_position(p::Plot, legend_id::AbstractString, xdom, yd
 	# moved the same legend below (Z72: a 160 px column beside cells of
 	# 366 px, which narrowed every cell to 331 px, so the third cell's
 	# legend went below its cell while the others stayed beside theirs).
-	# A legend outside already keeps its side while the choice is within
-	# `_LEGEND_SIDE_HYSTERESIS` of the width (of the plot area for the row,
-	# of the band for the column): its own room moves the cell (an
-	# equal-aspect neighbour fitted to the height the bottom margin leaves),
-	# and chama_a6 went right, below and right again on every pass.
 	band = max(w, width_px * _legend_cell_band_span(p.layout, xdom; xaxis = host_x))
-	keep = current === :outside_bottom ? 1.0 : current === :outside_right ? -1.0 : 0.0
-	outside = _legend_row_width(p, legend_id, before) <= w + keep * _LEGEND_SIDE_HYSTERESIS * w ||
-		legend_size[1] + _ROOM_GAP > band / 2 - keep * _LEGEND_SIDE_HYSTERESIS * band ? :outside_bottom : :outside_right
+	outside = _legend_row_width(p, legend_id, before) <= w || legend_size[1] + _ROOM_GAP > band / 2 ?
+		:outside_bottom : :outside_right
 	(legend_size[1] > w || legend_size[2] > h) && return outside
 	return _scat_best_legend_position(
 		p, main, _axis_layout_key(host_x, :x), host_x, w, h, legend_size;
@@ -3021,10 +2296,9 @@ end
 # index `before` only.
 function _legend_row_width(p::Plot, legend_id::AbstractString, before::Integer = 0)
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
-	indices = _legend_entry_indices(p, legend_id)
-	before > 0 && filter!(index -> index < before, indices)
-	isempty(indices) && return Inf
-	widths = _legend_entry_widths(p, box, indices)
+	items = _legend_items(p, legend_id; before = before)
+	isempty(items) && return Inf
+	widths = _legend_entry_widths(p, box, items)
 	frame = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 	return sum(widths) + _LEGEND_ITEM_GAP * length(widths) + 2 * frame
 end
@@ -3314,28 +2588,33 @@ function _text_is_centred_cell_title(item, xdom, ydom)
 		isapprox(y, ydom[2]; atol = 1e-9)
 end
 
-# The `column_titles` annotation(s) of cell (row, col) (`subplots`: named
-# "plotlysupply:title!:<row>:<col>:column", with ":<k>" for column k of a
-# cell spanning several columns): a panel title of the cell replaces them
-# (layout-fuzz-r2-13: both were drawn on the same line). Row titles sit
-# beside the row and stay.
-function _text_is_column_title(item, row::Integer, col::Integer)
-	name = _cmn_item_name(item)
-	name isa AbstractString || return false
-	prefix = "plotlysupply:title!:$(row):$(col):column"
-	startswith(name, prefix) || return false
-	rest = SubString(name, ncodeunits(prefix) + 1)
-	return isempty(rest) || occursin(r"^:[0-9]+$", rest)
-end
-
-function _text_drop_centred_cell_title!(fig, xdom, ydom, row::Integer, col::Integer)
+# Drops the unnamed title of the cell with the domains `xdom` x `ydom`. The
+# named `column_titles` of `subplots` stay: they stand above the panel titles
+# (`_lt_titles`).
+function _text_drop_centred_cell_title!(fig, xdom, ydom)
 	existing = get(_cmn_layout(fig).fields, :annotations, nothing)
 	existing isa AbstractVector || return nothing
-	kept = Any[item for item in existing
-		if !(_text_is_centred_cell_title(item, xdom, ydom) || _text_is_column_title(item, row, col))]
+	kept = Any[item for item in existing if !_text_is_centred_cell_title(item, xdom, ydom)]
 	length(kept) == length(existing) && return nothing
 	relayout!(_cmn_relayout_target(fig); annotations = kept)
 	return nothing
+end
+
+# The font of a panel title set by `title!`: that of the title it replaces,
+# else the size `subplots(…; subplot_titles)` gives in the style of the figure.
+function _text_panel_title_font(fig, name::String, xdom, ydom, fontsize::Float64)
+	font = Dict{Symbol, Any}()
+	items = get(_cmn_layout(fig).fields, :annotations, nothing)
+	if items isa AbstractVector
+		for item in items
+			(_cmn_mapping_get(item, :name) == name || _text_is_centred_cell_title(item, xdom, ydom)) || continue
+			merge!(font, _symbol_dict(something(_cmn_mapping_get(item, :font), font)))
+		end
+	end
+	title_size = _figure_style(fig).title_fontsize
+	fontsize > 0 ? (font[:size] = _text_number(fontsize)) :
+		get!(font, :size, title_size > 0 ? _text_number(title_size) : _SUBPLOT_TITLE_SIZE)
+	return attr(; font...)
 end
 
 function _text_panel_title!(fig, target, text, align::Symbol, fontsize::Float64, bold::Bool, offset)
@@ -3363,8 +2642,8 @@ function _text_panel_title!(fig, target, text, align::Symbol, fontsize::Float64,
 		:yshift => _text_number(_TEXT_PANEL_GAP + dy),
 		:showarrow => false,
 	)
-	fontsize > 0 && (annotation[:font] = attr(size = _text_number(fontsize)))
-	_text_drop_centred_cell_title!(fig, xdom, ydom, target.row, target.col)
+	annotation[:font] = _text_panel_title_font(fig, name, xdom, ydom, fontsize)
+	_text_drop_centred_cell_title!(fig, xdom, ydom)
 	_upsert_named!(fig, :annotations, name, [attr(annotation)]; who = "title!")
 	_text_refit_panel_label!(fig, target)
 	# D12: the room providers (room_providers.jl) stack it above a top axis
@@ -3445,7 +2724,7 @@ end
 # each side (attribute defaults).
 const _TEXT_ANNOTATION_FRAME = 4.0
 
-# Estimated height (px) of legend box `legend_id` as plotly.js 2.35.2 lays it
+# Estimated height (px) of legend box `legend_id` as plotly.js lays it
 # out (legend/draw.js computeLegendDimensions): entry rows of max(text height,
 # 16) + 3 px - one per entry for a vertical legend, the longest column for a
 # column legend, rows of the plot-area width for a plain horizontal legend -,
@@ -3454,32 +2733,29 @@ const _TEXT_ANNOTATION_FRAME = 4.0
 function _legend_box_height(
 	p::Plot,
 	legend_id::AbstractString,
-	indices::Vector{Int} = _legend_entry_indices(p, legend_id);
+	items::Vector{_LegendItem} = _legend_items(p, legend_id);
 	orientation::Union{Nothing, AbstractString} = nothing,
 	wrap::Union{Nothing, Real} = nothing,
 )
 	box = _symbol_dict(get(p.layout.fields, Symbol(legend_id), nothing))
 	get(box, :visible, true) === false && return 0.0
-	isempty(indices) && return 0.0
+	isempty(items) && return 0.0
 	fontsize = _legend_entry_font_size(p, box)
-	heights = map(indices) do index
-		name = get(p.data[index].fields, :name, "")
-		max(_text_extent(name isa AbstractString ? name : string(name), fontsize)[2], 16.0) + 3
-	end
+	heights = map(item -> max(_text_extent(item.label, fontsize)[2], 16.0) + 3, items)
 	orientation === nothing && (orientation = something(get(box, :orientation, nothing), "v"))
 	order = get(box, :traceorder, "")
 	body = if orientation != "h"
-		sum(heights) + _legend_group_gaps(p, box, legend_id, indices)
+		sum(heights) + _legend_group_gaps(p, box, legend_id, items)
 	elseif order isa AbstractString && occursin("grouped", order)
 		columns = Dict{Any, Float64}()
-		for (j, index) in enumerate(indices)
-			group = get(p.data[index].fields, :legendgroup, "")
-			key = (group isa AbstractString && !isempty(group)) ? group : index
+		for (j, item) in enumerate(items)
+			group = get(p.data[item.index].fields, :legendgroup, "")
+			key = (group isa AbstractString && !isempty(group)) ? group : j
 			columns[key] = get(columns, key, 0.0) + heights[j]
 		end
 		maximum(values(columns))
 	else
-		widths = _legend_entry_widths(p, box, indices)
+		widths = _legend_entry_widths(p, box, items)
 		frame_px = something(_legend_real(get(box, :borderwidth, nothing)), 0.0)
 		_, rows = _legend_wrap(widths, frame_px, something(wrap, _legend_plot_area_width(p)))
 		max(rows, 1) * maximum(heights)
@@ -3500,8 +2776,8 @@ end
 # plotly.js's default `legend.tracegroupgap` (px).
 const _LEGEND_TRACEGROUPGAP = 10.0
 
-# Px plotly.js 2.35.2 keeps between the groups of the vertical legend
-# `legend_id` listing `indices`: `tracegroupgap` (default 10) for each group
+# Px plotly.js keeps between the groups of the vertical legend
+# `legend_id` listing `items`: `tracegroupgap` (default 10) for each group
 # after the first when its order is "grouped" (legend/draw.js
 # computeLegendDimensions), as it is by default once a visible trace of the
 # legend has a legend group (legend/defaults.js; the stems of `plot_stem`).
@@ -3509,7 +2785,7 @@ const _LEGEND_TRACEGROUPGAP = 10.0
 # a group being one of its own; entries of which none has a group are one
 # group. 0 for a legend that is not grouped (a stem legend was estimated
 # 20 px shorter than drawn).
-function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractString, indices::Vector{Int})
+function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractString, items::Vector{_LegendItem})
 	group_name(group) = (group isa AbstractString && !isempty(group)) ? String(group) :
 		(group isa Real && !(group isa Bool)) ? string(group) : nothing
 	order = get(box, :traceorder, nothing)
@@ -3527,8 +2803,8 @@ function _legend_group_gaps(p::Plot, box::AbstractDict, legend_id::AbstractStrin
 	grouped || return 0.0
 	groups = Set{String}()
 	alone = 0
-	for index in indices
-		group = group_name(get(p.data[index].fields, :legendgroup, nothing))
+	for item in items
+		group = group_name(get(p.data[item.index].fields, :legendgroup, nothing))
 		group === nothing ? (alone += 1) : push!(groups, group)
 	end
 	isempty(groups) && return 0.0
@@ -3630,9 +2906,10 @@ title of one panel.
   Existing title styling (font family/colour) is kept.
 - Panel title: an annotation named `"plotlysupply:title:<row>:<col>"` placed
   just above the cell's axes (`x` = left edge / centre / right edge of the cell
-  per `align`, `yanchor="bottom"`, 4 px gap). Calling it again replaces it; it
-  also replaces a centred `subplot_titles`/`column_titles` annotation of that
-  cell. [`set_fonts!`](@ref) styles it as a title. A left/right-aligned panel
+  per `align`, `yanchor="bottom"`, 4 px gap). Calling it again replaces it and
+  keeps its font; so does the first call on a cell with one of the
+  `subplot_titles`. A new one has the size of `subplot_titles`. `column_titles`
+  stay above it. [`set_fonts!`](@ref) styles it as a title. A left/right-aligned panel
   title moves an outside [`panel_labels!`](@ref) label at the same top corner
   beside the corner (outside the axes), so they do not overlap.
   The title sits above everything placed above the axes (a top x axis, also
@@ -3659,7 +2936,8 @@ text); `""` removes the title.
 # Keywords
 - `row`, `col` (`Integer`, both or neither): the panel (SubplotFigure only).
 - `align::Symbol = :center`: `:left`, `:center` or `:right`.
-- `fontsize::Real = 0`: font size in px (0 = unchanged / Plotly default).
+- `fontsize::Real = 0`: font size in px (0 = unchanged, for a new title the
+  title size of the figure's style).
 - `bold::Bool = false`: plain text is wrapped in `<b>…</b>`; for labels with
   math, the text runs become `\\textbf{…}` (HTML tags cannot wrap math) and the
   math itself is unchanged.
@@ -4092,9 +3370,12 @@ function _text_proxy_for_kind(proxy::GenericTrace, kind::Symbol, who::AbstractSt
 	elseif kind === :ternary
 		fields[:a] = gap(); fields[:b] = gap(); fields[:c] = gap()
 		"scatterternary"
-	elseif kind in (:geo, :map, :mapbox)
+	elseif kind === :smith
+		fields[:real] = gap(); fields[:imag] = gap()
+		"scattersmith"
+	elseif kind in (:geo, :map)
 		fields[:lat] = gap(); fields[:lon] = gap()
-		kind === :geo ? "scattergeo" : kind === :map ? "scattermap" : "scattermapbox"
+		kind === :geo ? "scattergeo" : "scattermap"
 	else
 		throw(ArgumentError(
 			"$(who): a $(kind) cell (pie, sunburst, …) has no axes to hold a " *
@@ -4110,11 +3391,6 @@ function _text_legend_target(legend_target, who::AbstractString)
 	))
 	return legend_target
 end
-
-# plotly.js line dash values: the named styles, or a dash-length list such as
-# "5px,10px,2px,2px" (px or % lengths).
-const _TEXT_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _TEXT_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
 
 # One proxy colour keyword, validated and written as canonical CSS
 # ("#RRGGBB" or "rgba(r,g,b,a)") so plotly.js draws what the user named:
@@ -4146,12 +3422,7 @@ function _text_proxy(label, who; mode, color, dash, linewidth, marker_symbol, ma
 	marker_line_color = _text_proxy_color(marker_line_color, "marker_line_color", who)
 	# A patch has no open-symbol variant: "none" is an unfilled square.
 	patch === true && marker_color == "none" && (marker_color = "rgba(0,0,0,0)")
-	dash_s = String(dash)
-	(isempty(dash_s) || dash_s in _TEXT_DASH_NAMES || occursin(_TEXT_DASH_LIST, dash_s)) ||
-		throw(ArgumentError(
-			"$(who): `dash` must be one of $(join(repr.(_TEXT_DASH_NAMES), ", ")) or a " *
-			"dash-length list such as \"5px,10px\"; got $(repr(dash_s)).",
-		))
+	dash = _line_dash(dash, who)
 	# Report mathtext errors under this function's name (`_proxy_trace` labels
 	# the name again; `_label` is idempotent).
 	_text_checked_label(label, who)
@@ -4264,11 +3535,15 @@ function legend_entry!(
 		proxy.fields[:scene] = String(key)
 	elseif kind === :geo && key !== :geo
 		proxy.fields[:geo] = String(key)
-	elseif kind in (:polar, :ternary, :map, :mapbox) && key !== kind
+	elseif kind in (:polar, :ternary, :smith, :map) && key !== kind
 		proxy.fields[:subplot] = String(key)
 	end
+	state = _scat_legend_state(fig)
 	push!(_plot_data(fig), proxy)
 	_apply_default_legend!(fig)
+	# A legend this entry creates, or one the best-position rule placed, keeps
+	# clear of the curves.
+	_scat_place_legend!(fig, state)
 	_refresh!(fig)
 	return nothing
 end
@@ -4282,7 +3557,7 @@ function _text_legend_entry_sf_impl!(sf::SubplotFigure, label::AbstractString; r
 	p = _cmn_plot(sf)
 	_validate_subplot_traces!(p, (proxy,), target.row, target.col)
 	PlotlyBase.add_trace!(p, proxy; row = target.row, col = target.col)
-	_refresh_subplot_legends!(sf, p; first_new = length(p.data))
+	_refresh_subplot_legends!(sf, p; first_new = length(p.data), auto = true)
 	_refresh!(getfield(sf, :fig))
 	return sf
 end

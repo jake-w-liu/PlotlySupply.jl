@@ -58,11 +58,8 @@ plot_scatter!(fig, 1:10, rand(10); legend = "second", color = "crimson")
 
 While the package default position is `:topright`
 ([`get_default_legend_position`](@ref)), a figure whose traces are lines,
-markers, filled areas (to zero or `toself`), bars, boxes or violins, on
-numeric, category or date axes (`plot_scatter`, `plot_stem`, `plot_area`, the
-line family `plot_band`, `plot_segments`, `plot_vlines`, `plot_hlines`,
-`plot_ecdf`, `plot_kde`, `plot_complex`, and `plot_bar`, `plot_box`,
-`plot_violin`), puts its legend at the first free one of `:topright`, `:topleft`, `:bottomleft`,
+markers, filled or stacked areas, 2-D meshes, bars, histograms, boxes, violins,
+funnels, waterfalls or candlesticks, on numeric, category or date axes, puts its legend at the first free one of `:topright`, `:topleft`, `:bottomleft`,
 `:bottomright`, `:right`, `:left`, `:bottom`, `:top` (matplotlib's "best"); the
 centre is never chosen automatically. When none of them is free the legend goes
 outside: to the right of the plot (`:outside_right`) when the plot area is at
@@ -70,12 +67,8 @@ least 360 px wide, below it (`:outside_bottom`) otherwise, and the layout
 engine reserves the room at the next finalize (display, `savefig`, any
 mutator). A legend you place with [`set_legend!`](@ref) or a `position`
 keyword is never moved. Quiver and streamline figures follow the same rule;
-polar cells never go outside automatically. A histogram with explicit `bins`,
-or on a logarithmic axis, is counted in Julia and drawn as bars, so it follows
-the rule like `plot_bar`: its legend goes to the first free position of
-that list. A figure with any other trace (a histogram that
-plotly.js bins, a heatmap or contour, stacked areas, a fill to another trace)
-keeps the top right:
+polar cells never go outside automatically. A figure with a trace whose shape
+the rule does not know (such as a fill to another trace) keeps the top right:
 
 ```julia
 fig = plot_scatter(1:10, (1:10) .^ 2; legend = "squares")
@@ -146,7 +139,8 @@ fig = plot_complex(z; unit_circle = true, mode = "markers", legend = "8th roots"
 range (a one-sided limit `(nothing, b)` or `(a, nothing)` fixes one end and lets
 the other autorange; `trange` is always two-sided), and `direction`/`rotation`
 orient the angle. The radial tick labels sit
-on the 22.5° spoke of a full circle (`rlabel_angle` moves them), and a radial
+on the 22.5° spoke of a full circle, on a small panel a little further from the
+"0°" label (`rlabel_angle` moves them), and a radial
 axis without tick settings gets at most 6 ticks. The Cartesian axis keywords
 do not apply to a polar plot.
 

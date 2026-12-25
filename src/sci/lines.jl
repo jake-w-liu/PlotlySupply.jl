@@ -384,7 +384,7 @@ function _band_impl!(
 			:fillcolor => _rgba(band_color, fill_opacity; who = who),
 			:line => attr(color = line_color, width = edge_width),
 			:hoverinfo => "skip",
-			:name => isempty(style.name) ? "" : _label(style.name),
+			:name => _legend_label(style.name),
 		)
 		pattern = _hatch_pattern(hatch; color = line_color, who = who)
 		pattern === nothing || (fields[:fillpattern] = pattern)
@@ -442,8 +442,8 @@ surround. Error bands: `plot_band(x, y .- e, y .+ e)`.
   `:decades`/`:auto`).
 
 A band takes none of the active [`PlotStyle`](@ref)'s per-trace defaults (its
-outline is the `linewidth` keyword). A legend created on a figure holding a
-band stays at the default corner.
+outline is the `linewidth` keyword). The legend takes the first corner or edge
+that the bands leave free, as for [`plot_scatter`](@ref).
 
 #### Example
 
@@ -575,6 +575,7 @@ function _segments_impl!(
 	who::AbstractString,
 	constructor::Bool,
 	names::NTuple{4, Symbol} = (:x0, :y0, :x1, :y1),
+	pad_x::Bool = false,
 	secondary_y::Bool = false,
 	color = "",
 	linewidth::Real = 0,
@@ -625,10 +626,16 @@ function _segments_impl!(
 
 	ykey, yref, legend_state = _lines_target_axis!(fig, who, secondary_y)
 	data = _plot_data(fig)
-	push!(
-		data,
-		_scat_trace(Dict{Symbol, Any}(:x => sx, :y => sy), "scatter", style, who; yref = yref),
-	)
+	trace = _scat_trace(Dict{Symbol, Any}(:x => sx, :y => sy), "scatter", style, who; yref = yref)
+	if pad_x
+		# plotly.js does not pad the x range of lines, which drew the first and
+		# the last of the vertical lines on the frame: the finalizer pads the
+		# axis over this extent, as it does for arrows (`_fin_padded_extent`).
+		lo = min(minimum(values[1]; init = Inf), minimum(values[3]; init = Inf))
+		hi = max(maximum(values[1]; init = -Inf), maximum(values[3]; init = -Inf))
+		lo < hi && (trace.fields[:meta] = Dict{Symbol, Any}(_FIELD2D_ANCHOR_META => Any[lo, hi, nothing, nothing]))
+	end
+	push!(data, trace)
 	# A segment collection takes the style's line width and dash cycle (unless
 	# `linewidth`/`dash` are given) but no cycle markers on its end points.
 	_scat_apply_style!(fig, length(data); explicit = _SCAT_STYLE_NO_MARKERS)
@@ -834,7 +841,7 @@ function plot_vlines(
 		height, fontsize)
 	fig = _lines_new_figure()
 	_segments_impl!(fig, x, ymin, x, ymax; who = "plot_vlines", constructor = true,
-		names = (:x, :ymin, :x, :ymax), color, linewidth, dash, opacity, legend,
+		pad_x = true, names = (:x, :ymin, :x, :ymax), color, linewidth, dash, opacity, legend,
 		showlegend, figure)
 	return _lines_show(fig, show, figure)
 end
@@ -891,7 +898,7 @@ function plot_vlines!(
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
 	_segments_impl!(fig, x, ymin, x, ymax; who, constructor = false, secondary_y,
-		names = (:x, :ymin, :x, :ymax), color, linewidth, dash, opacity, legend,
+		pad_x = true, names = (:x, :ymin, :x, :ymax), color, linewidth, dash, opacity, legend,
 		showlegend, figure)
 	_refresh!(fig)
 	return nothing
@@ -952,7 +959,7 @@ function plot_hlines(
 		height, fontsize)
 	fig = _lines_new_figure()
 	_segments_impl!(fig, xmin, y, xmax, y; who = "plot_hlines", constructor = true,
-		names = (:xmin, :y, :xmax, :y), color, linewidth, dash, opacity, legend,
+		pad_x = true, names = (:xmin, :y, :xmax, :y), color, linewidth, dash, opacity, legend,
 		showlegend, figure)
 	return _lines_show(fig, show, figure)
 end
@@ -1008,7 +1015,7 @@ function plot_hlines!(
 		yticks, yticklabels, xtickformat, ytickformat, equalar, grid, title, width,
 		height, fontsize)
 	_segments_impl!(fig, xmin, y, xmax, y; who, constructor = false, secondary_y,
-		names = (:xmin, :y, :xmax, :y), color, linewidth, dash, opacity, legend,
+		pad_x = true, names = (:xmin, :y, :xmax, :y), color, linewidth, dash, opacity, legend,
 		showlegend, figure)
 	_refresh!(fig)
 	return nothing

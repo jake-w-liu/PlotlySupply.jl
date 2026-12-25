@@ -1,114 +1,27 @@
-# PlotlyBase 0.8.23 predates Plotly.js' MapLibre-backed `map` subplot and the
-# scattermap/choroplethmap/densitymap trace types.  Keep compatibility local to
-# PlotlySupply: mutating PlotlyBase's private subplot registries would change
-# process-wide behaviour and still would not update its older bundled schema.
+# Subplot grids. PlotlyBase's `Layout(::Subplots)` lays out the cells; blank
+# cells, shared axes and titles are derived here from its routing table.
 
-const _MODERN_MAP_TRACE_TYPES = (
-	:scattermap,
-	:choroplethmap,
-	:densitymap,
-)
-
-const _MODERN_MAP_SPEC_KINDS = (
-	:map,
-	_MODERN_MAP_TRACE_TYPES...,
-)
-
-"""
-Classify a trace for PlotlySupply's subplot validation.
-
-Modern MapLibre traces are handled locally.  Every other trace continues
-through PlotlyBase's schema-driven classifier, preserving its existing
-behaviour (including errors for unknown trace types).
-"""
-function _plotlysupply_subplot_kind_from_trace_type(trace_type::Symbol)
-	trace_type in _MODERN_MAP_TRACE_TYPES && return "map"
-	return PlotlyBase.get_subplotkind_from_trace_type(trace_type)
+# The subplot kind ("xy", "scene", "map", "domain", ...) of a trace type, or
+# `nothing` for a type plotly.js does not have.
+function _subplot_kind_of_trace_type(trace_type::Symbol)
+	type = Symbol(_current_trace_type(String(trace_type)))
+	type in PlotlyBase._TRACE_TYPES || return nothing
+	kind = PlotlyBase.get_subplotkind_from_trace_type(type)
+	return kind isa AbstractString ? String(kind) : nothing
 end
 
-_is_modern_map_spec_kind(kind::AbstractString) =
-	Symbol(kind) in _MODERN_MAP_SPEC_KINDS
+# The subplot kind a `Spec` names: a kind, or a trace type drawn in one.
+_subplot_spec_kind(kind::AbstractString) =
+	something(_subplot_kind_of_trace_type(Symbol(kind)), _current_subplot_id(kind))
 
-function _subplot_effective_single_kind(kind::AbstractString)
-	kind_symbol = Symbol(kind)
-	kind_symbol in _MODERN_MAP_SPEC_KINDS && return "map"
-
-	# A Spec may name a trace type instead of a subplot kind.  Ask PlotlyBase
-	# only for trace names it advertises; calling its classifier for an
-	# arbitrary symbol indexes the old schema and raises a KeyError.
-	if kind_symbol in PlotlyBase._TRACE_TYPES
-		classified = PlotlyBase.get_subplotkind_from_trace_type(kind_symbol)
-		classified isa AbstractString || throw(ArgumentError(
-			"Plotly trace type $(repr(kind)) has no subplot kind.",
-		))
-		return String(classified)
-	end
-	return String(kind)
+# `cell` (a `Spec` or an `Inset`) with a retired kind replaced by its successor.
+function _current_subplot_cell(cell::Union{Spec, Inset})
+	kind = _current_subplot_id(_current_trace_type(cell.kind))
+	kind == cell.kind && return cell
+	fields = (name => getfield(cell, name) for name in fieldnames(typeof(cell)) if name !== :kind)
+	return typeof(cell)(; fields..., kind = kind)
 end
-
-function _modern_map_proxy_spec(spec::Spec)
-	_is_modern_map_spec_kind(spec.kind) || return spec
-	return Spec(
-		kind = "mapbox",
-		secondary_y = spec.secondary_y,
-		colspan = spec.colspan,
-		rowspan = spec.rowspan,
-		l = spec.l,
-		r = spec.r,
-		b = spec.b,
-		t = spec.t,
-	)
-end
-
-function _modern_map_proxy_inset(inset::Inset)
-	_is_modern_map_spec_kind(inset.kind) || return inset
-	return Inset(
-		cell = inset.cell,
-		kind = "mapbox",
-		colspan = inset.colspan,
-		rowspan = inset.rowspan,
-		l = inset.l,
-		w = inset.w,
-		b = inset.b,
-		h = inset.h,
-	)
-end
-
-function _contains_modern_map(sp::Subplots)
-	for row in 1:sp.rows, col in 1:sp.cols
-		spec = sp.specs[row, col]
-		if !ismissing(spec) && _is_modern_map_spec_kind(spec.kind)
-			return true
-		end
-	end
-	if sp.insets isa AbstractVector
-		for inset in sp.insets
-			_is_modern_map_spec_kind(inset.kind) && return true
-		end
-	end
-	return false
-end
-
-function _modern_map_proxy_specs(specs)
-	proxy = Matrix{Union{Missing,Spec}}(undef, size(specs))
-	for index in eachindex(specs)
-		spec = specs[index]
-		proxy[index] =
-			ismissing(spec) ?
-			missing :
-			_modern_map_proxy_spec(spec)
-	end
-	return proxy
-end
-
-function _modern_map_proxy_insets(insets)
-	insets isa AbstractVector || return insets
-	proxy = Vector{Inset}(undef, length(insets))
-	for index in eachindex(insets)
-		proxy[index] = _modern_map_proxy_inset(insets[index])
-	end
-	return proxy
-end
+_current_subplot_cell(::Missing) = missing
 
 # Reconstruct rather than mutate a caller's Subplots.  Passing all fields
 # except grid_ref preserves explicit computed-field overrides accepted by
@@ -152,81 +65,6 @@ function _rebuild_subplots(
 		return Subplots(; values...)
 	end
 	return Subplots(; values..., grid_ref = grid_ref)
-end
-
-_numbered_subplot_key(prefix::AbstractString, index::Int) =
-	Symbol(prefix * (index == 1 ? "" : string(index)))
-
-function _append_map_translation!(
-	translations::Vector{Tuple{Symbol,Symbol,String}},
-	effective_kind::String,
-	placeholder_index::Int,
-	map_index::Int,
-	mapbox_index::Int,
-)
-	if effective_kind == "map"
-		map_index += 1
-		new_key = _numbered_subplot_key("map", map_index)
-	elseif effective_kind == "mapbox"
-		mapbox_index += 1
-		new_key = _numbered_subplot_key("mapbox", mapbox_index)
-	else
-		return placeholder_index, map_index, mapbox_index
-	end
-
-	placeholder_index += 1
-	old_key = _numbered_subplot_key("mapbox", placeholder_index)
-	push!(translations, (old_key, new_key, effective_kind))
-	return placeholder_index, map_index, mapbox_index
-end
-
-function _modern_map_translations(sp::Subplots)
-	translations = Tuple{Symbol,Symbol,String}[]
-	placeholder_index = 0
-	map_index = 0
-	mapbox_index = 0
-
-	# This order must match PlotlyBase.Layout(::Subplots): rows are the outer
-	# loop, columns the inner loop.  Julia's ordinary matrix iteration is
-	# column-major and would silently route mixed map/mapbox cells incorrectly.
-	for row in 1:sp.rows, col in 1:sp.cols
-		spec = sp.specs[row, col]
-		ismissing(spec) && continue
-		placeholder_index, map_index, mapbox_index =
-			_append_map_translation!(
-				translations,
-				_subplot_effective_single_kind(spec.kind),
-				placeholder_index,
-				map_index,
-				mapbox_index,
-			)
-	end
-
-	# PlotlyBase initializes insets after every grid cell and uses the same
-	# per-kind counter, so they must continue the placeholder sequence.
-	if sp.insets isa AbstractVector
-		for inset in sp.insets
-			placeholder_index, map_index, mapbox_index =
-				_append_map_translation!(
-					translations,
-					_subplot_effective_single_kind(inset.kind),
-					placeholder_index,
-					map_index,
-					mapbox_index,
-				)
-		end
-	end
-	return translations
-end
-
-function _require_subplotref_compatibility()
-	actual = fieldnames(PlotlyBase.SubplotRef)
-	expected = (:subplot_kind, :layout_keys, :trace_kwargs)
-	actual == expected || throw(ErrorException(
-		"PlotlyBase.SubplotRef has incompatible fields $(actual); " *
-		"expected $(expected) for modern map subplot support.",
-	))
-	return nothing
 end
 
 function _clear_missing_subplot_refs!(
@@ -447,17 +285,15 @@ function _apply_subplot_shared_axis!(
 			for (position, row) in enumerate(rows_iter)
 			for col in 1:sp.cols
 		)
-		# plotly.py writes these predicates with 0-based indices
-		# (`c > 0`, `ri > 0`); `col` and `position` are 1-based here. Only the
-		# first column keeps y tick labels and only the bottom row keeps x
-		# tick labels.
-		hide_tick_labels = if axis === :y
-			(_, col, _) -> col > 1
-		elseif sp.start_cell == "bottom-left"
-			(_, _, position) -> position > 1
-		else
-			(row, _, _) -> row < sp.rows
-		end
+		# The left-most cell of a row keeps the y tick labels, the lowest cell of a
+		# column the x tick labels. (plotly.py asks for the first column and the bottom
+		# row: beside an empty or a spanning cell no panel had labels.)
+		members = [(row, col) for row in rows_iter for col in 1:sp.cols
+			if _subplot_axis_candidate(layout, sp, row, col, axis) !== nothing]
+		order = Dict(row => position for (position, row) in enumerate(rows_iter))
+		hide_tick_labels = axis === :y ?
+			((row, col, _) -> any(m -> m[1] == row && m[2] < col, members)) :
+			((_, col, position) -> any(m -> m[2] == col && order[m[1]] < position, members))
 		_share_subplot_axis_group!(
 			layout,
 			sp,
@@ -487,6 +323,10 @@ function _apply_subplot_shared_axes!(
 	)
 	return layout
 end
+
+# Font size (px) of the titles of a grid where the style sets none (that of
+# plotly.py's and PlotlyBase's `make_subplots`).
+const _SUBPLOT_TITLE_SIZE = 16
 
 function _subplot_title_text(value)
 	(value === nothing || ismissing(value) || value === false) &&
@@ -546,7 +386,7 @@ function _append_subplot_title_annotation!(
 	end
 
 	annotation = attr(
-		font_size = 16,
+		font_size = _SUBPLOT_TITLE_SIZE,
 		showarrow = false,
 		text = text,
 		x = x,
@@ -624,8 +464,10 @@ function _subplot_row_column_title_target(layout::Layout, sp::Subplots, letter::
 		domain = (x = domain.x, y = _subplot_grid_band(sp, :y, index))
 		r == index || (suffix *= ":$(index)")
 	elseif letter === :x && spec.colspan > 1
+		# numbered for every column: the finalizer tells the titles of the
+		# columns under the cell from the title of a whole cell by it
 		domain = (x = _subplot_grid_band(sp, :x, index), y = domain.y)
-		c == index || (suffix *= ":$(index)")
+		suffix *= ":$(index)"
 	end
 	return (domain, "plotlysupply:title!:$(r):$(c):$(suffix)")
 end
@@ -745,89 +587,12 @@ function _apply_subplot_title_annotations!(
 	return layout
 end
 
-function _translate_modern_map_layout!(
-	layout::Layout,
-	sp::Subplots,
-	proxy_sp::Subplots,
-)
-	_require_subplotref_compatibility()
-	translations = _modern_map_translations(sp)
-	isempty(translations) && throw(ErrorException(
-		"modern map subplot translation was requested without a map placeholder",
-	))
-
-	translation_by_old =
-		Dict(old_key => (new_key, effective_kind)
-			for (old_key, new_key, effective_kind) in translations)
-	length(translation_by_old) == length(translations) ||
-		throw(ErrorException("duplicate map subplot placeholders were generated"))
-	length(unique(new_key for (_, new_key, _) in translations)) ==
-		length(translations) ||
-		throw(ErrorException("duplicate translated map subplot keys were generated"))
-
-	# Remove every old key before assigning any new one.  In an interleaved
-	# grid, a new legacy key (for example :mapbox) may equal an old proxy key;
-	# staging prevents one translation from overwriting another's domain.
-	staged_layouts = Vector{Any}(undef, length(translations))
-	for (index, (old_key, _, _)) in enumerate(translations)
-		haskey(layout.fields, old_key) || throw(ErrorException(
-			"PlotlyBase did not generate expected map placeholder $(old_key).",
-		))
-		staged_layouts[index] = layout.fields[old_key]
-	end
-	for (old_key, _, _) in translations
-		delete!(layout.fields, old_key)
-	end
-	for (index, (_, new_key, _)) in enumerate(translations)
-		haskey(layout.fields, new_key) && throw(ErrorException(
-			"cannot translate modern map subplot: layout key $(new_key) " *
-			"already exists",
-		))
-		layout.fields[new_key] = staged_layouts[index]
-	end
-
-	final_grid_ref =
-		Matrix{Vector{PlotlyBase.SubplotRef}}(undef, sp.rows, sp.cols)
-	for row in 1:sp.rows, col in 1:sp.cols
-		isassigned(proxy_sp.grid_ref, row, col) || continue
-		refs = proxy_sp.grid_ref[row, col]
-		if length(refs) == 1 && length(refs[1].layout_keys) == 1
-			old_key = only(refs[1].layout_keys)
-			translation = get(translation_by_old, old_key, nothing)
-			if translation !== nothing
-				new_key, effective_kind = translation
-				final_grid_ref[row, col] = [
-					PlotlyBase.SubplotRef(
-						subplot_kind = effective_kind,
-						layout_keys = [new_key],
-						trace_kwargs = attr(subplot = String(new_key)),
-					),
-				]
-				continue
-			end
-		end
-		final_grid_ref[row, col] = refs
-	end
-
-	# Publish the original user-facing specs together with the translated,
-	# fully staged routing table only after every layout/ref check succeeded.
-	final_sp = _rebuild_subplots(
-		sp;
-		grid_ref = final_grid_ref,
-	)
-	layout.subplots = final_sp
-	return layout
-end
-
 """
-Build a PlotlyBase layout with package-local modern `map` compatibility.
+	_plotlysupply_subplot_layout(sp::Subplots) -> Layout
 
-The common path delegates directly to PlotlyBase.  When local post-processing
-is required, PlotlyBase first builds the grid and domains with shared axes and
-title annotations disabled.  Modern mapbox placeholders are then translated
-into independently numbered `map` and `mapbox` families, and blank-aware axis
-links and annotations are derived from the final routing table without
-changing PlotlyBase global state.
+The layout of the grid `sp`. PlotlyBase builds the cells and their domains;
+shared axes and titles are added here, because PlotlyBase's own versions do not
+skip blank cells.
 """
 function _plotlysupply_subplot_layout(sp::Subplots)
 	# Every helper below indexes `sp.specs[row, col]` over the declared grid.
@@ -837,25 +602,18 @@ function _plotlysupply_subplot_layout(sp::Subplots)
 		"subplots: `specs` must have size (rows, cols) = " *
 		"($(sp.rows), $(sp.cols)); got $(size(sp.specs)).",
 	))
-	has_modern_map = _contains_modern_map(sp)
+	specs = Matrix{Union{Missing, Spec}}(_current_subplot_cell.(sp.specs))
+	insets = sp.insets isa AbstractVector ? Inset[_current_subplot_cell(inset) for inset in sp.insets] : sp.insets
+	grid = _rebuild_subplots(sp; specs = specs, insets = insets)
 	needs_local_postprocessing =
-		has_modern_map ||
-		_has_missing_subplot_specs(sp) ||
-		sp.shared_xaxes !== false ||
-		sp.shared_yaxes !== false ||
-		_subplot_titles_requested(sp)
-	needs_local_postprocessing || return Layout(sp)
+		_has_missing_subplot_specs(grid) ||
+		grid.shared_xaxes !== false ||
+		grid.shared_yaxes !== false ||
+		_subplot_titles_requested(grid)
+	needs_local_postprocessing || return Layout(grid)
 
-	builder_sp = _rebuild_subplots(
-		sp;
-		specs =
-			has_modern_map ?
-			_modern_map_proxy_specs(sp.specs) :
-			sp.specs,
-		insets =
-			has_modern_map ?
-			_modern_map_proxy_insets(sp.insets) :
-			sp.insets,
+	layout = Layout(_rebuild_subplots(
+		grid;
 		shared_xaxes = false,
 		shared_yaxes = false,
 		subplot_titles = missing,
@@ -863,22 +621,10 @@ function _plotlysupply_subplot_layout(sp::Subplots)
 		row_titles = missing,
 		x_title = missing,
 		y_title = missing,
-	)
-	layout = Layout(builder_sp)
-	if has_modern_map
-		_translate_modern_map_layout!(
-			layout,
-			sp,
-			builder_sp,
-		)
-	else
-		layout.subplots = _rebuild_subplots(
-			sp;
-			grid_ref = layout.subplots.grid_ref,
-		)
-	end
-	_clear_missing_subplot_refs!(layout, sp)
-	_apply_subplot_shared_axes!(layout, sp)
-	_apply_subplot_title_annotations!(layout, sp)
+	))
+	layout.subplots = _rebuild_subplots(grid; grid_ref = layout.subplots.grid_ref)
+	_clear_missing_subplot_refs!(layout, grid)
+	_apply_subplot_shared_axes!(layout, grid)
+	_apply_subplot_title_annotations!(layout, grid)
 	return layout
 end

@@ -132,7 +132,7 @@ end
 
 # The fixed bound of a one-sided limit in the units plotly.js reads in
 # `autorangeoptions.minallowed/maxallowed`: log10 of the (positive) data value
-# on a log axis, milliseconds on a date axis (plotly.js 2.35.2 ignores a date
+# on a log axis, milliseconds on a date axis (plotly.js ignores a date
 # string there: render probe p04 autoranged a date axis with
 # `minallowed = "2020-01-01"` to 2000-2001, and honoured 1577836800000), the
 # number itself on linear and category axes. On an autotyped axis a number is
@@ -351,7 +351,7 @@ _is_plain_real(v) = v isa Real && !(v isa Bool) && isfinite(v)
 # `"reversed"` on a reversed axis) whose fixed end is an `autorangeoptions`
 # limit: `minallowed` (the data minimum) or `maxallowed` (the data maximum), in
 # the axis's range units (log10 exponents on a log axis; measured: a log axis
-# with `minallowed = -1` starts at 0.1). plotly.js 2.35.2 also has native
+# with `minallowed = -1` starts at 0.1). plotly.js also has native
 # partial ranges (`range = [lo, null]`, `autorange = "max"`), and they draw
 # correctly in a live window, but they do not survive `Plotly.toImage` (every
 # `savefig`): plotly writes the computed range back into the layout next to
@@ -407,7 +407,7 @@ end
 
 # Whether plotly.js ties the range of axis `key` to another axis by an aspect
 # constraint: a `scaleanchor` on it or naming it, or an image trace on it
-# (plotly.js anchors image axes by default). plotly.js 2.35.2 ignores
+# (plotly.js anchors image axes by default). plotly.js ignores
 # `autorangeoptions` limits on such an axis while it enforces the constraint
 # (measured: an equal-aspect heatmap on x = 0..9 with `minallowed = -3` kept
 # x at [-0.5, 9.5]), so a one-sided limit there is resolved to a full range.
@@ -896,7 +896,7 @@ full range `(lo, hi)` fixes it (`hi < lo` flips it), a one-sided limit
 (`_checked_range`, numbers on linear/log/category axes, positive on a log
 axis) and converted to plotly's range units: log10 on a log axis, epoch
 milliseconds for the fixed bound of a one-sided limit on a date axis (a date
-string there makes plotly.js 2.35.2 fall back to its empty-axis range), the
+string there makes plotly.js fall back to its empty-axis range), the
 0-based position on a category axis.
 
 The write follows `matches`: the range goes to the root of the axis's group

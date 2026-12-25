@@ -56,23 +56,11 @@ export slope_guide!, slope_triangle!
 # Constants
 # ---------------------------------------------------------------------------
 
-# Plotly line dash names (layout.shapes[].line.dash, scatter line.dash).
-const _REF_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-# matplotlib linestyle codes and their Plotly equivalents.
-const _REF_DASH_ALIASES = Dict{String, String}(
-	"-" => "solid",
-	"--" => "dash",
-	":" => "dot",
-	"-." => "dashdot",
-)
-# Plotly dash-length list, e.g. "5px,10px,2px,2px" or "5%,10%".
-const _REF_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
-# Shape layers of plotly.js 2.35.2: "between" draws above the grid lines and
+# Shape layers of plotly.js: "between" draws above the grid lines and
 # below the traces.
 const _REF_LAYERS = ("above", "below", "between")
 
-# layout.shapes[].label.textposition values of plotly.js 2.35.2.
+# layout.shapes[].label.textposition values of plotly.js.
 const _REF_LINE_LABEL_POSITIONS = ("start", "middle", "end")
 const _REF_AREA_LABEL_POSITIONS = (
 	"top left",
@@ -86,7 +74,7 @@ const _REF_AREA_LABEL_POSITIONS = (
 	"bottom right",
 )
 
-# Plotly annotation limits (plotly.js 2.35.2 annotation attributes):
+# Plotly annotation limits (plotly.js annotation attributes):
 # `arrowwidth >= 0.1` and `arrowsize >= 0.3`; smaller values are discarded by
 # plotly.js and replaced by its defaults.
 const _REF_MIN_ARROW_WIDTH = 0.1
@@ -231,20 +219,6 @@ function _ref_color(c, who::AbstractString, name::AbstractString; none_is_empty:
 	isempty(s) && return ""
 	none_is_empty && lowercase(s) == "none" && return ""
 	return _color_hex(s; who = who)
-end
-
-function _ref_dash(d, who::AbstractString)::String
-	s = _ref_name_option(d, who, "dash")
-	isempty(s) && return ""
-	s in _REF_DASH_NAMES && return s
-	haskey(_REF_DASH_ALIASES, s) && return _REF_DASH_ALIASES[s]
-	occursin(_REF_DASH_LIST, s) && return replace(s, r"\s+" => "")
-	throw(ArgumentError(
-		"$(who): `dash` must be \"\" (solid), one of " *
-		"$(join(repr.(_REF_DASH_NAMES), ", ")), a matplotlib code " *
-		"(\"-\", \"--\", \":\", \"-.\") or a dash-length list such as " *
-		"\"5px,3px\"; got $(repr(d)).",
-	))
 end
 
 function _ref_layer(l, who::AbstractString)::String
@@ -529,6 +503,8 @@ function _ref_refresh_legends!(fig)
 				legend_bgcolor = fig.legend_bgcolor,
 				legend_bordercolor = fig.legend_bordercolor,
 				legend_borderwidth = fig.legend_borderwidth,
+				# A legend this entry creates is placed as one of a curve is.
+				auto_from = length(_cmn_plot(fig).data),
 			)
 		end
 	else
@@ -585,7 +561,7 @@ function _ref_line_style(who::AbstractString; color, dash, linewidth, opacity, l
 	return (
 		color = _ref_color(color, who, "color"),
 		width = _ref_nonnegative(linewidth, who, "linewidth"),
-		dash = _ref_dash(dash, who),
+		dash = _line_dash(dash, who),
 		opacity = _ref_opacity(opacity, who),
 		layer = _ref_layer(layer, who),
 	)
@@ -605,7 +581,7 @@ function _ref_area_style(who::AbstractString; fillcolor, edgecolor, linewidth, d
 		fill = _ref_color(fillcolor, who, "fillcolor"; none_is_empty = true),
 		edge = _ref_color(edgecolor, who, "edgecolor"; none_is_empty = true),
 		width = _ref_nonnegative(linewidth, who, "linewidth"),
-		dash = _ref_dash(dash, who),
+		dash = _line_dash(dash, who),
 		opacity = _ref_opacity(opacity, who),
 		layer = _ref_layer(layer, who),
 	)
@@ -1810,7 +1786,9 @@ function _ref_power_law(x::Float64, X::Float64, Y::Float64, p::Float64)::Float64
 end
 
 # Label text of a slope: "2" for an integral order, "1.5" otherwise.
-_ref_order_string(p::Float64) = isinteger(p) && abs(p) < 1e15 ? string(Int(p)) : string(p)
+# A negative order gets a minus sign, as the tick labels have, not a hyphen.
+_ref_order_string(p::Float64) =
+	replace(isinteger(p) && abs(p) < 1e15 ? string(Int(p)) : string(p), '-' => '\u2212')
 
 function _ref_slope_guide!(
 	fig,
@@ -1890,7 +1868,7 @@ function _ref_slope_guide!(
 	shift = _ref_pair(offset, who, "offset")
 	font_size = _ref_fontsize(fontsize, who)
 	legend_text = _ref_string(legend, who, "legend")
-	legend_name = isempty(legend_text) ? "" : _label(legend_text)
+	legend_name = _legend_label(legend_text)
 	label_html = isempty(label_text) ? "" : _label(label_text)
 	isempty(label_html) || _ref_check_layout_array(fig, :annotations, who)
 

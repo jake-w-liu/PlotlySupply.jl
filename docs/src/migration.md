@@ -197,13 +197,12 @@ title!(fig, "Run 3"; align = :left)       # or: flush with the plot area's left 
 - [`subplot_legends!`](@ref) keywords lost their `legend_` prefix (`inset`,
   `bgcolor`, `bordercolor`, `borderwidth`); the old names still work with a
   deprecation warning.
-- The default legend of line, marker, area, bar, box and violin figures (on
-  numeric, category or date axes) goes to the first free corner or edge while
+- The default legend of figures on x and y axes (numeric, category or date) goes to the first free corner or edge while
   the package default position is `:topright`, and outside the plot (right,
   or below a narrow plot) when none is free; a legend you place is never
-  moved. In 1.x it stayed at the top right; histograms that plotly.js bins
-  and the other trace types still keep it there (a histogram with `bins`
-  is drawn as bars and follows the rule). Polar figures follow the rule too.
+  moved. In 1.x it stayed at the top right; a figure with a trace whose shape the
+  rule does not know (such as a fill to another trace) still keeps it there. Polar
+  figures follow the rule too.
 - The default legend box follows the template (a dark box on dark
   templates).
 - Cell legends of a `SubplotFigure` at the default `:topright` also move to
@@ -514,7 +513,7 @@ fig3 = plot_scattergeo([2.35], [48.86]; trace = attr(hovertemplate = "%{lat}"))
   lists the supported ones (an `ErrorException` in 1.x).
 - An unwritable destination directory raises an `ArgumentError` before
   rendering.
-- HTML export embeds plotly.js (about 4.5 MB per file) instead of loading it
+- HTML export embeds plotly.js (about 4.8 MB per file) instead of loading it
   from a CDN; MathJax still comes from its CDN, and only a figure with math
   (a `\$...\$` pair) gets the MathJax tag (1.x wrote it into every file).
 
@@ -539,9 +538,10 @@ savefig(fig, "default.png"; width = 700, height = 500)
 - `get_default_template()` may return a `PlotlyBase.Template`.
 - `set_template!(fig, name; kwargs...)` with keywords raises an
   `ArgumentError`.
-- `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts only the MathJax 2.7 SVG fonts
-  (`TeX`, `STIX-Web`, `Asana-Math`, `Neo-Euler`, `Gyre-Pagella`,
-  `Gyre-Termes`, `Latin-Modern`).
+- `PLOTLYSUPPLY_MATHJAX_SVG_FONT` accepts the math fonts of
+  [`set_default_mathtext!`](@ref): `Latin-Modern`, `TeX`, `STIX-Web` and
+  `Asana-Math`. `Gyre-Termes` and `Gyre-Pagella` are replaced by `STIX-Web` and
+  `Asana-Math`, with a warning.
 - New polar plots put the radial tick labels at 22.5° with at most 6 ticks
   (`rlabel_angle` changes the angle).
 

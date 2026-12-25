@@ -1,65 +1,5 @@
-# PlotlyBase 0.8.23 predates Plotly.js' MapLibre-backed trace constructors.
-# GenericTrace is intentionally used here so support does not depend on the
-# older PlotlyBase schema artifact.  The outer field dictionary is new, while
-# coordinate arrays and other payloads remain shared with the caller.
-"""
-	scattermap(; kwargs...)
-	scattermap(fields::AbstractDict; kwargs...)
-
-Construct a `scattermap` trace: points, lines, or text rendered on a
-MapLibre-backed tile map. Keyword arguments or `fields` become trace
-attributes; see the [plotly.js figure
-reference](https://plotly.com/julia/reference/).
-
-# Example
-```julia
-t = scattermap(lon = [2.35, 13.40], lat = [48.86, 52.52], mode = "markers")
-fig = plot(t, Layout(map = attr(style = "open-street-map", zoom = 3)))
-```
-"""
-scattermap(; kwargs...) = GenericTrace("scattermap"; kwargs...)
-scattermap(fields::AbstractDict; kwargs...) =
-	GenericTrace("scattermap", _symbol_dict(fields); kwargs...)
-
-"""
-	choroplethmap(; kwargs...)
-	choroplethmap(fields::AbstractDict; kwargs...)
-
-Construct a `choroplethmap` trace: filled regions rendered on a MapLibre-backed
-tile map. Keyword arguments or `fields` become trace attributes; see the
-[plotly.js figure reference](https://plotly.com/julia/reference/).
-
-# Example
-```julia
-square = Dict("type" => "FeatureCollection", "features" => [Dict(
-	"type" => "Feature", "id" => "A", "properties" => Dict(),
-	"geometry" => Dict("type" => "Polygon",
-		"coordinates" => [[[0, 0], [0, 5], [5, 5], [5, 0], [0, 0]]]))])
-t = choroplethmap(geojson = square, locations = ["A"], z = [1.0])
-fig = plot(t, Layout(map = attr(style = "open-street-map", zoom = 3)))
-```
-"""
-choroplethmap(; kwargs...) = GenericTrace("choroplethmap"; kwargs...)
-choroplethmap(fields::AbstractDict; kwargs...) =
-	GenericTrace("choroplethmap", _symbol_dict(fields); kwargs...)
-
-"""
-	densitymap(; kwargs...)
-	densitymap(fields::AbstractDict; kwargs...)
-
-Construct a `densitymap` trace: a density heatmap rendered on a MapLibre-backed
-tile map. Keyword arguments or `fields` become trace attributes; see the
-[plotly.js figure reference](https://plotly.com/julia/reference/).
-
-# Example
-```julia
-t = densitymap(lon = [2.35, 2.36, 2.40], lat = [48.86, 48.85, 48.87], z = [1.0, 2.0, 3.0])
-fig = plot(t, Layout(map = attr(style = "open-street-map", zoom = 9)))
-```
-"""
-densitymap(; kwargs...) = GenericTrace("densitymap"; kwargs...)
-densitymap(fields::AbstractDict; kwargs...) =
-	GenericTrace("densitymap", _symbol_dict(fields); kwargs...)
+# Tile maps drawn by MapLibre: plotly.js' `scattermap`, `choroplethmap` and
+# `densitymap` traces on a `layout.map` subplot.
 
 function _require_finite_map_number(
 	name::AbstractString,
@@ -118,40 +58,27 @@ function _require_map_numeric_data(who::AbstractString, name::AbstractString, va
 	return nothing
 end
 
-# A tile-map `style` (MapLibre `map` or legacy `mapbox` family) is `nothing`
-# (keep / plotly.js default), a nonempty style name or URL, or a nonempty
-# style object. An empty or blank name never finishes loading in plotly.js,
-# so it is rejected up front. `who` prefixes the errors (the public function
-# when called from a plotting function).
-function _require_valid_map_style(
-	style;
-	family::AbstractString = "map",
-	who::AbstractString = family,
-)
+# A tile-map `style` is `nothing` (keep / plotly.js default), a nonempty style
+# name or URL, or a nonempty MapLibre style object. An empty or blank name
+# never finishes loading in plotly.js, so it is rejected up front. `who`
+# prefixes the errors (the public function when called from one).
+function _require_valid_map_style(style; who::AbstractString = "map")
 	style === nothing && return nothing
-	object_name = family == "mapbox" ? "Mapbox" : "MapLibre"
 	if style isa AbstractString
 		isempty(strip(style)) && throw(ArgumentError(
 			"$who: style must be a nonempty named style or style URL.",
 		))
 		return nothing
 	end
-	if style isa PlotlyBase.PlotlyAttribute
-		isempty(style.fields) && throw(ArgumentError(
-			"$who: a $object_name style object must not be empty.",
-		))
-		return nothing
-	end
-	if style isa AbstractDict || style isa NamedTuple
-		isempty(style) && throw(ArgumentError(
-			"$who: a $object_name style object must not be empty.",
-		))
-		return nothing
-	end
-	throw(ArgumentError(
+	fields = style isa PlotlyBase.PlotlyAttribute ? style.fields : style
+	fields isa Union{AbstractDict, NamedTuple} || throw(ArgumentError(
 		"$who: style must be nothing, a nonempty string, or a " *
-		"$object_name style object; got $(typeof(style)).",
+		"MapLibre style object; got $(typeof(style)).",
 	))
+	isempty(fields) && throw(ArgumentError(
+		"$who: a MapLibre style object must not be empty.",
+	))
+	return nothing
 end
 
 function _map_object_dict(value)
@@ -249,6 +176,26 @@ function _require_valid_map_layouts(layout::Layout)
 	return nothing
 end
 
+# The centre of a map that is zoomed in without one: the middle of its points
+# (plotly.js starts at 0°, 0°, in the sea). In longitude that is the middle of
+# the shortest arc that holds them all.
+function _map_data_centre(lon, lat, zoom, center_lon, center_lat)
+	(zoom isa Real && zoom > 0) || return center_lon, center_lat
+	finite(values) = Float64[v for v in values if v isa Real && !(v isa Bool) && isfinite(v)]
+	if center_lat === nothing
+		y = finite(lat)
+		isempty(y) || (center_lat = clamp(sum(extrema(y)) / 2, -85.0, 85.0))
+	end
+	if center_lon === nothing
+		x = sort!(mod.(finite(lon), 360.0))
+		if !isempty(x)
+			gaps = [k == length(x) ? x[1] + 360 - x[k] : x[k + 1] - x[k] for k in eachindex(x)]
+			center_lon = rem(x[argmax(gaps)] + maximum(gaps) / 2 + 180, 360.0, RoundNearest)
+		end
+	end
+	return center_lon, center_lat
+end
+
 function _map_layout(
 	style,
 	zoom,
@@ -282,7 +229,17 @@ function _apply_map_layout_options!(
 	zoom,
 	center_lon,
 	center_lat,
+	centre_on_data::Bool = false,
 )
+	if centre_on_data
+		# A map zoomed in that has no centre yet: the middle of its points.
+		centre = _cmn_mapping_get(get(_plot_layout(fig).fields, :map, nothing), :center)
+		traces = [t for t in _plot_data(fig) if t isa GenericTrace && string(get(t.fields, :subplot, "map")) == "map"]
+		points(letter) = Iterators.flatten(v for v in (get(t.fields, letter, nothing) for t in traces) if v isa AbstractVector)
+		lon, lat = _map_data_centre(points(:lon), points(:lat), zoom, center_lon, center_lat)
+		_cmn_mapping_get(centre, :lon) === nothing && (center_lon = lon)
+		_cmn_mapping_get(centre, :lat) === nothing && (center_lat = lat)
+	end
 	source = _map_layout(
 		style,
 		zoom,
@@ -290,6 +247,7 @@ function _apply_map_layout_options!(
 		center_lat,
 	)
 	haskey(source.fields, :map) || return nothing
+	_move_retired_maps!(_plot_layout(fig))
 	_merge_layout_attr!(
 		_plot_layout(fig),
 		:map,
@@ -300,8 +258,7 @@ function _apply_map_layout_options!(
 	return nothing
 end
 
-# Shared trace builder of choroplethmap (`kind = "choroplethmap"`) and the
-# legacy choroplethmapbox. Per-location marker vectors must match
+# Trace builder of choroplethmap. Per-location marker vectors must match
 # `locations`: plotly.js silently reuses or drops entries otherwise. Errors
 # name `who`, the public function.
 function _choroplethmap_trace(
@@ -309,8 +266,6 @@ function _choroplethmap_trace(
 	locations::AbstractVector,
 	z::AbstractVector;
 	who::AbstractString,
-	kind::AbstractString = "choroplethmap",
-	constructor = choroplethmap,
 	featureidkey::AbstractString,
 	colorscale,
 	marker_line_color,
@@ -361,8 +316,8 @@ function _choroplethmap_trace(
 	scale = _map_colorscale(who, colorscale)
 	built = _map_base_trace(
 		who,
-		kind,
-		constructor,
+		"choroplethmap",
+		choroplethmap,
 		trace;
 		reserved = (
 			"geojson" => "the positional arguments",
@@ -391,17 +346,14 @@ function _choroplethmap_trace(
 	return built
 end
 
-# Shared trace builder of densitymap (`z` may be `nothing`: equal weights)
-# and the legacy densitymapbox. `radius` `nothing` or scalar `0` keeps the
-# plotly.js default; every emitted radius must satisfy the schema min of 1.
-# Errors name `who`, the public function.
+# Trace builder of densitymap (`z` may be `nothing`: equal weights). `radius`
+# `nothing` or scalar `0` keeps the plotly.js default; every emitted radius must
+# satisfy the schema min of 1. Errors name `who`, the public function.
 function _densitymap_trace(
 	lon::AbstractVector,
 	lat::AbstractVector,
 	z::Union{Nothing,AbstractVector};
 	who::AbstractString,
-	kind::AbstractString = "densitymap",
-	constructor = densitymap,
 	radius,
 	colorscale,
 	legend::AbstractString,
@@ -445,8 +397,8 @@ function _densitymap_trace(
 	name = _extended_label(legend, who, "legend")
 	built = _map_base_trace(
 		who,
-		kind,
-		constructor,
+		"densitymap",
+		densitymap,
 		trace;
 		reserved = (
 			"lon" => "the positional arguments",
@@ -494,7 +446,7 @@ Scatter points (or lines) on a MapLibre-backed tile map at `(lon, lat)`
   nonempty style object.
 - `zoom = 0`: initial zoom level (finite number).
 - `center_lon = nothing`, `center_lat = nothing`: initial map centre in
-  degrees (`nothing` keeps plotly.js' automatic centre).
+  degrees (`nothing`: the middle of the points when `zoom` is above 0).
 - `title::AbstractString = ""`: figure title (mathtext, see `mathtext`).
 - `width::Real = 0`, `height::Real = 0`: figure size in pixels (0 = automatic,
   otherwise at least 10; rounded to whole pixels).
@@ -550,6 +502,7 @@ function plot_scattermap(
 		height = height,
 		fontsize = fontsize,
 	)
+	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _geo_scatter_trace(
 		"scattermap",
@@ -589,7 +542,8 @@ by `row`/`col` (pass both; default: the active cell) and `title`/`width`/
 `height` are ignored with a warning (they are figure-wide).
 
 The map-view keywords default to `nothing`, which keeps the existing
-`layout.map` values; a partial centre keeps the other coordinate. A `title`
+`layout.map` values; a partial centre keeps the other coordinate. A map
+without a centre is centred on its points when `zoom` is above 0. A `title`
 keeps the existing title's position and font, and a user template is
 preserved.
 
@@ -654,6 +608,7 @@ function plot_scattermap!(
 		zoom = zoom,
 		center_lon = center_lon,
 		center_lat = center_lat,
+		centre_on_data = true,
 	)
 	_apply_geo_figure_options!(fig, options; apply_template = false)
 	_refresh!(fig)
@@ -690,7 +645,8 @@ Shade GeoJSON features on a MapLibre-backed tile map.
   name also shows the trace in the legend (plotly.js hides choropleth
   traces from the legend by default).
 - `style`, `zoom`, `center_lon`, `center_lat`: map view, as for
-  [`plot_scattermap`](@ref).
+  [`plot_scattermap`](@ref); give the centre with a `zoom`, as the regions do
+  not set it.
 - `title`, `width`, `height`, `fontsize`, `show`: as for [`plot_scattermap`](@ref).
 - `trace = nothing`: raw plotly.js `choroplethmap` trace attributes, the only
   raw pass-through, as for [`plot_scattermap`](@ref); it may not set
@@ -926,6 +882,7 @@ function plot_densitymap(
 		height = height,
 		fontsize = fontsize,
 	)
+	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _densitymap_trace(
 		lon,
@@ -962,7 +919,8 @@ by `row`/`col` (pass both; default: the active cell) and `title`/`width`/
 `height` are ignored with a warning.
 
 The map-view keywords default to `nothing`, which keeps the existing
-`layout.map` values. Throws `ArgumentError` (leaving `fig` unchanged) for
+`layout.map` values; a map without a centre is centred on its points when
+`zoom` is above 0. Throws `ArgumentError` (leaving `fig` unchanged) for
 invalid input. Returns `nothing` (`sf` for a `SubplotFigure`).
 
 # Example
@@ -1019,8 +977,34 @@ function plot_densitymap!(
 		zoom = zoom,
 		center_lon = center_lon,
 		center_lat = center_lat,
+		centre_on_data = true,
 	)
 	_apply_geo_figure_options!(fig, options; apply_template = false)
 	_refresh!(fig)
 	return nothing
+end
+
+# plotly.js 4 removed its Mapbox traces. The MapLibre functions take the same
+# arguments, so the old names call them.
+for (old, new) in (
+	(:plot_scattermapbox, :plot_scattermap),
+	(:plot_scattermapbox!, :plot_scattermap!),
+	(:plot_choroplethmapbox, :plot_choroplethmap),
+	(:plot_choroplethmapbox!, :plot_choroplethmap!),
+	(:plot_densitymapbox, :plot_densitymap),
+	(:plot_densitymapbox!, :plot_densitymap!),
+)
+	doc = """
+		$(old)(args...; kwargs...)
+
+	Deprecated: use [`$(new)`](@ref), which takes the same arguments. plotly.js 4
+	removed its Mapbox traces, so this name now calls `$(new)` and draws the
+	same map with MapLibre.
+	"""
+	@eval begin
+		@doc $doc function $old(args...; kwargs...)
+			Base.depwarn($("`$(old)` is deprecated, use `$(new)` instead."), $(QuoteNode(old)))
+			return $new(args...; kwargs...)
+		end
+	end
 end

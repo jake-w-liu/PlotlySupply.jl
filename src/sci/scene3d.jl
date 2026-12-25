@@ -31,213 +31,19 @@ const _SCI_SCENE3D_MUTATORS = (
 # <br> and neither typesets MathJax nor decodes HTML entities, so TeX inside
 # `$…$` is converted here to those tags and Unicode.
 
-const _LABEL3D_BOLD_MATH_MACROS = Set(["mathbf", "boldsymbol", "bm", "pmb"])
-const _LABEL3D_BOLD_TEXT_MACROS = Set(["textbf"])
-const _LABEL3D_ITALIC_MATH_MACROS = Set(["mathit"])
-const _LABEL3D_ITALIC_TEXT_MACROS = Set(["textit", "emph"])
-
-# Names of unsupported macros that have already produced a warning, so each
-# one warns once per session.
-const _LABEL3D_WARNED = Set{String}()
-const _LABEL3D_WARNED_LOCK = ReentrantLock()
-
-function _label3d_warn_unsupported(name::String)
-	first_time = lock(_LABEL3D_WARNED_LOCK) do
-		name in _LABEL3D_WARNED && return false
-		push!(_LABEL3D_WARNED, name)
-		return true
-	end
-	first_time && @warn(
-		"3-D scene text is drawn by WebGL, which cannot typeset TeX: `\\$(name)` " *
-		"is shown as written. Supported in 3-D axis titles, tick labels and " *
-		"scatter3d text: Greek letters and common symbols, `_{…}`, `^{…}`, " *
-		"`\\mathbf`/`\\textbf` (bold), `\\mathit`/`\\textit` (italic), " *
-		"`\\mathrm`/`\\text` (upright), `\\frac`, `\\sqrt` and accents.",
-	)
-	return nothing
-end
-
 """
 	_label3d(s::AbstractString) -> String
 
 Label text for WebGL-drawn 3-D text (scene axis titles, scene tick labels and
-scatter3d point text). Text outside `\$…\$` is kept (`\\\$` gives a literal
-dollar, newlines become `<br>`). Inside math: `\\mathbf{x}`/`\\textbf{x}` →
-`<b>x</b>`, `\\mathit`/`\\textit` → `<i>…</i>`, `_{…}`/`_x` → `<sub>`,
-`^{…}` → `<sup>`, Greek letters and common symbols → Unicode, `\\mathrm`,
-`\\text` and the other font macros are unwrapped, `\\frac{a}{b}` → `a/b`,
-`\\sqrt{x}` → `√x`. An unsupported macro is shown as written and warns once
-per macro name. With mathtext disabled (`set_default_mathtext!(false)`) the
-text is used literally.
+scatter3d point text): `_label_plain`, but a dollar sign is written as itself,
+because WebGL text knows no entities. With mathtext disabled
+(`set_default_mathtext!(false)`) the text is used literally.
 """
 function _label3d(s::AbstractString)::String
 	str = String(s)::String    # typed, as in `_label_plain` (no dynamic `isvalid`)
-	isempty(str) && return str
 	_MATHTEXT_SETTINGS[].enabled || return _mathtext_newlines_to_br(str)
 	isvalid(str) || throw(_mathtext_invalid_utf8(str))
-	segments = _mathtext_segments(collect(str), str)
-	out = IOBuffer()
-	for (kind, content) in segments
-		if kind === :text
-			print(out, _mathtext_plain(collect(content); dollar = "\$"))
-		else
-			cur = _TexPlainCursor(collect(content), 1)
-			print(out, _label3d_until!(cur, false))
-		end
-	end
-	return _mathtext_newlines_to_br(String(take!(out)))
-end
-
-function _label3d_until!(cur::_TexPlainCursor, in_group::Bool)
-	out = IOBuffer()
-	# v7 tm-tex-plain-spaces: TeX source spaces as `_tex_plain_until!` keeps
-	# them (`\Delta T` is "ΔT"); `prev` is the class of the last atom printed.
-	prev = :none
-	while !_tex_plain_done(cur)
-		c = cur.chars[cur.pos]
-		if c in _TEX_PLAIN_WHITESPACE
-			_tex_plain_whitespace!(out, cur, prev)
-			continue
-		end
-		class = _tex_plain_peek_class(cur)
-		if c == '}'
-			cur.pos += 1
-			in_group && return String(take!(out))
-			print(out, '}')
-			prev = :ord
-		elseif c == '{'
-			cur.pos += 1
-			group = _label3d_until!(cur, true)
-			print(out, group)
-			isempty(group) || (prev = :ord)
-		elseif c == '^' || c == '_'
-			cur.pos += 1
-			tag = c == '^' ? "sup" : "sub"
-			print(out, "<", tag, ">", _label3d_arg!(cur), "</", tag, ">")
-			prev = :ord
-		elseif c == '\\'
-			text = _label3d_control!(cur)
-			print(out, text)
-			if class === :none
-				prev = :none
-			elseif class !== :ignored && !isempty(text)
-				prev = class
-			end
-		else
-			cur.pos += 1
-			print(out, _tex_plain_char(c))
-			prev = class
-		end
-	end
-	return String(take!(out))
-end
-
-function _label3d_arg!(cur::_TexPlainCursor)
-	_tex_plain_skip_spaces!(cur)
-	_tex_plain_done(cur) && return ""
-	c = cur.chars[cur.pos]
-	if c == '{'
-		cur.pos += 1
-		return _label3d_until!(cur, true)
-	elseif c == '\\'
-		return _label3d_control!(cur)
-	end
-	cur.pos += 1
-	return _tex_plain_char(c)
-end
-
-function _label3d_control!(cur::_TexPlainCursor)
-	n = length(cur.chars)
-	cur.pos += 1
-	cur.pos > n && return "\\"
-	c = cur.chars[cur.pos]
-	if !_mathtext_isletter(c)
-		cur.pos += 1
-		return get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c))
-	end
-	stop = cur.pos
-	while stop < n && _mathtext_isletter(cur.chars[stop + 1])
-		stop += 1
-	end
-	name = String(cur.chars[cur.pos:stop])
-	cur.pos = stop + 1
-	return _label3d_macro!(cur, name)
-end
-
-function _label3d_macro!(cur::_TexPlainCursor, name::String)
-	symbol = get(_TEX_PLAIN_SYMBOLS, name, nothing)
-	symbol === nothing || return symbol
-	if name in _TEX_PLAIN_FUNCTION_NAMES
-		next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
-		return (next == '\\' || _mathtext_isletter(next)) ? name * " " : name
-	end
-	name in _TEX_PLAIN_IGNORED && return ""
-	name in _LABEL3D_BOLD_MATH_MACROS && return "<b>" * _label3d_arg!(cur) * "</b>"
-	name in _LABEL3D_BOLD_TEXT_MACROS && return "<b>" * _tex_plain_raw_arg!(cur) * "</b>"
-	name in _LABEL3D_ITALIC_MATH_MACROS && return "<i>" * _label3d_arg!(cur) * "</i>"
-	name in _LABEL3D_ITALIC_TEXT_MACROS && return "<i>" * _tex_plain_raw_arg!(cur) * "</i>"
-	name in _TEX_PLAIN_FONT_MACROS && return _label3d_arg!(cur)
-	name in _TEX_PLAIN_TEXT_MACROS && return _tex_plain_raw_arg!(cur)
-	if name == "mathbb"
-		arg = _label3d_arg!(cur)
-		return get(_TEX_PLAIN_BLACKBOARD, arg, arg)
-	elseif name in _TEX_PLAIN_DELIMITER_SIZES
-		_tex_plain_skip_spaces!(cur)
-		!_tex_plain_done(cur) && cur.chars[cur.pos] == '.' && (cur.pos += 1)
-		return ""
-	elseif haskey(_TEX_PLAIN_ACCENTS, name)
-		mark = _TEX_PLAIN_ACCENTS[name]
-		arg = _label3d_arg!(cur)
-		length(arg) == 1 && return arg * mark
-		name in ("overline", "underline", "bar") && return join(string(ch, mark) for ch in arg)
-		return arg
-	elseif name in ("frac", "dfrac", "tfrac", "cfrac")
-		numerator = _label3d_arg!(cur)
-		denominator = _label3d_arg!(cur)
-		return _tex_plain_operand(numerator) * "/" * _tex_plain_operand(denominator)
-	elseif name == "sqrt"
-		_tex_plain_skip_spaces!(cur)
-		index = ""
-		if !_tex_plain_done(cur) && cur.chars[cur.pos] == '['
-			close = findnext(==(']'), cur.chars, cur.pos)
-			if close !== nothing
-				inner = _TexPlainCursor(cur.chars[(cur.pos + 1):(close - 1)], 1)
-				index = _label3d_until!(inner, false)
-				cur.pos = close + 1
-			end
-		end
-		radicand = _tex_plain_operand(_label3d_arg!(cur))
-		index == "3" && return "∛" * radicand
-		index == "4" && return "∜" * radicand
-		isempty(index) && return "√" * radicand
-		return "<sup>" * index * "</sup>√" * radicand
-	elseif name == "not"
-		return _label3d_arg!(cur) * "̸"
-	elseif name in ("color", "label", "phantom", "hphantom", "vphantom", "tag", "end")
-		_tex_plain_raw_arg!(cur)
-		return ""
-	elseif name == "textcolor"
-		_tex_plain_raw_arg!(cur)
-		return _label3d_arg!(cur)
-	elseif name == "begin"
-		environment = _tex_plain_raw_arg!(cur)
-		environment in ("array", "tabular") && _tex_plain_raw_arg!(cur)
-		return ""
-	elseif name == "unicode"
-		arg = strip(_tex_plain_raw_arg!(cur))
-		code = (startswith(arg, "x") || startswith(arg, "X")) ?
-			tryparse(UInt32, arg[2:end]; base = 16) : tryparse(UInt32, arg; base = 10)
-		(code !== nothing && code != 0 && isvalid(Char, code)) && return string(Char(code))
-		return "\\unicode{" * arg * "}"
-	end
-	_label3d_warn_unsupported(name)
-	out = IOBuffer()
-	print(out, '\\', name)
-	while !_tex_plain_done(cur) && cur.chars[cur.pos] == '{'
-		cur.pos += 1
-		print(out, '{', _label3d_until!(cur, true), '}')
-	end
-	return String(take!(out))
+	return _math_to_plain(str; dollar = "\$")
 end
 
 #endregion
@@ -326,7 +132,6 @@ function _s3_title_side(value, who::AbstractString)
 end
 
 const _S3_ASPECTMODES = ("auto", "cube", "data", "manual")
-const _S3_LINE_DASHES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
 const _S3_MARKER_SYMBOLS = (
 	"circle", "circle-open", "cross", "diamond", "diamond-open", "square", "square-open", "x",
 )
@@ -340,15 +145,6 @@ function _s3_aspectmode(value, who::AbstractString)
 	value isa Symbol && (value = String(value))
 	value isa AbstractString && isempty(value) && return nothing
 	return _s3_choice(value, _S3_ASPECTMODES, who, "aspectmode")
-end
-
-function _s3_dash(value, who::AbstractString)
-	value isa Symbol && (value = String(value))
-	value isa AbstractString || throw(ArgumentError(
-		"$(who): `dash` must be a string; got $(typeof(value)).",
-	))
-	isempty(value) && return ""
-	return _s3_choice(value, _S3_LINE_DASHES, who, "dash")
 end
 
 # A scatter3d `mode`: "" (default "lines"), "none", or "+"-joined parts of
@@ -806,7 +602,7 @@ end
 # function-specific parts are raw strings, so `$…$` and TeX macros in them
 # need no escaping.
 
-const _S3_TEXT3D_DOC = raw"""Scene axis titles and tick labels are drawn by WebGL, which cannot typeset TeX: `$…$` is converted to Unicode and `<b>`/`<i>`/`<sub>`/`<sup>` (`$x_1$` gives x with a subscript 1, `$\mathbf{b}$` a bold b, `$\lambda^2$` λ with a superscript 2, `$\alpha$` α); an unsupported macro is shown as written and warns once."""
+const _S3_TEXT3D_DOC = raw"""Scene axis titles and tick labels are drawn by WebGL, which cannot typeset TeX: `$…$` is converted to Unicode and `<b>`/`<i>`/`<sub>`/`<sup>` (`$x_1$` gives an italic x with a subscript 1, `$\mathbf{b}$` a bold b, `$\lambda^2$` an italic λ with a superscript 2); an unsupported macro is shown as written and warns once."""
 
 const _S3_FRAMING_DOC = raw"""plotly.js sizes an "auto"/"data" scene by the extent of its data and ignores explicit axis ranges, so a scene with a range is written as `aspectmode = "manual"` with the proportions of the axis spans: equal units for "data", and for "auto" the same unless one span exceeds four times another (then a cube). Ratios pinned this way (other than a cube) are updated when later 3-D calls add data. A perspective scene without a camera gets plotly's default camera direction at the automatic distance of [`view!`](@ref), which fits the scene box with its tick labels and axis titles into its viewport (the figure size, else the style's default figure size, and the cell domain); later PlotlySupply calls and `savefig` keep such an automatic camera up to date. In a subplot cell, axes with automatic ticks get a tick count that suits the cell size, and scene tick labels are drawn at the requested font size (see [`view!`](@ref)). The framing also keeps the labels clear of each other: the offsets of tick labels and axis titles from the box (constants of plotly.js, which PlotlySupply's Plotly.js asset reads per scene from `layout.meta`) are pulled in as far as the labels stay apart; when the axis titles of a scene still cannot be kept apart, PlotlySupply draws them itself as paper annotations named `plotlysupply:scene3d:<scene>:title:<x|y|z>` along the projected axes (wrapped at a space or set smaller if need be; the scene's own title then holds a blank and its text is kept in the scene's `plotlysupply` record), and the end tick labels of two axes that meet at a box corner and overlap there are resolved by dropping one end tick of one axis (its tick values are written, recorded, and derived again after every change; ticks you place yourself are never touched). A scene whose camera you set before it was ever framed, an orthographic view, or a figure rendered by a Plotly.js without PlotlySupply's patch, keeps plotly.js's own offsets and titles; a `distance` passed to `view!` after the automatic framing moves the camera only, and the offsets that framing wrote stay."""
 
@@ -1004,9 +800,7 @@ function _s3_color_spec(
 	# already plotly HTML.
 	ticktext = res.ticktext
 	if colorbar_ticklabels !== nothing && ticktext !== nothing
-		# math as Unicode with <sup>/<sub>: plotly.js 2.35.2 never finishes
-		# MathJax colorbar tick labels
-		ticktext = String[_label_plain(label) for label in ticktext]
+		ticktext = String[_label_or_plain(label) for label in ticktext]
 	end
 	colorbar = _colorbar_attr(ticks = res.tickvals, ticklabels = ticktext, who = who)
 	if title !== nothing
@@ -1453,7 +1247,7 @@ function _s3_colorbar_right_margin(p::Plot, W::Float64, left::Float64, right::Fl
 end
 
 # The tick step plotly.js's automatic linear ticks use for `count` ticks over
-# `span` (axes.autoTicks with Lib.roundUp, plotly.js 2.35.2): the power of ten
+# `span` (axes.autoTicks with Lib.roundUp, plotly.js): the power of ten
 # b at or below span/count (floor of log(·)/LN10, as plotly computes it) times
 # the first of 2, 5 and 10 strictly above span/count/b, so 2 gives 5 and 1
 # gives 2.
@@ -1559,7 +1353,8 @@ function _s3_data_bounds(p::Plot, scenekey::Symbol, d::Int)
 	return get!(() -> _s3_scan_bounds(p, scenekey, d), cache, (objectid(p), scenekey, d))
 end
 
-function _s3_scan_bounds(p::Plot, scenekey::Symbol, d::Int)
+# Without `heads` an arrow head counts by its tip and the middle of its base.
+function _s3_scan_bounds(p::Plot, scenekey::Symbol, d::Int; heads::Bool = true)
 	scene = get(p.layout.fields, scenekey, nothing)
 	axis = (:xaxis, :yaxis, :zaxis)[d]
 	coordinate = (:x, :y, :z)[d]
@@ -1568,7 +1363,9 @@ function _s3_scan_bounds(p::Plot, scenekey::Symbol, d::Int)
 	id = String(scenekey)
 	for trace in p.data
 		(_s3_trace_in_scene(trace, id) && _fin_visible(trace)) || continue
-		_s3_extend_bounds!(bounds, get(trace.fields, coordinate, nothing), log_axis)
+		values = get(trace.fields, coordinate, nothing)
+		!heads && _s3_is_arrow_heads(trace) && (values = view(values, _s3_arrow_axis_vertices(values)))
+		_s3_extend_bounds!(bounds, values, log_axis)
 	end
 	annotations = _cmn_mapping_get(scene, :annotations)
 	if annotations isa AbstractVector
@@ -1657,18 +1454,22 @@ end
 # The box plotly.js draws for a scene in aspect mode `mode` ("auto" or
 # "data"): the data extents (1 for a single value) divided by their geometric
 # mean over the axes of the same type, with "auto" falling back to the cube
-# when one exceeds four times another (gl3d scene layout, plotly.js 2.35.2).
+# when one exceeds four times another (gl3d scene layout, plotly.js).
 # `nothing` when the data cannot tell.
 function _s3_data_box(p::Plot, scenekey::Symbol, mode::AbstractString)
-	scene = get(p.layout.fields, scenekey, nothing)
 	extents = zeros(3)
-	types = String[]
-	for (d, axis) in enumerate((:xaxis, :yaxis, :zaxis))
+	for d in 1:3
 		bounds = _s3_data_bounds(p, scenekey, d)
 		bounds === nothing && return nothing
 		extents[d] = bounds[2] > bounds[1] ? bounds[2] - bounds[1] : 1.0
+	end
+	return _s3_extent_box(get(p.layout.fields, scenekey, nothing), extents, mode)
+end
+
+function _s3_extent_box(scene, extents::Vector{Float64}, mode::AbstractString)
+	types = map((:xaxis, :yaxis, :zaxis)) do axis
 		axis_type = _s3_axis_type(_cmn_mapping_get(scene, axis))
-		push!(types, axis_type in (nothing, "") ? "linear" : axis_type)
+		return axis_type in (nothing, "") ? "linear" : axis_type
 	end
 	box = map(1:3) do d
 		group = [extents[k] for k in 1:3 if types[k] == types[d]]
@@ -1772,7 +1573,7 @@ end
 
 # ── Tick labels and axis titles of an exported scene ─────────────────────────
 #
-# gl-axes (bundled plotly.js 2.35.2: `axes.draw`, `getCubeProperties` and the
+# gl-axes (bundled plotly.js: `axes.draw`, `getCubeProperties` and the
 # text shader) draws each axis's tick labels and title along one edge of the
 # scene box, chosen from the view, and pushes them out of the box along the
 # edge's minor direction: by the tick length of the axis it moves along when
@@ -1809,7 +1610,7 @@ const _S3_LABEL_MARGIN_PX = 2.0
 # ── Label pads ───────────────────────────────────────────────────────────────
 #
 # gl-axes pushes tick labels out of the box by `tickPad` and axis titles by a
-# further `labelPad` (module constants 18 and 30 in plotly.js 2.35.2, which no
+# further `labelPad` (module constants 18 and 30 in plotly.js, which no
 # layout attribute reaches). The Plotly.js asset PlotlySupply renders with
 # (`src/plotlyjs_compat_asset.jl`) reads them per scene from
 # `layout.meta["plotlysupply:gl3d"][scene key] = [tickPad, labelPad]`, so a
@@ -1828,7 +1629,7 @@ const _S3_STOCK_PADS = Base.ScopedValues.ScopedValue{Bool}(false)
 `p` as a Plotly.js without PlotlySupply's patch draws it cleanly: the
 figures the text/html and `application/vnd.plotly.v1+json` displays
 (notebooks, VS Code, Documenter pages) and `savefig(...; format = "json")`
-hand to the stock plotly.js 2.35.2 (O10). Such a renderer ignores the label
+hand to the stock plotly.js (O10). Such a renderer ignores the label
 pads recorded in `layout.meta["plotlysupply:gl3d"]` and draws gl-axes's
 constants, so a scene framed for compact pads loses axis titles past its
 viewport (the z title of an `:ieee` surface, the titles of a 1x3 scene
@@ -1995,7 +1796,7 @@ _s3_js_length(text::AbstractString) =
 # Characters of plotly.js's tick label for `value` on a linear axis with tick
 # step `step` (an upper bound: plotly drops trailing zeros), with exponent
 # format `format` on an axis whose range ends at most `top` from 0 and
-# `minexponent` (plotly.js 2.35.2 axes.js autoTickRound: the exponent
+# `minexponent` (plotly.js axes.js autoTickRound: the exponent
 # e = floor(log10(top) + 0.01) is factored out of every label of the axis once
 # |e| > minexponent). Without an exponent: sign, integer digits and as many
 # decimals as the step needs. With one: "power" writes the mantissa then
@@ -2200,6 +2001,7 @@ function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, sce
 		tick_size = _s3_number_field(_cmn_mapping_get(fields, :tickfont), :size, font; positive = true)
 		title = _cmn_mapping_get(fields, :title)
 		raw, own_title = _s3_title_source(scene, d)
+		titled = visible && !(own_title && (_s3_mark(scene)::_S3Mark).endon[d] == 1)
 		text = raw === nothing ? string("xyz"[d]) : string(raw)
 		title_font = title isa AbstractString ? nothing : _cmn_mapping_get(title, :font)
 		title_size = _s3_number_field(title_font, :size, _plotly_big_font(font); positive = true)
@@ -2218,7 +2020,7 @@ function _s3_axis_labels(p::Plot, scenekey::Symbol; pads = _s3_scene_pads(p, sce
 			(!shown || tick_chars == 0 || (tick_override !== nothing && haskey(tick_override, d))) ? NaN :
 				_s3_tick_inner(p, scenekey, d, fields, tick_lo, tick_hi),
 			title_size,
-			visible ? maximum(_s3_visible_chars, lines) : 0,
+			titled ? maximum(_s3_visible_chars, lines) : 0,
 			length(lines),
 			_s3_js_length(text) > 4,
 			pads[1],
@@ -2242,7 +2044,14 @@ _s3_corner(box, index::Int) = ntuple(d -> (index >> (d - 1)) & 1 == 1 ? box[d] /
 # is on the face the eye is outside of, and when the eye is level with both
 # faces on the face whose clipped quad (gl-axes's vertex order) has the larger
 # fan area; the label edges hang off the lowest screen corner other than the
-# front and back corners.
+# front and back corners. The rest is PlotlySupply's own (the `scene_*` patches
+# of plotly.js): the fixed order of ties, and an edge on the outline of the box
+# for an axis whose edge lies inside it (`_s3_outline_edge`).
+const _S3_FACE_TIE = 1.0001      # relative, larger than Float32 rounding
+const _S3_CORNER_TIE = 1e-5      # in half viewport heights, like the depths below
+const _S3_EDGE_INSIDE = 0.04
+const _S3_EDGE_OUTLINE = 0.01
+const _S3_EDGE_PUSHED = 0.01
 function _s3_cube_edges(box, eye, project)
 	# gl-axes tests each face against the clip-space origin, the point on the
 	# view axis `2 zNear zFar / (zNear + zFar)` in front of the eye.
@@ -2264,24 +2073,24 @@ function _s3_cube_edges(box, eye, project)
 					(z, z + first_bit, z + second_bit, z + (1 << (m - 1)) + (1 << (s - 1))))
 				return _s3_gl_fan_area(quad)
 			end
-			face_area(0) > face_area(1) && (front |= 1 << (a - 1))
+			face_area(0) > _S3_FACE_TIE * face_area(1) && (front |= 1 << (a - 1))
 		elseif low_in
 			front |= 1 << (a - 1)
 		end
 	end
 	back = 7 ⊻ front
-	screen = [project(_s3_corner(box, i)) for i in 0:7]
+	screen = [project(_s3_corner(box, i)) ./ (project.height / 2) for i in 0:7]
 	lowest = -1
 	for i in 0:7
 		(i == front || i == back) && continue
-		(lowest < 0 || screen[lowest + 1][2] > screen[i + 1][2]) && (lowest = i)
+		(lowest < 0 || screen[lowest + 1][2] > screen[i + 1][2] + _S3_CORNER_TIE) && (lowest = i)
 	end
 	left = -1
 	for a in 0:2
 		n = lowest ⊻ (1 << a)
 		(n == front || n == back) && continue
 		left < 0 && (left = n)
-		screen[n + 1][1] < screen[left + 1][1] && (left = n)
+		screen[n + 1][1] < screen[left + 1][1] - _S3_CORNER_TIE && (left = n)
 	end
 	right = -1
 	for a in 0:2
@@ -2301,7 +2110,56 @@ function _s3_cube_edges(box, eye, project)
 	else
 		edges[axis_of(left ⊻ other)] = other & left
 	end
-	return edges, ntuple(a -> (front >> (a - 1)) & 1 == 1 ? -1 : 1, 3)
+	signs = ntuple(a -> (front >> (a - 1)) & 1 == 1 ? -1 : 1, 3)
+	outline = _s3_outline(screen)
+	for a in 1:3
+		edges[a] = _s3_outline_edge(box, project, screen, outline, signs, a, edges[a])
+	end
+	return edges, signs
+end
+
+# The sides of the convex outline of the corners `screen`, each as a point and
+# its unit direction, the corners on its left.
+function _s3_outline(screen)
+	sides = NTuple{4, Float64}[]
+	for (x, y) in screen, (x2, y2) in screen
+		u, v = x2 - x, y2 - y
+		len = hypot(u, v)
+		len > 1e-4 && all(q -> u * (q[2] - y) - v * (q[1] - x) >= -1e-5 * len, screen) &&
+			push!(sides, (x, y, u / len, v / len))
+	end
+	return sides
+end
+
+# How far point `(x, y)` lies inside the outline (negative outside).
+_s3_outline_depth(outline, (x, y)) =
+	minimum(side -> side[3] * (y - side[2]) - side[4] * (x - side[1]), outline; init = Inf)
+
+# The corner bits of the edge that carries the labels of axis `a`: `edge`, or,
+# when its middle lies more than `_S3_EDGE_INSIDE` inside the outline of the
+# box, or its labels are not pushed out of it (a view straight along an axis),
+# where the data covers the labels, the edge on the outline whose labels are
+# pushed farthest out. gl-axes turns tick labels only on an edge pushed along one
+# axis; on the others they can be missing.
+function _s3_outline_edge(box, project, screen, outline, signs, a::Int, edge::Int)
+	bit = 1 << (a - 1)
+	depth(c) = _s3_outline_depth(outline, (screen[c + 1] .+ screen[(c | bit) + 1]) ./ 2)
+	high(c, o) = (c >> (o - 1)) & 1 == 1
+	moves(c, o) = o != a && high(c, o) == (signs[o] < 0)
+	function pushed_out(c)
+		pushed = ntuple(3) do o
+			o == a ? 0.0 : (high(c, o) ? 1 : -1) * (box[o] / 2 + (moves(c, o) ? 0.1 : 0.0))
+		end
+		return -_s3_outline_depth(outline, project(pushed) ./ (project.height / 2))
+	end
+	depth(edge) <= _S3_EDGE_INSIDE && pushed_out(edge) > _S3_EDGE_PUSHED && return edge
+	best, found = -Inf, edge
+	for c in 0:7
+		(c & bit != 0 || depth(c) > _S3_EDGE_OUTLINE || count(o -> moves(c, o), 1:3) != 1) && continue
+		out = pushed_out(c)
+		out > best + 1e-3 && ((best, found) = (out, c))
+	end
+	return found
 end
 
 # A text rectangle as its four corners: centred on screen point `at`, running
@@ -2510,14 +2368,10 @@ function _s3_label_layout_tagged(box, center, frame, distance::Float64, width::F
 		own && continue
 		offset .+= (label.label_pad * unit) .* minor
 		at = (low .+ high) ./ 2 .+ offset
-		# gl-axes turns a title of more than four characters along the
-		# projected edge of its axis (measured on renders: the title of a z
-		# axis leans like the edge, not like the axis direction at the
-		# title's own position, which can differ by 10 degrees).
-		edge_x, edge_y = geoms[a][2][1] - geoms[a][1][1], geoms[a][2][2] - geoms[a][1][2]
-		edge_len = hypot(edge_x, edge_y)
-		along = !label.title_along ? (1.0, 0.0) : edge_len > 1e-9 ? (edge_x / edge_len, edge_y / edge_len) :
-			screen_direction(at, a)
+		# gl-axes turns a title of more than four characters along its axis as seen at the
+		# title's own place, not along the edge of the box (measured in 18 views: within
+		# 0.05 degrees; the edge is up to 3 degrees off, which cut the end of a long title).
+		along = label.title_along ? screen_direction(at, a) : (1.0, 0.0)
 		thick = label.title_size * (1 + _S3_LINE_EM * (label.title_lines - 1))
 		push!(quads, _s3_text_quad(project(at), along, 0.5 * label.title_px, 0.5 * thick))
 		push!(tags, (a, :title))
@@ -3099,7 +2953,7 @@ end
 # plotly.js gives a 3-D axis with automatic ticks `nticks || clamp(L / 40, 4, 9)`
 # ticks, where L is the axis length in pixels it computes from the size of the
 # whole figure canvas (gl3d tick_marks and gl-axes pixel range, plotly.js
-# 2.35.2). A scene in a subplot cell is much smaller than that canvas, so its
+#). A scene in a subplot cell is much smaller than that canvas, so its
 # short edges get four to nine labels that overlap. A scene whose domain is
 # smaller than the plot area therefore gets nticks = clamp(floor(L / 40), 2, 9)
 # per axis from the axis's projected length L in its own viewport (the
@@ -3118,14 +2972,16 @@ const _S3_MIN_CELL_TICKS = 2
 const _S3_MAX_AUTO_TICKS = 9
 # plotly.js's lower bound of that automatic count (a full-size scene).
 const _S3_MIN_PLOTLY_TICKS = 4
+const _S3_CANVAS_RATIO = 2   # plotly.js `plotGlPixelRatio`
 
 function _s3_auto_nticks(fig, target::_CellTarget)
 	full = target.xdomain[2] - target.xdomain[1] >= 1 - 1e-9 && target.ydomain[2] - target.ydomain[1] >= 1 - 1e-9
 	p = _cmn_plot(fig)
 	box = _s3_drawn_box(p, target.scenekey)
 	box === nothing && return nothing
-	lengths = _s3_axis_pixel_lengths(fig, target, box)
-	lengths === nothing && return nothing
+	vectors = _s3_axis_pixel_vectors(fig, target, box)
+	vectors === nothing && return nothing
+	lengths = map(v -> hypot(v...), vectors)
 	# A scene that fills the figure keeps plotly.js's count unless an axis is
 	# so short in px that plotly.js's lower bound of four ticks (and its
 	# canvas-based length, which grows with the export scale) crowds it (a
@@ -3136,7 +2992,9 @@ function _s3_auto_nticks(fig, target::_CellTarget)
 	return map(1:3) do d
 		count = clamp(floor(Int, lengths[d] / _S3_TICK_SPACING_PX), _S3_MIN_CELL_TICKS, _S3_MAX_AUTO_TICKS)
 		fields = _cmn_mapping_get(scene, (:xaxis, :yaxis, :zaxis)[d])
-		return _s3_cell_tick_count(p, target.scenekey, d, fields, lengths[d], count, font)
+		# The labels of an upright z axis lie side by side with it, one above the other.
+		upright = d == 3 && abs(vectors[d][2]) >= abs(vectors[d][1])
+		return _s3_cell_tick_count(p, target.scenekey, d, fields, lengths[d], count, font, upright)
 	end
 end
 
@@ -3145,16 +3003,17 @@ end
 # plotly.js labels at least two ticks with it, else the smallest larger count
 # up to `_S3_MAX_AUTO_TICKS` that does, provided that consecutive labels of
 # that count are at least the widest of them plus one character apart along
-# the axis (`_S3_CHAR_EM` per character at the drawn tick size); `count` when
+# the axis (`_S3_CHAR_EM` per character at the drawn tick size), or one line
+# (`_S3_LINE_EM`) when they are stacked along it (`upright`); `count` when
 # no such count exists or the axis is log, date or category or has no range.
-function _s3_cell_tick_count(p::Plot, scenekey::Symbol, d::Int, fields, length_px::Float64, count::Int, font::Float64)
+function _s3_cell_tick_count(p::Plot, scenekey::Symbol, d::Int, fields, length_px::Float64, count::Int, font::Float64, upright::Bool)
 	_s3_axis_type(fields) in (nothing, "-", "linear") || return count
 	range = _s3_axis_range(p, scenekey, d, fields)
 	range === nothing && return count
 	lo, hi = minmax(range[1], range[2])
 	span = hi - lo
 	(isfinite(span) && span > 0) || return count
-	char_px = _S3_CHAR_EM * _s3_tick_text_size(_s3_number_field(_cmn_mapping_get(fields, :tickfont), :size, font; positive = true))
+	text_px = _s3_tick_text_size(_s3_number_field(_cmn_mapping_get(fields, :tickfont), :size, font; positive = true))
 	format, minexponent = _s3_axis_number_format(p, fields, d)
 	top = max(abs(lo), abs(hi))
 	for n in count:_S3_MAX_AUTO_TICKS
@@ -3165,20 +3024,20 @@ function _s3_cell_tick_count(p::Plot, scenekey::Symbol, d::Int, fields, length_p
 		if n > count
 			chars = labels > 0 ? max(_s3_tick_text_chars(first_tick, step, format, top, minexponent),
 				_s3_tick_text_chars(last_tick, step, format, top, minexponent)) : 1
-			step / span * length_px >= (chars + 1) * char_px || return count
+			step / span * length_px >= (upright ? _S3_LINE_EM : (chars + 1) * _S3_CHAR_EM) * text_px || return count
 		end
 		labels >= 2 && return n
 	end
 	return count
 end
 
-# Projected length in viewport pixels of the scene box's centre line along each
+# Projected vector in viewport pixels of the scene box's centre line along each
 # axis (the box has side lengths `box` and is centred on the scene origin),
 # with the scene's camera (plotly.js's default eye (1.25, 1.25, 1.25) when
 # unset) and projection: perspective with the vertical field of view
 # 2·_S3_HALF_FOVY, or orthographic ortho(-w/h, w/h, -1, 1). `nothing` when the
 # camera is degenerate or a point lies behind a perspective eye.
-function _s3_axis_pixel_lengths(fig, target::_CellTarget, box)
+function _s3_axis_pixel_vectors(fig, target::_CellTarget, box)
 	p = _cmn_plot(fig)
 	camera = _cmn_mapping_get(get(p.layout.fields, target.scenekey, nothing), :camera)
 	orthographic = _cmn_mapping_get(_cmn_mapping_get(camera, :projection), :type) == "orthographic"
@@ -3204,15 +3063,15 @@ function _s3_axis_pixel_lengths(fig, target::_CellTarget, box)
 		depth > 0 || return nothing
 		return (x / (depth * tan_half * ratio) * width / 2, y / (depth * tan_half) * height / 2)
 	end
-	lengths = zeros(3)
+	vectors = NTuple{2, Float64}[]
 	for d in 1:3
 		half = zeros(3)
 		half[d] = box[d] / 2
 		a, b = project(half), project(.-half)
 		(a === nothing || b === nothing) && return nothing
-		lengths[d] = hypot(a[1] - b[1], a[2] - b[2])
+		push!(vectors, (a[1] - b[1], a[2] - b[2]))
 	end
-	return lengths
+	return vectors
 end
 
 # A user's tick placement (tick values, a tick step or a non-automatic tick
@@ -3339,7 +3198,7 @@ function _s3_ours_tickvals(mark::_S3Mark, d::Int, fields)
 end
 
 # The ticks plotly.js's step puts inside `range` (ascending) for `count`.
-function _s3_nice_ticks(range, count::Int)
+function _s3_nice_ticks(range, count::Real)
 	lo, hi = Float64(range[1]), Float64(range[2])
 	(isfinite(lo) && isfinite(hi) && hi > lo) || return (Float64[], 0.0)
 	step = _s3_plotly_tick_step(hi - lo, max(count, 1))
@@ -3424,8 +3283,9 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 	frame = _s3_camera_frame(offset ./ distance, _s3_camera_up(camera))
 	frame === nothing && return false
 	axes = (:xaxis, :yaxis, :zaxis)
-	lengths = _s3_axis_pixel_lengths(p, target, box)
-	lengths === nothing && return false
+	vectors = _s3_axis_pixel_vectors(p, target, box)
+	vectors === nothing && return false
+	lengths = map(v -> hypot(v...), vectors)
 	values = Vector{Union{Nothing, Vector{Float64}}}(nothing, 3)
 	steps = zeros(3)
 	ranges = Vector{Any}(nothing, 3)
@@ -3438,8 +3298,10 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 		range = _s3_axis_range(p, key, d, fields)
 		(range === nothing || !(range[1] < range[2])) && continue
 		nticks = _cmn_mapping_get(fields, :nticks)
+		# Without a count plotly.js takes one per 40 pixels of its canvas, which
+		# has at least `_S3_CANVAS_RATIO` pixels per px of the figure.
 		count = (_s3_is_real(nticks) && isinteger(nticks) && nticks >= 1) ? Int(nticks) :
-			clamp(floor(Int, lengths[d] / _S3_TICK_SPACING_PX), _S3_MIN_PLOTLY_TICKS, _S3_MAX_AUTO_TICKS)
+			clamp(_S3_CANVAS_RATIO * lengths[d] / _S3_TICK_SPACING_PX, _S3_MIN_PLOTLY_TICKS, _S3_MAX_AUTO_TICKS)
 		list, step = _s3_nice_ticks(range, count)
 		length(list) >= 2 || continue
 		values[d], steps[d], ranges[d] = list, step, range
@@ -3461,7 +3323,7 @@ function _s3_trim_corner_ticks!(p::Plot, target::_CellTarget)
 		hit = nothing
 		for i in eachindex(quads), j in (i + 1):length(quads)
 			(tags[i][1] != tags[j][1] && is_tick(i) && is_tick(j) &&
-				_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX)) || continue
+				_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_CORNER_GAP_PX)) || continue
 			hit = (i, j)
 			break
 		end
@@ -3539,6 +3401,9 @@ const _S3_PAD_GAP_PX = 3.0
 const _S3_PAD_STEPS = (1.0, 1.4, 2.0, 2.8)
 # Overlap (px) between two label rectangles that still counts as apart.
 const _S3_LABEL_TOUCH_PX = 1.0
+# Gap (px) between the end ticks of two axes at their common corner; closer
+# numbers read as one ("0" above "-3").
+const _S3_CORNER_GAP_PX = 2.0
 # Gap (px) the pad choice prefers between two axis titles: the model places a
 # title turned along its edge a few px off gl-axes's ink, so two titles
 # meeting at a box corner that the model has 0 px apart overlap on the page
@@ -3568,25 +3433,20 @@ function _s3_pad_candidates(labels)
 	return out
 end
 
-# Number of pairs of label rectangles of the drawing at camera centre `c`,
-# distance `distance`, that overlap where one of them is an axis title
-# (`_s3_title_collisions_gap`: and whether two titles come closer than
-# `_S3_TITLE_GAP_PX`).
-function _s3_title_collisions(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
-	return _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = own)[1]
-end
-
+# Of the drawing at camera centre `c`, distance `distance`: the number of pairs of label
+# rectangles that overlap where one of them is an axis title, and whether two titles, and
+# whether a title and a tick label, come closer than `_S3_TITLE_GAP_PX`.
 function _s3_title_collisions_gap(box, c, frame, distance::Float64, width::Float64, height::Float64, labels, spans; own::Bool = false)
 	_, quads, tags, _ = _s3_label_layout_tagged(box, c, frame, distance, width, height, labels, spans; own = own)
 	count = 0
-	close = false
+	close, tight = false, false
 	for i in eachindex(quads), j in (i + 1):length(quads)
 		(tags[i][2] == :title || tags[j][2] == :title) || continue
 		_s3_quads_intersect(quads[i], quads[j]; tolerance = _S3_LABEL_TOUCH_PX) && (count += 1)
-		(tags[i][2] == :title && tags[j][2] == :title) &&
-			_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_TITLE_GAP_PX) && (close = true)
+		_s3_quads_intersect(quads[i], quads[j]; tolerance = -_S3_TITLE_GAP_PX) || continue
+		tags[i][2] == tags[j][2] ? (close = true) : (tight = true)
 	end
-	return count, close
+	return count, close, tight
 end
 
 # `(distance, camera centre, pads, own)` of `_s3_export_camera` with the best of
@@ -3612,23 +3472,20 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 	candidates = _S3_STOCK_PADS[] ? [_S3_GL_DEFAULT_PADS] :
 		_s3_pad_candidates(_s3_axis_labels(p, target.scenekey; pads = _S3_GL_DEFAULT_PADS))
 	# The first pads whose titles collide nowhere and keep `_S3_TITLE_GAP_PX`
-	# between them; when none do, the first that collide nowhere, else the
-	# fewest collisions.
+	# between them and to the tick labels; when none do, the first that keep it
+	# between the titles, the first that collide nowhere, else the fewest collisions.
 	best = nothing
+	best_rank = 0
 	close_best = false
 	for pads in candidates
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads)
 		labels = _s3_axis_labels(p, target.scenekey; pads)
-		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans)
-		if collisions == 0 && !close
-			best = (collisions, distance, c, pads, false)
-			close_best = false
-			break
+		collisions, close, tight = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans)
+		rank = collisions > 0 ? 2 + collisions : close ? 2 : tight ? 1 : 0
+		if best === nothing || rank < best_rank
+			best, best_rank, close_best = (collisions, distance, c, pads, false), rank, close
 		end
-		if best === nothing || collisions < best[1]
-			best = (collisions, distance, c, pads, false)
-			close_best = close
-		end
+		rank == 0 && break
 	end
 	overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, best[3], frame, best[2], width, height,
 		_s3_axis_labels(p, target.scenekey; pads = best[4]), spans)
@@ -3636,7 +3493,7 @@ function _s3_fit_with_pads(fig, target::_CellTarget, box, direction, up; center,
 		own_pads = (candidates[1][1], _S3_GL_LABEL_PAD)
 		distance, c = _s3_export_camera(fig, target, box, direction, up; center, pan, zoom, pads = own_pads, own = true)
 		labels = _s3_axis_labels(p, target.scenekey; pads = own_pads)
-		collisions, close = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = true)
+		collisions, close, _ = _s3_title_collisions_gap(box, c, frame, distance, width, height, labels, spans; own = true)
 		own_overflow = best[1] > 0 ? 0.0 : _s3_fit_overflow(box, c, frame, distance, width, height, labels, spans; own = true)
 		better = if best[1] > 0
 			collisions < best[1]
@@ -3701,6 +3558,10 @@ function _s3_apply_titles!(p::Plot, target::_CellTarget, labels, placed)
 			titles[d] = labels[d].title_text
 			raw == _S3_TITLE_HIDDEN || (updates[axes[d]] = attr(title = attr(text = _S3_TITLE_HIDDEN)))
 		elseif raw == _S3_TITLE_HIDDEN && !isempty(mark.titles[d])
+			if mark.endon[d] == 1      # seen end-on: it stays hidden
+				titles[d] = mark.titles[d]
+				continue
+			end
 			updates[axes[d]] = attr(title = attr(text = mark.titles[d]))
 		end
 	end
@@ -4129,7 +3990,7 @@ end
 # with no original is copied, so the snapshot can be restored again.
 function _s3_restore_value(value, originals::IdDict{Any, Any}, done::IdDict{Any, Any})
 	haskey(done, value) && return done[value]
-	if value isa PlotlyBase.PlotlyAttribute || value isa Dict
+	if value isa PlotlyBase.PlotlyAttribute || value isa _BuiltinMutationDict
 		original = get(originals, value, nothing)
 		original isa typeof(value) || return (done[value] = deepcopy(value))
 		done[value] = original
@@ -4524,7 +4385,7 @@ function _s3_apply_view!(fig, target::_CellTarget, params::_S3ViewParams)
 		pan = owned_center,
 		eye = automatic ? written : nothing,
 		center = Tuple(c),
-		endon = _s3_hide_end_on_ticks!(p, key, direction),
+		_s3_hide_end_on_axis!(p, key, direction)...,
 		zoomed = zoomed,
 		prior_mode = prior_mode,
 		prior_ratio = prior_ratio,
@@ -4557,28 +4418,40 @@ end
 # The axis the camera looks along (the direction from the scene centre to the
 # eye within 0.8 degrees of an axis: the z axis of a top view, the x axis of
 # `elev = 0, azim = 0`) is seen end-on: its two ends project to one point, so
-# its tick labels (and its title) are drawn on top of each other there. Its
-# tick labels are hidden (`showticklabels = false`, unless the user set that
-# attribute), and shown again by a later view that is not end-on along it;
-# the mark records which axes were hidden here. Returns the new `endon`
-# record `(x, y, z)` of the mark (1: hidden by PlotlySupply).
-function _s3_hide_end_on_ticks!(p::Plot, key::Symbol, direction)
+# its tick labels are drawn on top of each other there and its title stands
+# beside nothing or under the data. Both are hidden (`showticklabels = false`,
+# unless the user set that attribute, and the title `_S3_TITLE_HIDDEN`, its
+# text kept in the mark), and shown again by a later view that is not end-on
+# along it; the mark records which axes were hidden here. A title written after
+# the view is shown. Returns the fields the mark gets: `endon`, `(x, y, z)`
+# (1: hidden by PlotlySupply), and `titles`.
+function _s3_hide_end_on_axis!(p::Plot, key::Symbol, direction)
 	mark = something(_s3_mark(get(p.layout.fields, key, nothing)), _S3_NEW_MARK)
 	flags = collect(mark.endon)
+	titles = collect(mark.titles)
 	for (d, axis) in enumerate((:xaxis, :yaxis, :zaxis))
-		fields = _cmn_mapping_get(get(p.layout.fields, key, nothing), axis)
+		scene = get(p.layout.fields, key, nothing)
+		fields = _cmn_mapping_get(scene, axis)
 		shown = _cmn_mapping_get(fields, :showticklabels)
+		title, hidden = _s3_title_source(scene, d)
 		if abs(direction[d]) >= 0.9999
 			if shown === nothing
 				_merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(showticklabels = false)))
 				flags[d] = 1
 			end
+			flags[d] == 1 && !hidden || continue
+			text = title === nothing ? string("xyz"[d]) : string(title)
+			isempty(strip(text)) && continue
+			_merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(title = attr(text = _S3_TITLE_HIDDEN))))
+			titles[d] = text
 		elseif flags[d] == 1
 			shown === false && _cmn_mapping_delete!(fields, (:showticklabels,))
+			hidden && _merge_scene_layout_attr!(p.layout, key, attr(; axis => attr(title = attr(text = title))))
+			titles[d] = ""
 			flags[d] = 0
 		end
 	end
-	return Tuple(flags)
+	return (endon = Tuple(flags), titles = Tuple(titles))
 end
 
 function _s3_number_field_signed(mapping, key::Symbol)
@@ -4612,7 +4485,7 @@ you look along -x with +y to the right and +z up. As in matplotlib, `elev` is
 taken modulo 360 (in (-180, 180]) and beyond ±90 the scene is seen upside
 down (up vector `(0, 0, -1)`); near-vertical views (`elev` within 0.1 of ±90)
 use the horizontal up vector `∓(cosd(azim), sind(azim), 0)`, which gives
-exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels are hidden (`showticklabels = false`, unless you set that attribute) and shown again by a later view that is not end-on along it. `fig` is a `Plot` or `SyncPlot` with a 3-D
+exactly that top view. The axis the camera looks along (within 0.8 degrees: z in a top view, x at `(0, 0)`) is seen end-on, its two ends on one point, so its tick labels and its title are hidden (unless you set `showticklabels` of that axis) and shown again by a later view that is not end-on along it. A title set after the view is shown. `fig` is a `Plot` or `SyncPlot` with a 3-D
 scene, or a `SubplotFigure`. Every 3-D constructor and mutator also accepts
 `view = (elev, azim)`.
 
@@ -4692,7 +4565,7 @@ view!(fig; elev = 90, azim = -90, projection = "orthographic")   # top view, +y 
 sf = subplots(1, 2; sync = false, specs = [Spec(kind = "scene") Spec(kind = "scene")])
 plot_surface!(sf, rand(5, 5); row = 1, col = 1)
 plot_surface!(sf, rand(5, 5); row = 1, col = 2)
-view!(sf; row = 1, col = 2, elev = 10, azim = 0, zoom = 1.2)
+view!(sf; row = 1, col = 2, elev = 10, azim = 0, zoom = 0.9)
 ```
 """
 function view!(
@@ -5292,7 +5165,8 @@ function _s3_surface_grid(X, Y, Z, who::AbstractString)
 		if ndims(grid) == 1
 			length(grid) == count || throw(ArgumentError(
 				"$(who): `$(name)` has $(length(grid)) values but `Z` has $(count) $(what) " *
-				"(Z[i, j] is drawn at (X[i], Y[j])).",
+				"(Z[i, j] is drawn at (X[i], Y[j]))." * (length(X) == n && length(Y) == m ?
+					" `Z` looks transposed: pass permutedims(Z)." : ""),
 			))
 		elseif ndims(grid) == 2
 			size(grid) == size(Z) || throw(ArgumentError(
@@ -5332,9 +5206,11 @@ function _s3_edge_levels(grid, along::Int, count::Int, who::AbstractString, name
 		"$(who): `edges=true` needs finite, distinct `$(name)` grid values.",
 	))
 	for (k, value) in enumerate(values)
-		# 1e-6 of a step: exact grids built from ranges pass, measured or
-		# perturbed grids (which plotly cannot reproduce) are rejected.
-		abs(Float64(value) - (first_value + (k - 1) * step)) <= 1e-6 * abs(step) || throw(ArgumentError(
+		# 1e-6 of a step, or the rounding of the element type: grids built from
+		# ranges pass, measured or perturbed grids (which plotly cannot
+		# reproduce) are rejected.
+		rounding = 4 * Float64(eps(float(typeof(value)))) * max(abs(first_value), abs(Float64(last(values))))
+		abs(Float64(value) - (first_value + (k - 1) * step)) <= max(1e-6 * abs(step), rounding) || throw(ArgumentError(
 			"$(who): `edges=true` needs uniformly spaced `$(name)` grid values; draw " *
 			"non-uniform grid lines with `plot_wireframe!`.",
 		))
@@ -5910,7 +5786,7 @@ function _s3_scatter3d_trace(
 	width_value = _s3_nonnegative(linewidth, who, "linewidth")
 	symbol = _s3_marker_symbol(marker_symbol, who)
 	point = String(marker_symbol) == "."
-	dash_value = _s3_dash(dash, who)
+	dash_value = _line_dash(dash, who; lengths = false)
 	position = textposition isa Symbol ? String(textposition) : String(textposition)
 	isempty(position) || _s3_choice(position, _S3_TEXTPOSITIONS, who, "textposition")
 	text_size = _require_min_font_size(_s3_nonnegative(textsize, who, "textsize"), who, "textsize";
@@ -5941,7 +5817,7 @@ function _s3_scatter3d_trace(
 		:z => _s3_plottable(z),
 		:mode => trace_mode,
 		:line => attr(; line...),
-		:name => _label(legend),
+		:name => _legend_label(legend),
 	)
 	marker = _s3_marker_attr(; series = line_color, face, edge, edge_width,
 		size = size_value > 0 ? marker_size : 0, symbol, point)
@@ -6462,7 +6338,7 @@ function _s3_quiver3d_traces(
 		"$(who): `style` must be :cone or :arrow; got $(repr(style)).",
 	))
 	uniform = _s3_uniform_color(color, who)
-	name = _label(legend)
+	name = _legend_label(legend)
 	if !isempty(uniform) && !_is_unset_colorscale(colorscale)
 		# 1.x accepted `color` together with `colorscale` and drew the uniform
 		# colour, so that combination keeps working; the name is still checked.
@@ -6549,9 +6425,11 @@ end
 
 Arrows from `(x, y, z)` to `(x, y, z) + (u, v, w)` in data units: one
 scatter3d shaft trace (segments from the tail to the base of the head,
-separated by `_GAP`) and one cone trace with a head per arrow (`anchor =
-"tip"`, `sizemode = "raw"`, `sizeref = headsize`, so each head is `headsize`
-of its arrow's length). Zero vectors draw nothing.
+separated by `_GAP`) and one mesh3d trace with a cone per arrow, `headsize` of
+its arrow's length. Zero vectors draw nothing. The cones are round on the
+screen for the scene the finalizer sees (`_s3_arrow_heads!`); plotly.js's own
+`cone` trace is round in data units only and pads all three axes by the same
+data length, which spoils axes of different units.
 """
 function _arrow3d_traces(x, y, z, u, v, w; color::AbstractString, linewidth::Real, headsize::Float64, legend::AbstractString = "")
 	keep = [k for k in eachindex(x, y, z, u, v, w) if u[k] != 0 || v[k] != 0 || w[k] != 0]
@@ -6559,8 +6437,8 @@ function _arrow3d_traces(x, y, z, u, v, w; color::AbstractString, linewidth::Rea
 	sx = Vector{Union{Nothing, Float64}}(undef, 3n)
 	sy = similar(sx)
 	sz = similar(sx)
-	tips = (Vector{Float64}(undef, n), Vector{Float64}(undef, n), Vector{Float64}(undef, n))
-	vectors = (Vector{Float64}(undef, n), Vector{Float64}(undef, n), Vector{Float64}(undef, n))
+	# Tip and base; the rims are drawn by `_s3_arrow_heads!`.
+	heads = Tuple(Vector{Float64}(undef, n == 0 ? 0 : n * _S3_HEAD_VERTICES + 2) for _ in 1:3)
 	for (m, k) in enumerate(keep)
 		base = 3(m - 1)
 		for (column, p, d) in ((sx, x, u), (sy, y, v), (sz, z, w))
@@ -6568,10 +6446,14 @@ function _arrow3d_traces(x, y, z, u, v, w; color::AbstractString, linewidth::Rea
 			column[base + 2] = Float64(p[k]) + (1 - headsize) * Float64(d[k])
 			column[base + 3] = _GAP
 		end
-		for (axis, p, d) in ((1, x, u), (2, y, v), (3, z, w))
-			tips[axis][m] = Float64(p[k]) + Float64(d[k])
-			vectors[axis][m] = Float64(d[k])
+		first_vertex = (m - 1) * _S3_HEAD_VERTICES + 1
+		for (vertices, p, d) in zip(heads, (x, y, z), (u, v, w))
+			vertices[first_vertex:(first_vertex + _S3_HEAD_VERTICES - 1)] .= Float64(p[k]) + (1 - headsize) * Float64(d[k])
+			vertices[first_vertex] = Float64(p[k]) + Float64(d[k])
 		end
+	end
+	for vertices in heads
+		n == 0 || (vertices[(end - 1):end] .= vertices[1])
 	end
 	line = Dict{Symbol, Any}(:color => color)
 	linewidth > 0 && (line[:width] = linewidth)
@@ -6583,20 +6465,151 @@ function _arrow3d_traces(x, y, z, u, v, w; color::AbstractString, linewidth::Rea
 		name = String(legend),
 		showlegend = !isempty(legend),
 	)
-	heads = GenericTrace(
-		"cone";
-		x = tips[1], y = tips[2], z = tips[3],
-		u = vectors[1], v = vectors[2], w = vectors[3],
-		anchor = "tip",
-		sizemode = "raw",
-		sizeref = headsize,
-		colorscale = _s3_two_stop(color),
-		showscale = false,
+	# Faces of one cone (0-based): the side to the tip, the base to its middle.
+	faces = NTuple{3, Int}[]
+	for m in 0:(n - 1), s in 0:(_S3_HEAD_SIDES - 1)
+		start, next = m * _S3_HEAD_VERTICES, mod(s + 1, _S3_HEAD_SIDES)
+		push!(faces, (start, start + 2 + s, start + 2 + next))
+		push!(faces, (start + 1, start + 2 + _S3_HEAD_SIDES + next, start + 2 + _S3_HEAD_SIDES + s))
+	end
+	return GenericTrace[shaft, GenericTrace(
+		"mesh3d";
+		x = heads[1], y = heads[2], z = heads[3],
+		i = Int[f[1] for f in faces], j = Int[f[2] for f in faces], k = Int[f[3] for f in faces],
+		color = color,
+		hoverinfo = "skip",
 		showlegend = false,
 		name = String(legend),
-	)
-	return GenericTrace[shaft, heads]
+		meta = attr(; _S3_ARROW_HEADS => true),
+	)]
 end
+
+# The heads of `_arrow3d_traces`: per arrow the tip, the middle of the base and
+# its rim twice (for the side and for the base, which are lit differently), and
+# at the end two points of no face that widen a flat scene.
+const _S3_ARROW_HEADS = Symbol("plotlysupply:arrowheads")
+const _S3_HEAD_SIDES = 12
+const _S3_HEAD_VERTICES = 2 + 2 * _S3_HEAD_SIDES
+const _S3_HEAD_RADIUS = 0.25   # of the head's length, as plotly.js's cones
+
+_s3_is_arrow_heads(trace) = trace isa GenericTrace && get(trace.fields, :type, "") == "mesh3d" &&
+	_cmn_mapping_get(get(trace.fields, :meta, nothing), _S3_ARROW_HEADS) === true &&
+	all(key -> get(trace.fields, key, nothing) isa AbstractVector{Float64}, (:x, :y, :z)) &&
+	allequal(length(trace.fields[key]) for key in (:x, :y, :z)) &&
+	mod(length(trace.fields[:x]), _S3_HEAD_VERTICES) == 2
+
+# The indices of the tips and base middles in a coordinate of the heads.
+_s3_arrow_axis_vertices(values) = [k for k in 1:(length(values) - 2) if mod1(k, _S3_HEAD_VERTICES) <= 2]
+
+"""
+	_s3_arrow_heads!(ctx) -> Bool
+
+Draw the heads of the arrows (`_arrow3d_traces`) as round cones for the box
+and the ranges their scene is drawn with. The rims take room themselves, so
+box, ranges and rims are solved together, from the tips and the other traces
+of the scene; the result does not depend on the rims drawn before. An axis
+without extent (all arrows in one plane) gets the range of the longest one.
+Returns whether it wrote a trace.
+"""
+function _s3_arrow_heads!(ctx)   # a `_FinContext` (finalize.jl)
+	p = ctx.p
+	scenes = unique(String(get(t.fields, :scene, "scene")) for t in p.data if _s3_is_arrow_heads(t))
+	wrote = false
+	for id in scenes
+		wrote |= _s3_arrow_heads!(ctx, Symbol(id), [k for k in eachindex(p.data) if
+			_s3_is_arrow_heads(p.data[k]) && String(get(p.data[k].fields, :scene, "scene")) == id])
+	end
+	return wrote
+end
+
+function _s3_arrow_heads!(ctx, key::Symbol, indices::Vector{Int})
+	p = ctx.p
+	scene = get(p.layout.fields, key, nothing)
+	mode = _s3_scene_aspectmode(scene)
+	axes = [_cmn_mapping_get(scene, axis) for axis in (:xaxis, :yaxis, :zaxis)]
+	logs = [_s3_axis_type(fields) == "log" for fields in axes]
+	fixed = [_s3_explicit_range(fields) for fields in axes]
+	content = [_s3_scan_bounds(p, key, d; heads = false) for d in 1:3]
+	any(isnothing, content) && return false
+	to_axis(value, d) = logs[d] ? (value > 0 ? log10(value) : NaN) : value
+	from_axis(value, d) = logs[d] ? exp10(value) : value
+	point(fields, k) = ntuple(d -> to_axis(fields[(:x, :y, :z)[d]][k], d), 3)
+	# The scale of each axis (box length per axis unit) when the scene spans `lo` to `hi`.
+	function scales(lo, hi)
+		extents = hi .- lo
+		box = mode == "manual" ? _s3_manual_ratio(scene) : mode == "cube" ? ones(3) : _s3_extent_box(scene, extents, mode)
+		return box ./ [fixed[d] === nothing ? extents[d] * 17 / 16 : abs(fixed[d][2] - fixed[d][1]) for d in 1:3]
+	end
+	# The two half axes of the rim, in axis units, around a head from `base` to `tip`.
+	function rim(tip, base, scale)
+		n = ntuple(d -> (tip[d] - base[d]) * scale[d], 3)
+		len = _s3_norm(n)
+		len > 0 || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+		n = n ./ len
+		e1 = _s3_cross(n, ntuple(d -> d == argmin(abs.(n)) ? 1.0 : 0.0, 3))
+		e1 = e1 ./ _s3_norm(e1)
+		r = _S3_HEAD_RADIUS * len
+		return r .* e1 ./ Tuple(scale), r .* _s3_cross(n, e1) ./ Tuple(scale)
+	end
+	lo, hi = [c[1] for c in content], [c[2] for c in content]
+	flat = [hi[d] <= lo[d] for d in 1:3]
+	longest = maximum(hi .- lo)
+	longest > 0 || (longest = 2.0)
+	for d in 1:3
+		flat[d] && ((lo[d], hi[d]) = (lo[d] - longest / 2, hi[d] + longest / 2))
+	end
+	scale = scales(lo, hi)
+	for _ in 1:_S3_HEAD_PASSES
+		low, high = [c[1] for c in content], [c[2] for c in content]
+		for index in indices
+			fields = p.data[index].fields
+			_fin_visible(p.data[index]) || continue
+			for k in 1:_S3_HEAD_VERTICES:(length(fields[:x]) - 2)
+				tip, base = point(fields, k), point(fields, k + 1)
+				a, b = rim(tip, base, scale)
+				for d in 1:3
+					w = hypot(a[d], b[d])
+					isfinite(base[d] + w) || continue
+					low[d], high[d] = min(low[d], base[d] - w), max(high[d], base[d] + w)
+				end
+			end
+		end
+		longest = maximum(high .- low)
+		for d in 1:3
+			flat[d] && ((low[d], high[d]) = (content[d][1] - longest / 2, content[d][1] + longest / 2))
+		end
+		settled = all(abs.(low .- lo) .+ abs.(high .- hi) .<= 1e-9 .* (high .- low))
+		lo, hi = low, high
+		scale = scales(lo, hi)
+		settled && break
+	end
+	wrote = false
+	for index in indices
+		fields = p.data[index].fields
+		vertices = [copy(fields[axis]) for axis in (:x, :y, :z)]
+		for k in 1:_S3_HEAD_VERTICES:(length(vertices[1]) - 2)
+			tip, base = point(fields, k), point(fields, k + 1)
+			a, b = rim(tip, base, scale)
+			for s in 0:(_S3_HEAD_SIDES - 1), d in 1:3
+				sine, cosine = sincospi(2 * s / _S3_HEAD_SIDES)
+				value = from_axis(base[d] + cosine * a[d] + sine * b[d], d)
+				vertices[d][k + 2 + s] = vertices[d][k + 2 + _S3_HEAD_SIDES + s] = value
+			end
+		end
+		for d in 1:3
+			widen = flat[d] && fixed[d] === nothing
+			vertices[d][end - 1] = widen ? from_axis(lo[d], d) : vertices[d][1]
+			vertices[d][end] = widen ? from_axis(hi[d], d) : vertices[d][1]
+		end
+		updates = Dict{Symbol, Any}(axis => [vertices[d]] for (d, axis) in enumerate((:x, :y, :z)) if !isequal(vertices[d], fields[axis]))
+		isempty(updates) && continue
+		_fin_trace_writable(ctx, index) || (_fin_live_skip!(ctx); continue)
+		_fin_restyle!(ctx, index, updates)
+		wrote = true
+	end
+	return wrote
+end
+const _S3_HEAD_PASSES = 12
 
 function plot_quiver3d(
 	x::AbstractArray,
@@ -6709,6 +6722,8 @@ end
 const _S3_QUIVER3D_KEYWORDS_DOC = raw"""
 - `style = :cone`: `:cone` draws plotly cones; `:arrow` draws arrows (a line
   shaft and a cone head) from each point to point + vector, in data units.
+  Cones are sized and shaped in data units; use arrows, whose heads keep
+  their shape, on axes of different units.
 - `sizemode = "scaled"` (cones): how `sizeref` sizes the cones. "scaled":
   the largest cone is sized relative to the spacing of the points, so a
   uniform rescaling of the field (a change of units) does not change the
@@ -6790,7 +6805,7 @@ function _s3_line_style(color, linewidth, dash, opacity, fig, scenekey::Symbol, 
 	isempty(line_color) && (line_color = default_color)
 	# `nothing`: the width comes from the active style (`_s3_collection_style`).
 	width = linewidth === nothing ? 0.0 : _s3_nonnegative(linewidth, who, "linewidth")
-	dash_value = _s3_dash(dash, who)
+	dash_value = _line_dash(dash, who; lengths = false)
 	alpha = _s3_unit_interval(opacity, who, "opacity")
 	line = Dict{Symbol, Any}(:color => _s3_line_color(line_color, alpha, fig, scenekey, who))
 	width > 0 && (line[:width] = width)
@@ -6801,6 +6816,7 @@ end
 # One scatter3d trace drawing the segments `(a, b)` (1-based vertex indices)
 # of the vertex lists `x`, `y`, `z`, separated by `_GAP`.
 function _s3_segment_trace(x, y, z, edges; line, legend::AbstractString = "", hover::Bool = true)
+	x, y, z = map(_one_based, (x, y, z))
 	n = length(edges)
 	sx = Vector{Union{Nothing, Float64}}(undef, 3n)
 	sy = similar(sx)
@@ -6815,7 +6831,7 @@ function _s3_segment_trace(x, y, z, edges; line, legend::AbstractString = "", ho
 		:x => sx, :y => sy, :z => sz,
 		:mode => "lines",
 		:line => line,
-		:name => _label(legend),
+		:name => _legend_label(legend),
 		:showlegend => !isempty(legend),
 	)
 	hover || (fields[:hoverinfo] = "skip")
@@ -7003,7 +7019,7 @@ function _s3_mesh3d_traces(
 	shading = flatshading === nothing ? (flat ? true : nothing) : flatshading
 	shading === nothing || (fields[:flatshading] = shading)
 	alpha < 1 && (fields[:opacity] = alpha)
-	name = _label(legend)
+	name = _legend_label(legend)
 	isempty(name) || (fields[:name] = name; fields[:showlegend] = true)
 	traces = GenericTrace[GenericTrace("mesh3d"; fields...)]
 	# Validated also when `edges = false`.
@@ -7806,7 +7822,7 @@ function _s3_polygons3d_traces(
 			ti[t] = ids[1] - 1
 			tj[t] = ids[m] - 1
 			tk[t] = ids[m + 1] - 1
-			intensity === nothing || (intensity[t] = Float64(face_values[f]))
+			intensity === nothing || (intensity[t] = Float64(face_values[begin + f - 1]))
 		end
 	end
 	fields = Dict{Symbol, Any}(:x => x, :y => y, :z => z, :i => ti, :j => tj, :k => tk)
@@ -7823,7 +7839,7 @@ function _s3_polygons3d_traces(
 	light === nothing || (fields[:lighting] = light)
 	flat && (fields[:flatshading] = true)
 	alpha < 1 && (fields[:opacity] = alpha)
-	name = _label(legend)
+	name = _legend_label(legend)
 	isempty(name) || (fields[:name] = name; fields[:showlegend] = true)
 	traces = GenericTrace[GenericTrace("mesh3d"; fields...)]
 	if !isempty(line_color) && line_width > 0
@@ -8082,7 +8098,7 @@ function _s3_wireframe_trace(fig, X, Y, Z; rstride, cstride, color, linewidth, d
 		t += 1
 		sx[t] = sy[t] = sz[t] = _GAP
 	end
-	name = _label(legend)
+	name = _legend_label(legend)
 	return GenericTrace(
 		"scatter3d";
 		x = sx, y = sy, z = sz,
@@ -8182,6 +8198,7 @@ function _s3_indexed_segments(x, y, z, edges, who::AbstractString)
 		_s3_real_elements(values, who, name)
 	end
 	n = _s3_check_lengths(who, "x" => x, "y" => y, "z" => z)
+	x, y, z, edges = map(_one_based, (x, y, z, edges))
 	size(edges, 2) == 2 || throw(ArgumentError(
 		"$(who): `edges` must be an ne×2 matrix of 1-based vertex indices; got $(join(size(edges), "×")).",
 	))

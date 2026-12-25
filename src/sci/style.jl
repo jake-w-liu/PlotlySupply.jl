@@ -149,7 +149,7 @@
 #       the cycle of `fig` (for builders that work on a temporary figure).
 #
 #   _style_mathsize(style = _active_style())::String
-#       "" or a MathJax 2 size switch for the mathtext pipeline (the built-in
+#       "" or a TeX size switch for the mathtext pipeline (the built-in
 #       styles give ""). `_label` and `mathtext` (src/sci/mathtext.jl,
 #       `_mathtext_default_size`) fall back to it when the
 #       `set_default_mathtext!` size is "", so every math label of a figure
@@ -312,9 +312,11 @@ const _STYLE_BUILTIN_TEMPLATES = (
 	:ygridoff,
 )
 
+# The layout fields of a template, for reading only: they are the template's
+# own storage (a copy per lookup took a sixth of the time of a grid mutation).
 function _template_layout_fields(t::PlotlyBase.Template)
 	layout = t.layout
-	return layout isa PlotlyBase.Layout ? layout.fields : _symbol_dict(layout)
+	return layout isa Union{PlotlyBase.Layout, PlotlyBase.PlotlyAttribute} ? layout.fields : _symbol_dict(layout)
 end
 
 # The colour the axes, tick labels and legend sit on: paper_bgcolor, then
@@ -399,9 +401,7 @@ const _STYLE_TICKLABEL_STANDOFF = 2
 # keeps `round(Int, ·)` in range (no canvas comes near 2^31 px).
 const _STYLE_MIN_FIGURE_PX = 10.0
 const _STYLE_MAX_FIGURE_PX = Float64(typemax(Int32))
-# `mathsize` accepts exactly the MathJax 2 size switches the mathtext pipeline
-# accepts (`_MATHTEXT_SIZES`, src/sci/mathtext.jl): `\footnotesize` does not
-# exist in MathJax 2 and would render as a red undefined macro.
+# `mathsize` accepts the size switches the mathtext pipeline accepts.
 const _STYLE_MATHSIZES = ("", ("\\" * name for name in _MATHTEXT_SIZES)...)
 const _STYLE_LOG_TICKS = (:auto, :decades)
 # Key under `layout.meta` where a style records what a figure must remember
@@ -488,10 +488,8 @@ Every field is validated by the constructor and on assignment
   `NamedTuple`/`Dict` with any of `l`, `r`, `t`, `b`, `pad`. When set, the
   figure title is given `automargin=true` so it never overlaps the plot.
 - `mathsize=""`: MathJax size switch applied to math labels by the mathtext
-  pipeline when `set_default_mathtext!` sets no size: `""` or one of
-  `"\\\\tiny"`, `"\\\\Tiny"`, `"\\\\scriptsize"`, `"\\\\small"`,
-  `"\\\\normalsize"`, `"\\\\large"`, `"\\\\Large"`, `"\\\\LARGE"`, `"\\\\huge"`,
-  `"\\\\Huge"` (MathJax 2 has no `\\footnotesize`).
+  pipeline when `set_default_mathtext!` sets no size: `""` or one of the size
+  switches listed there, e.g. `"\\\\small"` or `"\\\\Large"`.
 - `cycle=:none`: per-trace line-style cycle used where the caller does not pass
   `dash`/`marker_symbol`: `:dash` (solid, dash, dot, dashdot), `:marker`
   (circle, square, diamond, triangle-up, x, triangle-down, cross, star; a
@@ -1212,6 +1210,12 @@ function _style_with_overrides(base::PlotStyle, overrides, who::AbstractString)
 			))
 		setfield!(style, name, _style_validate_field(name, value, who))
 	end
+	# A preset's black text belongs to its light template: another template alone
+	# brings its own ink, as `set_template!` does on a finished figure.
+	if haskey(overrides, :template) && !haskey(overrides, :font_color) && !isempty(base.font_color)
+		ink(s) = _template_ink(_style_template(s))
+		style.font_color == ink(base) && (style.font_color = ink(style))
+	end
 	_style_check_figure_size(style.width, style.aspect, who)
 	return style
 end
@@ -1513,6 +1517,7 @@ function _style_trace_defaults(style::PlotStyle, trace_index::Integer)
 	style.linewidth > 0 && (defaults[:linewidth] = _style_number(style.linewidth))
 	style.marker_size > 0 && (defaults[:marker_size] = _style_number(style.marker_size))
 	style.errorbar_width > 0 && (defaults[:errorbar_width] = _style_number(style.errorbar_width))
+	isempty(style.font_color) || (defaults[:errorbar_color] = style.font_color)
 	cycle = style.cycle
 	if cycle in _STYLE_DASH_CYCLES
 		defaults[:dash] = _STYLE_DASH_CYCLE[mod1(trace_index, length(_STYLE_DASH_CYCLE))]
@@ -1529,7 +1534,7 @@ _style_mathsize(style::PlotStyle = _active_style()) = style.mathsize
 
 # Trace types whose `line.dash`, `line.width`, `marker.symbol`, `marker.size`
 # and `mode` (flags lines/markers/text) have the scatter meaning (plotly.js
-# 2.35 schema). Map scatter types are excluded: they have no `line.dash`, and
+# schema). Map scatter types are excluded: they have no `line.dash`, and
 # their `marker.symbol` names map icons.
 const _STYLE_LINE_TRACE_TYPES = Set{String}([
 	"scatter",
@@ -1538,12 +1543,13 @@ const _STYLE_LINE_TRACE_TYPES = Set{String}([
 	"scatterpolargl",
 	"scatter3d",
 	"scatterternary",
+	"scatterternarygl",
 	"scattersmith",
 	"scattercarpet",
 	"scattergeo",
 ])
 
-# scatter3d accepts only these eight marker symbols (plotly.js 2.35 schema);
+# scatter3d accepts only these eight marker symbols (plotly.js schema);
 # the order keeps the first four of `_STYLE_MARKER_CYCLE`'s shapes where they
 # exist in 3-D.
 const _STYLE_MARKER_CYCLE_3D = (
@@ -1630,7 +1636,7 @@ function _style_cell_key(layout::Layout, kind::AbstractString, fields)
 			_style_overlay_root(layout, get(fields, :yaxis, "y"), 'y'),
 		)
 	elseif kind == "domain"
-		return ("domain", PlotlyBase.JSON.json(get(fields, :domain, nothing)))
+		return ("domain", JSON.json(get(fields, :domain, nothing)))
 	end
 	name = kind == "scene" ? :scene : kind == "geo" ? :geo : :subplot
 	value = get(fields, name, kind)
@@ -1642,11 +1648,8 @@ end
 function _style_trace_cell_key(layout::Layout, trace::GenericTrace)
 	value = get(trace.fields, :type, "scatter")
 	value isa Union{AbstractString, Symbol} || return nothing
-	type = Symbol(value)
-	# PlotlyBase's classifier raises a KeyError for a name it does not know.
-	(type in PlotlyBase._TRACE_TYPES || type in _MODERN_MAP_TRACE_TYPES) || return nothing
-	kind = _plotlysupply_subplot_kind_from_trace_type(type)
-	kind isa AbstractString || return nothing
+	kind = _subplot_kind_of_trace_type(Symbol(value))
+	kind === nothing && return nothing
 	return _style_cell_key(layout, kind, trace.fields)
 end
 
@@ -1681,12 +1684,12 @@ end
 # the attribute that carries it: the scatter family (`line.color`, or
 # `marker.color` without lines), bars (`marker.color`), box/violin
 # (`line.color`; fill and points derive from it) and uniform mesh3d (`color`).
-const _STYLE_CELL_COLOR_SCATTER_TYPES = union(_STYLE_LINE_TRACE_TYPES, Set(["scattermapbox", "scattermap"]))
+const _STYLE_CELL_COLOR_SCATTER_TYPES = union(_STYLE_LINE_TRACE_TYPES, Set(["scattermap"]))
 const _STYLE_CELL_COLOR_BAR_TYPES = Set(["bar", "histogram", "barpolar", "funnel"])
 const _STYLE_CELL_COLOR_BOX_TYPES = Set(["box", "violin"])
 
 # The updates that give `trace` the colour `color` where plotly.js would take
-# a colorway colour (D20), mirroring plotly.js 2.35 defaults: a scatter line
+# a colorway colour (D20), mirroring plotly.js defaults: a scatter line
 # takes the scalar `marker.color` when one is set, markers and error bars take
 # the line colour, a fill the line or marker colour at opacity 0.5; a box or
 # violin line takes `marker.color`. Values the trace sets are kept.
@@ -1707,7 +1710,7 @@ function _style_cell_color_updates(trace::GenericTrace, color::String)
 		has_lines = flags === nothing || "lines" in flags
 		has_markers = flags !== nothing && "markers" in flags
 		# Markers and a fill take `line.color` even without lines (plotly.js
-		# 2.35 scatter marker and fill defaults), so a trace that sets it
+		# scatter marker and fill defaults), so a trace that sets it
 		# (`color = "black"` with `mode = "markers"`) is left alone.
 		if has_lines && _style_value_unset(line_color) && !scalar_marker
 			updates[:line] = _style_update_path(get(fields, :line, nothing), (), Dict{Symbol, Any}(:color => color), "line", where)
@@ -1801,9 +1804,9 @@ them unset. Internal; for the trace constructors and their `!` mutators.
 # Which traces and attributes
 Only `GenericTrace`s whose `type` (absent means `"scatter"`) is one of the
 line-style types `scatter`, `scattergl`, `scatterpolar`, `scatterpolargl`,
-`scatter3d`, `scatterternary`, `scattersmith`, `scattercarpet` and
-`scattergeo` are styled; every one of them has `line.width`, `line.dash`,
-`marker.size`, `marker.symbol` and `mode` in the plotly.js 2.35 schema, and
+`scatter3d`, `scatterternary`, `scatterternarygl`, `scattersmith`,
+`scattercarpet` and `scattergeo` are styled; every one of them has `line.width`, `line.dash`,
+`marker.size`, `marker.symbol` and `mode` in the plotly.js schema, and
 the values written are in each type's allowed set. Three more roles are
 filled on these and other trace types:
 
@@ -2004,11 +2007,11 @@ function _style_colorbar_default_updates(trace, pending, defaults, who::Abstract
 	return updates
 end
 
-# Contour trace types (plotly.js 2.35) whose `line.width` draws the contour
+# Contour trace types (plotly.js) whose `line.width` draws the contour
 # lines; with `contours.coloring` "lines" or "none" those lines are the data.
 const _STYLE_CONTOUR_TRACE_TYPES = Set{String}(["contour", "histogram2dcontour", "contourcarpet"])
 
-# Trace types with error bars (plotly.js 2.35 schema: `error_x`/`error_y`,
+# Trace types with error bars (plotly.js schema: `error_x`/`error_y`,
 # plus `error_z` on scatter3d).
 const _STYLE_ERRORBAR_TRACE_TYPES = Dict{String, Tuple{Vararg{Symbol}}}(
 	"scatter" => (:error_x, :error_y),
@@ -2052,20 +2055,30 @@ function _style_outline_default_updates(trace, defaults, explicit, who::Abstract
 	)
 end
 
+# Bars, whose error bars the plotly templates draw in their own ink (those of a
+# curve take the colour of the curve).
+const _STYLE_ERRORBAR_INK_TYPES = Set{String}(["bar", "histogram"])
+
 # `thickness` of every error-bar container the trace already has (none is
-# created), where it is unset and the bars are not hidden (`visible = false`).
+# created), where it is unset and the bars are not hidden (`visible = false`);
+# on bars also `color`, the ink of the style's text.
 function _style_errorbar_default_updates(trace, defaults, who::AbstractString)
 	updates = Dict{Symbol, Any}()
-	haskey(defaults, :errorbar_width) || return updates
-	keys_for_type = get(_STYLE_ERRORBAR_TRACE_TYPES, _style_trace_type(trace), ())
+	type = _style_trace_type(trace)
+	fill = Dict{Symbol, Any}()
+	haskey(defaults, :errorbar_width) && (fill[:thickness] = defaults[:errorbar_width])
+	type in _STYLE_ERRORBAR_INK_TYPES && haskey(defaults, :errorbar_color) &&
+		(fill[:color] = defaults[:errorbar_color])
+	isempty(fill) && return updates
+	keys_for_type = get(_STYLE_ERRORBAR_TRACE_TYPES, type, ())
 	fields = trace.fields
 	for key in keys_for_type
 		container = get(fields, key, nothing)
 		container === nothing && continue
 		bars = _style_container_dict(container, String(key), who)
 		(isempty(bars) || get(bars, :visible, true) === false) && continue
-		_style_value_unset(get(bars, :thickness, nothing)) || continue
-		updates[key] = _style_update_path(container, (), Dict(:thickness => defaults[:errorbar_width]), String(key), who)
+		unset = filter(entry -> _style_value_unset(get(bars, entry.first, nothing)), fill)
+		isempty(unset) || (updates[key] = _style_update_path(container, (), unset, String(key), who))
 	end
 	return updates
 end
@@ -2156,7 +2169,7 @@ function _apply_style_layout!(
 		colorbar_lines = _style_colorbar_line_defaults(style),
 	)
 	merge!(updates, role_layout)
-	# Line weights of 3-D, polar and ternary axes (Cartesian axes get theirs
+	# Line weights of 3-D, polar, ternary and Smith axes (Cartesian axes get theirs
 	# from `_style_axis_defaults`).
 	axis_lines = _style_axis_line_defaults(style)
 	if !isempty(axis_lines)
@@ -2164,7 +2177,8 @@ function _apply_style_layout!(
 			name = String(key)
 			subaxes = occursin(r"^scene\d*$", name) ? (:xaxis, :yaxis, :zaxis) :
 				occursin(r"^polar\d*$", name) ? (:radialaxis, :angularaxis) :
-				occursin(r"^ternary\d*$", name) ? (:aaxis, :baxis, :caxis) : ()
+				occursin(r"^ternary\d*$", name) ? (:aaxis, :baxis, :caxis) :
+				occursin(r"^smith\d*$", name) ? (:realaxis, :imaginaryaxis) : ()
 			isempty(subaxes) && continue
 			current = haskey(updates, key) ? updates[key] : get(fields, key, nothing)
 			filled, changed = _style_fill_nested(
@@ -2206,7 +2220,7 @@ function _apply_style_layout!(
 	return nothing
 end
 
-# Polar and ternary subplots draw their tick labels (the angular labels, the
+# Polar, ternary and Smith subplots draw their tick labels (the angular labels, the
 # ternary corner labels) outside the disc/triangle, in the margin, and plotly's
 # `automargin` only grows the margin for Cartesian axes: a style margin of a
 # few px clips the label at the bottom of a polar plot and lets the title
@@ -2217,7 +2231,7 @@ end
 function _style_domain_subplot_margin(p::Plot, updates::AbstractDict, style::PlotStyle, who::AbstractString)
 	fields = p.layout.fields
 	margin = updates[:margin]
-	any(key -> occursin(r"^(polar|ternary)\d*$", String(key)), keys(fields)) || return margin
+	any(key -> occursin(_FIN_LABELS_OUTSIDE, String(key)), keys(fields)) || return margin
 	lookup(key) = haskey(updates, key) ? updates[key] : get(fields, key, nothing)
 	root = _tight_root_font_size(lookup)
 	# sm-02: the size the finalizer sizes this margin by
@@ -2288,7 +2302,7 @@ function _style_colorbar_line_defaults(style::PlotStyle)
 	return defaults
 end
 
-# Line weights for one 3-D/polar/ternary axis: spine, tick and grid width and
+# Line weights for one 3-D/polar/ternary/Smith axis: spine, tick and grid width and
 # tick length. Tick direction and spine visibility stay with the code that
 # builds those axes.
 function _style_axis_line_defaults(style::PlotStyle)
@@ -2664,17 +2678,15 @@ end
 # A subplot reference value as a string; "" for anything that is not one.
 _style_ref_string(value) = value isa Union{AbstractString, Symbol} ? String(value) : ""
 
-# Trace types with a trace-level `colorbar` (plotly.js 2.35 schema, plus the
-# MapLibre `*map` types added in 2.35).
+# Trace types with a trace-level `colorbar` (plotly.js schema, and `heatmapgl`,
+# which is drawn as a heatmap).
 const _STYLE_TRACE_COLORBAR_TYPES = Set{String}([
 	"choropleth",
 	"choroplethmap",
-	"choroplethmapbox",
 	"cone",
 	"contour",
 	"contourcarpet",
 	"densitymap",
-	"densitymapbox",
 	"heatmap",
 	"heatmapgl",
 	"histogram2d",
@@ -2708,15 +2720,11 @@ end
 function _style_trace_kind(fields)
 	type_value = get(fields, :type, "scatter")
 	(type_value isa AbstractString || type_value isa Symbol) || return ""
-	kind_symbol = Symbol(type_value)
-	kind_symbol in _MODERN_MAP_TRACE_TYPES && return "map"
-	kind_symbol in PlotlyBase._TRACE_TYPES || return ""
-	kind = PlotlyBase.get_subplotkind_from_trace_type(kind_symbol)
-	return kind isa AbstractString ? String(kind) : ""
+	return something(_subplot_kind_of_trace_type(Symbol(type_value)), "")
 end
 
-# Layout keys of the axes/scene/polar/ternary a trace draws into, including the
-# implicit `xaxis`/`yaxis`/`scene`/`polar`/`ternary` of a trace without refs.
+# Layout keys of the axes/scene/polar/ternary/smith a trace draws into, including the
+# implicit `xaxis`/`yaxis`/`scene`/`polar`/`ternary`/`smith` of a trace without refs.
 function _style_trace_axis_keys(trace::GenericTrace)
 	fields = trace.fields
 	if haskey(fields, :xaxis) || haskey(fields, :yaxis)
@@ -2734,14 +2742,14 @@ function _style_trace_axis_keys(trace::GenericTrace)
 	kind = _style_trace_kind(fields)
 	kind == "xy" && return Symbol[:xaxis, :yaxis]
 	kind == "scene" && return Symbol[:scene]
-	if kind in ("polar", "ternary")
+	if kind in ("polar", "ternary", "smith")
 		ref = _style_ref_string(get(fields, :subplot, kind))
 		return occursin(Regex("^$(kind)\\d*\$"), ref) ? Symbol[Symbol(ref)] : Symbol[]
 	end
 	return Symbol[]
 end
 
-const _STYLE_AXIS_KEY = r"^(?:[xy]axis\d*|scene\d*|polar\d*|ternary\d*)$"
+const _STYLE_AXIS_KEY = r"^(?:[xy]axis\d*|scene\d*|polar\d*|ternary\d*|smith\d*)$"
 
 function _style_figure_axis_keys(p::Plot)
 	found = Set{Symbol}()
@@ -2813,10 +2821,13 @@ end
 _style_ref_base(ref) = replace(String(ref), r" domain$" => "")
 
 # Which font (if any) one root-layout annotation receives.
-function _annotation_role_font(annotation, cell, title_font, annotation_font)
+# `bar_title_font(name)` is the font of a math colorbar title, which is an
+# annotation but follows the other colorbar titles.
+function _annotation_role_font(annotation, cell, title_font, annotation_font, bar_title_font)
 	d = _symbol_dict(annotation)
 	name = get(d, :name, nothing)
 	name_string = name isa AbstractString ? String(name) : ""
+	startswith(name_string, _CBAR_TITLE_ANNOTATION_PREFIX) && return bar_title_font(name_string)
 	names_cell(m) = tryparse(Int, m[1]) == cell.row && tryparse(Int, m[2]) == cell.col
 	title_match = match(_STYLE_PANEL_TITLE_NAME, name_string)
 	if title_match !== nothing
@@ -2938,6 +2949,9 @@ function _font_role_updates(
 				update!(key, (axis, :title, :font), label_font)
 				update!(key, (axis, :tickfont), tick_font)
 			end
+		elseif occursin(r"^smith\d*$", name)
+			update!(key, (:realaxis, :tickfont), tick_font)
+			update!(key, (:imaginaryaxis, :tickfont), tick_font)
 		end
 	end
 
@@ -2975,8 +2989,8 @@ function _font_role_updates(
 
 	# Colorbars: trace-level, marker/line-level, and layout coloraxes.
 	trace_new = Pair{Int, Dict{Symbol, Any}}[]
+	coloraxis_keys = Set{Symbol}()
 	if !isempty(colorbar_tick_font) || !isempty(colorbar_title_font) || !isempty(colorbar_lines)
-		coloraxis_keys = Set{Symbol}()
 		function add_coloraxis!(ref)
 			id = _style_ref_string(ref)
 			occursin(r"^coloraxis\d*$", id) && push!(coloraxis_keys, Symbol(id))
@@ -3034,13 +3048,29 @@ function _font_role_updates(
 		end
 	end
 
+	# A math colorbar title is an annotation named after its bar.
+	scoped_title_keys = nothing
+	function bar_title_font(name)
+		(isempty(colorbar_title_font) || !in_cell) && return colorbar_title_font
+		if scoped_title_keys === nothing
+			scoped_title_keys = Set{Any}(String.(coloraxis_keys))
+			owners = _fin_title_bar_owners(p)
+			for index in scoped
+				_cbar_slot(p.data[index], index) === nothing && continue
+				push!(scoped_title_keys, _cbar_trace_title_key(p, index; owners))
+			end
+		end
+		return any(key -> key !== nothing && startswith(name, _cbar_title_owner(key) * ":"), scoped_title_keys) ?
+			colorbar_title_font : nothing
+	end
+
 	# Root annotations (panel titles take the title role).
-	if !isempty(annotation_font) || !isempty(title_font)
+	if !isempty(annotation_font) || !isempty(title_font) || !isempty(colorbar_title_font)
 		annotations = current(:annotations)
 		if annotations !== nothing
 			updated = _style_update_annotation_vector(
 				annotations,
-				a -> _annotation_role_font(a, cell, title_font, annotation_font),
+				a -> _annotation_role_font(a, cell, title_font, annotation_font, bar_title_font),
 				"layout.annotations",
 				who,
 			)
@@ -3319,7 +3349,7 @@ end
 # Figure size assumed when the layout has none: the size `savefig` exports it
 # at, the active style's figure size (`_style_default_figure_size`: the
 # style's width and aspect, else 700 x 500 px).
-# plotly.js 2.35 layout defaults: font.size 12, title.font.size =
+# plotly.js layout defaults: font.size 12, title.font.size =
 # round(1.4 * font.size), title.subtitle.font.size = round(0.7 * title size).
 const _TIGHT_DEFAULT_FONT_SIZE = 12.0
 const _TIGHT_TITLE_SIZE_FACTOR = 1.4
@@ -3694,6 +3724,7 @@ function _figsize_write!(fig, w::Float64, h::Float64)
 	fields[:height] = _style_number(h)
 	# The size is the user's: the finalizer never resizes it (figsize-01).
 	_fin_mark_user_size!(_plot_layout(fig))
+	_legend_reflow_columns!(fig)
 	_refresh!(fig)
 	return nothing
 end

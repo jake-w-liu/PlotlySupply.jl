@@ -129,7 +129,7 @@ the automatic framing.
 
 In a scene cell smaller than the plot area, axes with automatic ticks get
 about one tick per 40 px (2 to 9), raised until two ticks are labelled when
-they fit; axes under four ticks long (a single-column figure) get explicit
+the numbers fit beside each other, or above each other on the z axis; axes under four ticks long (a single-column figure) get explicit
 counts, because WebGL tick counts follow the export scale; `scene!(; nticks)`
 or tick values you set are kept.
 
@@ -153,7 +153,7 @@ or are drawn at the full resolution.
 [`zlabel!`](@ref) and [`zrange!`](@ref) complete [`xlabel!`](@ref) and
 [`xrange!`](@ref) for scenes. Scene axis titles and tick labels are drawn by
 WebGL, which cannot typeset TeX: `$...$` in them is converted to Unicode and
-HTML (`$x_1$` becomes x with a subscript 1, `$\alpha$` becomes α). Figure
+HTML (`$x_1$` becomes an italic x with a subscript 1). Figure
 titles, legends and annotations are typeset normally.
 
 ```julia

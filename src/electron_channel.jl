@@ -71,10 +71,56 @@ function _default_electron_app(
 			rethrow()
 		end
 		_record_owned_electron_app!(app, profile)
+		_ec_is_real(ec) && _ec_run(ec, app, _CRASHED_PAGE_JS)
 		_DEFAULT_ELECTRON_APP[] = app
 		return app
 	end
 end
+
+# Electron never answers a script whose page has crashed (its process ran out of
+# memory, or was killed), and `_ec_run` waited for that answer with the connection
+# locked: every window and export of the session hung. Run in Electron's main process,
+# this makes the requests of a crashed page fail and closes its window, so that the
+# next export opens a new one. A script may also limit its own time
+# (`_ec_run_limited`): a page that is busy drawing runs no timer of its own, so its
+# process is ended from here.
+const _CRASHED_PAGE_JS = raw"""(function () {
+  const electron = require('electron');
+  electron.app.on('web-contents-created', function (event, contents) {
+    const waiting = new Set();
+    let crash = null;
+    contents.on('render-process-gone', function (event, details) {
+      if (details.reason === 'clean-exit') return;
+      crash = crash || new Error('The page of this window crashed (' + details.reason + '). The window is closed.');
+      waiting.forEach(function (fail) { fail(crash); });
+      waiting.clear();
+      setImmediate(function () {
+        const window = electron.BrowserWindow.fromWebContents(contents);
+        if (window && !window.isDestroyed()) window.destroy();
+      });
+    });
+    for (const name of ['executeJavaScript', 'printToPDF']) {
+      const run = contents[name].bind(contents);
+      contents[name] = function (...args) {
+        if (crash) return Promise.reject(crash);
+        const limit = /plotlysupply-limit:([0-9]+)/.exec(String(args[0]).slice(0, 200));
+        return new Promise(function (resolve, reject) {
+          waiting.add(reject);
+          const timer = limit && setTimeout(function () {
+            crash = new Error('plotlysupply-limit');
+            reject(crash);
+            contents.forcefullyCrashRenderer();
+          }, Number(limit[1]));
+          run(...args).then(resolve, reject).finally(function () {
+            clearTimeout(timer);
+            waiting.delete(reject);
+          });
+        });
+      };
+    }
+  });
+  return 'ok';
+})()"""
 
 # ── Child processes of this Julia process ───────────────────────────
 # libuv's handles of the running child processes (`uv_walk` over Julia's event
@@ -406,6 +452,22 @@ function _ec_run(ec, target, code::AbstractString)
 			# reply, even if the write had not finished when the task stopped.
 			pending && app.exists && (state.owed += 1)
 		end
+	end
+end
+
+# The reply of `code` (an expression whose value is a `Dict` with an `error` when it
+# gives up by itself, `_guarded_export_script`) in the page of `win`. A page that has
+# not answered `_EC_LIMIT_GRACE_S` after `timeout_s` runs a script that cannot be
+# interrupted: it is ended (`_CRASHED_PAGE_JS`), which counts as a timeout.
+const _EC_LIMIT_GRACE_S = 1.0
+function _ec_run_limited(ec, win, code::AbstractString, timeout_s::Real)
+	limit = round(Int64, 1000 * (timeout_s + _EC_LIMIT_GRACE_S))
+	try
+		return _ec_run(ec, win, "/*plotlysupply-limit:$(limit)*/" * code)
+	catch err
+		(hasproperty(err, :message) && occursin("plotlysupply-limit", string(err.message))) || rethrow()
+		return Dict{String, Any}("timeout" => true,
+			"error" => "drawing the figure did not finish within $(timeout_s) s")
 	end
 end
 

@@ -32,7 +32,7 @@ fig = with_style(:nature) do
 			anchor = inside ? :right : :left, color = inside ? "white" : "black")
 	end
 	xrange!(sf, (1, 1.05 * maximum(vals)); row = 1, col = 1)
-	xticks!(sf, [1, 10, 100], ["\$10^0\$", "\$10^1\$", "\$10^2\$"]; row = 1, col = 1)
+	xticks!(sf, [1, 10, 100], ["1", "10", "100"]; row = 1, col = 1)
 	yticks!(sf, ypos, names; row = 1, col = 1)
 	xlabel!(sf, "\$e_K\$ (%)"; row = 1, col = 1)
 	title!(sf, "reduced model"; row = 1, col = 1)

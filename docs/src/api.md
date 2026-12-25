@@ -175,9 +175,6 @@ plot_choroplethmapbox!
 plot_densitymapbox
 plot_densitymapbox!
 update_maps!
-scattermap
-choroplethmap
-densitymap
 ```
 
 ## Subplots

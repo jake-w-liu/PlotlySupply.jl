@@ -21,6 +21,10 @@ fig3 = plot_treemap(["2023", "2024", "Q1", "Q2", "Q1", "Q2"],
     values = [0, 0, 1, 2, 3, 4])
 ```
 
+The legend of a pie or funnel area stands beside or below the chart. A pie label
+that does not fit its slice is written outside the slice, and the figure makes
+room for it.
+
 Repeated labels need `ids` (plotly would merge them and drop a branch), so
 [`plot_sunburst`](@ref) and [`plot_treemap`](@ref) raise an `ArgumentError`
 without them.
@@ -62,13 +66,22 @@ fig = plot_candlestick(1:4, o, h, l, c; ylabel = "price")
 fig2 = plot_ohlc(1:4, o, h, l, c; xrange = (0, 5))
 ```
 
+Plotly's range slider is off. `update_xaxes!(fig; rangeslider_visible = true)` shows
+it below the plot, for zooming in a window or a web page.
+
 ## Maps
 
 Geographic maps ([`plot_scattergeo`](@ref), [`plot_choropleth`](@ref)) draw
 on plotly's built-in outlines. Tile maps ([`plot_scattermap`](@ref),
 [`plot_choroplethmap`](@ref), [`plot_densitymap`](@ref)) use MapLibre with the
-token-free `"open-street-map"` style by default; the `*mapbox` variants are
-the older Mapbox-based versions. Tiles are downloaded when the map is drawn.
+token-free `"open-street-map"` style by default. Tiles are downloaded when the
+map is drawn. plotly.js 4 no longer has Mapbox maps, so the `*mapbox` functions
+draw the same MapLibre maps as the functions without the suffix.
+
+A geographic map without `scope` is zoomed to its data. `scope = "europe"` shows
+the whole of Europe and `scope = "world"` the whole world, wherever the data lie.
+Countries can be given by name, and an export warns about names, codes and
+GeoJSON ids that plotly.js does not know.
 
 ```julia
 fig = plot_scattergeo([2.35, 13.40], [48.86, 52.52]; color = "red", marker_size = 10,
@@ -112,6 +125,6 @@ update_maps!(sf; row = 1, col = 2, zoom = 4, center_lon = 13.40, center_lat = 52
 update_maps!(sf.fig; style = "carto-positron")
 ```
 
-The trace constructors [`scattermap`](@ref), [`choroplethmap`](@ref) and
-[`densitymap`](@ref) build MapLibre traces for the PlotlyJS-style
+The trace constructors `scattermap`, `choroplethmap` and
+`densitymap` build MapLibre traces for the PlotlyJS-style
 `plot(traces, layout)` API.

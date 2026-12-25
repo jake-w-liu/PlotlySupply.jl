@@ -48,7 +48,7 @@ fig = with_style(:ieee) do
 			marker_size = 4, legend = label)
 		plot_scatter!(sf, x[1:1], y[1:1]; row = 1, col = 2, mode = "markers", color = c,
 			marker_symbol = m * "-open", marker_size = 8)
-		annotate!(sf, x[1], y[1], "\$\\eta=0\$"; row = 1, col = 2, showarrow = false, offset = (-22, 14), color = c)
+		annotate!(sf, x[1], y[1], "\$\\eta=0\$"; row = 1, col = 2, showarrow = false, offset = x[end] > x[1] ? (4, -16) : (-22, 14), color = c)
 		annotate!(sf, x[end], y[end], "\$\\eta=3\$"; row = 1, col = 2, showarrow = false, offset = (x[end] > x[1] ? 22 : -24, x[end] > x[1] ? -12 : 14), color = c)
 	end
 	ellipse!(sf, 1.91, 0.355, 0.235, 0.185; edgecolor = "gray", dash = "dot", row = 1, col = 2)

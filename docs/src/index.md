@@ -24,13 +24,14 @@ of a session takes about a third of a second instead of 15 seconds. The price is
 a longer one-time precompilation after each install or update (minutes) and a
 larger package image (about 110 MB). To skip the workload, see
 [Performance](performance.md).
-The plotly.js bundle (about 4.6 MB) is downloaded once, the first time a
-window is opened or a figure is exported; to prepare an offline machine, see
+plotly.js (a 1.6 MB download) is fetched once, the first time a window is
+opened or a figure is exported, and MathJax with its math font (19 MB) with the
+first label that has math; to prepare an offline machine, see
 [Live windows](windows.md).
 
 ## Quick tour
 
-Lines on logarithmic axes, with ranges in data units and ticks at powers of ten:
+Lines on logarithmic axes, with ranges in data units and y ticks at powers of ten:
 
 ```julia
 using PlotlySupply

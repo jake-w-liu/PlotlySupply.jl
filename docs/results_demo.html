@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PlotlySupply results viewer</title>
-  <script>window.PlotlyConfig = { MathJaxConfig: "local" };</script>
   <!-- MathJax configuration -->
   <script src="plotly.min.js" defer></script>
   <style>
@@ -62,6 +61,7 @@
           const layout = { ...figure.layout, autosize: true };
           delete layout.width;
           delete layout.height;
+          await mathReady;
           await Plotly.newPlot(plot, figure.data, layout, { ...figure.config, responsive: true });
           summary.textContent = descriptions[name];
           status.textContent = "";

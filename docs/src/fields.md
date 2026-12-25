@@ -124,7 +124,7 @@ X = [ri * cos(t) for ri in r, t in θ]
 Y = [ri * sin(t) for ri in r, t in θ]
 C = [sin(3t) / ri for ri in r[1:end-1], t in θ[1:end-1]]
 fig = plot_pcolormesh(X, Y, C; colorscale = "RdBu_r", cmid = 0, colorbar_title = "f")
-plot_pcolormesh!(fig, -X, Y, C; colorscale = "RdBu_r", cmid = 0, showscale = false)
+plot_pcolormesh!(fig, X, -Y, C; colorscale = "RdBu_r", cmid = 0, showscale = false)   # the lower half
 ```
 
 ```julia

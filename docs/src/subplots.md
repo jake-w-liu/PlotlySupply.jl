@@ -59,9 +59,9 @@ excluded.
   col)` replaces one instead of adding a second. They go through mathtext
   (`$...$` works, an unbalanced `$` is an error), follow the active style's
   title size, and `set_fonts!(sf; title = ...)` restyles them.
-  `column_titles` and `row_titles` need one string per column or row. plotly.py
-  puts `column_titles` and the top row's `subplot_titles` at the same place, so
-  give one or the other.
+  `column_titles` and `row_titles` need one string per column or row. Column
+  titles have their own line, above the panel titles, panel labels and legends
+  of the top row.
 
 ```julia
 sf = subplots(2, 2; sync = false, shared_xaxes = true, shared_yaxes = true,
@@ -97,7 +97,11 @@ xrange!(sf, (0, 2); inset = k)
 ## Twin axes
 
 A cell built with `Spec(secondary_y = true)` takes `secondary_y = true` in the
-mutators, [`ylabel!`](@ref), [`yrange!`](@ref) and [`yticks!`](@ref).
+mutators, [`ylabel!`](@ref), [`yrange!`](@ref) and [`yticks!`](@ref). The second
+y axis has round tick labels of its own, and only the first axis draws grid
+lines. To put the ticks of the second axis on those lines, whatever the numbers
+are, call
+`update_yaxes!(sf; row = 1, col = 1, secondary_y = true, tickmode = "sync")`.
 [`secondary_xaxis!`](@ref) adds a top axis that shows a transform of the
 bottom one (matplotlib `secondary_xaxis`).
 
@@ -176,9 +180,13 @@ figure margin, never from a neighbouring cell. The rules:
   the figure the margin grows instead. A bottom colorbar sits below the x tick
   labels and the x title.
 - Above a cell the stack is, from the axes upwards: the secondary x axis, a
-  legend placed above the axes, the panel title; a panel label sits at the
-  left on the title's line (beside the corner of an aligned title, above the
-  axes without one).
+  legend placed above the axes, the panel title and, over the top row, the
+  column title. A panel label sits at the left on the panel title's line (beside
+  the corner of an aligned title, above the axes without one).
+- A pie, a Sankey diagram, parallel coordinates and the other charts without
+  axes are cells like the others. What they draw outside their own area, such as
+  the labels of small slices or the names of the dimensions, counts as a
+  decoration.
 - A figure that already fits is not changed. Domains, legend positions and
   colorbar `x`/`y` that you set yourself always win, and the result is
   idempotent: repeating a call, or exporting, gives the same layout. The
@@ -300,12 +308,9 @@ neighbouring cells that would overlap alternate between below and above
 their cells; in a grid of several rows they stay below their cells and can
 overlap. To get the 1.x look back, place the
 legend yourself: `set_legend!(sf; position = :topright)` or
-`subplot_legends!(sf; position = :topright)`. Bars, boxes and violins, and
-category or date coordinates, are scored like the other data, and so are
-histograms with explicit `bins` or on a log axis (drawn as bars). Cells with
-histograms that plotly.js bins or other trace types (heatmaps, contours,
-stacked areas, fills to another trace), and polar cells with sectors, a hole
-or fills to another trace, keep the top right.
+`subplot_legends!(sf; position = :topright)`. Cells with a trace whose shape the
+rule does not know (such as a fill to another trace), and polar cells with sectors,
+a hole or fills to another trace, keep the top right.
 
 `set_legend!(...; ncols = k)` lays the entries out in `k` columns (as
 legend groups named `plotlysupply:col:...`, so clicking an entry toggles that
@@ -320,9 +325,14 @@ labels) overflows it even in one column, and a position that equals the rule's
 choice still follows the data. A legend you place inside a cell is kept even
 when it is taller or wider than the plot area: it overflows, and the engine asks
 for no room for it (room taken from the cell would shrink the plot and make the
-overflow worse), so use `ncols`, a smaller `fontsize` or an outside position. A figure legend taller than the plot area
-(a long legend above a small panel in a short figure) is clipped by plotly
-with a scrollbar in a window; a `tight = true` export shows it whole.
+overflow worse), so use `ncols`, a smaller `fontsize` or an outside position.
+plotly.js cuts a legend that is taller than its plot and gives it a scroll bar.
+That happens in windows and HTML files. An image shows every entry.
+
+The legend of a pie or funnel area lists the slices, each label once. The chart
+fills its cell, so the default position of this legend is beside or below the
+chart, whichever leaves the chart larger. The legends of maps follow the same
+rule.
 
 ## Titles and panel labels
 

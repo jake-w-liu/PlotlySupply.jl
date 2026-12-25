@@ -1,4 +1,4 @@
-const _PLOTLYJS_VERSION = "2.35.2"
+const _PLOTLYJS_VERSION = "4.4.0"
 const _PLOTLY_CDN_URL =
 	"https://cdn.plot.ly/plotly-$(_PLOTLYJS_VERSION).min.js"
 const _PLOTLYJS_ARTIFACT_RELATIVE_PATH =
@@ -37,7 +37,7 @@ end
 # "</script", "</SCRIPT", "</Style") can break out of the inline <script> block.
 # In a JS string literal "\/" decodes back to "/", so JSON semantics are intact.
 # Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
-_json_js(x) = replace(PlotlyBase.JSON.json(x; allownan = true, _PLOTLY_JSON_STYLE...), "</" => "<\\/")
+_json_js(x) = replace(JSON.json(x; allownan = true, _PLOTLY_JSON_STYLE...), "</" => "<\\/")
 
 function _plotlyjs_asset_path()
 	path = joinpath(artifact"plotlyjs", _PLOTLYJS_ARTIFACT_RELATIVE_PATH)
@@ -388,7 +388,6 @@ function _syncplot_html(
 	autoplay::Bool,
 	timeout_s::Float64,
 	title::AbstractString = _SYNCPLOT_DEFAULT_TITLE,
-	mathjax::NamedTuple{(:font, :inherit_text_font)} = _mathjax_page_config(),
 )
 	plotlyjs_uri = _plotlyjs_render_asset_uri()
 	divid_js = _json_js(divid)
@@ -404,14 +403,8 @@ function _syncplot_html(
 	# (`_export_window_html`), and as there it is loaded only to draw math:
 	# the render below waits for it when the model has math
 	# (`_write_syncplot_model`), within its deadline, and so does an update
-	# that draws math (`_with_live_mathjax`). A parser-blocking load made
-	# every window, with math or not, wait for the CDN, and opening a window
-	# holds the Electron connection that exports share.
-	mathjax_head = _mathjax_config_script(
-		mathjax.font;
-		inherit_text_font = mathjax.inherit_text_font,
-	) * "\n" * _mathjax_lazy_loader_script()
-	mathjax_wait_js = _json_js(" while loading MathJax from $(_MATHJAX_CDN_URL)")
+	# that draws math (`_with_live_mathjax`).
+	mathjax_head = _mathjax_loader_html()
 
 	return """
 <!doctype html>
@@ -506,15 +499,15 @@ $mathjax_head
         const div = document.getElementById($divid_js);
         if (!div) throw new Error("SyncPlot plot div was not found");
         const model = window.__plotlysupply_model;
-        const math = window.__plotlysupply_model_math === true;
+        const math = window.__plotlysupply_model_math;
         window.__plotlysupply_model = null;
         window.__plotlysupply_model_math = null;
         if (!model || typeof model !== "object") {
           throw new Error("SyncPlot model was not loaded");
         }
         if (math) {
-          waiting = $mathjax_wait_js;
-          // Fetched once the page has loaded: a script still loading delays
+          waiting = " while loading MathJax";
+          // Loaded once the page has loaded: a script still loading delays
           // the page's load event, which opening the window waits for while
           // it holds the Electron connection that exports share.
           if (document.readyState !== "complete") {
@@ -522,7 +515,7 @@ $mathjax_head
               window.addEventListener("load", resolve, {once: true});
             });
           }
-          await window.__plotlysupplyLoadMathJax();
+          await window.__plotlysupplyLoadMathJax(math);
           waiting = "";
           requireTimeRemaining();
         }
@@ -557,14 +550,14 @@ $mathjax_head
 """
 end
 
-# The model script of a live page: the figure, and whether some text of it
-# may hold math (`window.__plotlysupply_model_math`, the test the exports
-# make, `_HTML_MATH_PATTERN`: two `$` in the JSON), so the page loads MathJax
-# before it draws.
-function _write_syncplot_model(path::AbstractString, p::Plot)
+# The model script of a live page: the figure and, when some text of it may hold
+# math (the test the exports make, `_HTML_MATH_PATTERN`: two `$` in the JSON),
+# the settings with which the page loads MathJax before it draws
+# (`window.__plotlysupply_model_math`, else `null`).
+function _write_syncplot_model(path::AbstractString, p::Plot, mathjax = _mathjax_page_config())
 	open(path, "w") do io
 		write(io, "window.__plotlysupply_model = ")
-		PlotlyBase.JSON.json(
+		JSON.json(
 			io,
 			p;
 			allownan = true,
@@ -573,9 +566,9 @@ function _write_syncplot_model(path::AbstractString, p::Plot)
 		)
 		write(io, ";\n")
 	end
-	math = _file_has_math(path)
+	math = _file_has_math(path) ? _mathjax_local_settings_js(mathjax) : "null"
 	open(path, "a") do io
-		write(io, "window.__plotlysupply_model_math = ", math ? "true" : "false", ";\n")
+		write(io, "window.__plotlysupply_model_math = ", math, ";\n")
 	end
 	return nothing
 end
@@ -611,12 +604,11 @@ function _syncplot_readiness_script()
 end
 
 # MathJax configuration each live page was built with, keyed by its SyncPlot's
-# resources (weakly, so a collected SyncPlot drops its entry). MathJax 2 fixes
-# its SVG font when it starts, so a page whose configuration differs from
+# resources (weakly, so a collected SyncPlot drops its entry). MathJax takes its
+# font when it starts, so a page whose configuration differs from
 # `_mathjax_page_config()` is reloaded before its next renderer update
 # (`_ensure_renderer_mathjax_current!`). SyncPlots that were not built by
 # `_create_syncplot_window` have no entry and are never reloaded.
-const _MathJaxPageConfig = NamedTuple{(:font, :inherit_text_font),Tuple{String,Union{Nothing,Bool}}}
 const _SYNCPLOT_MATHJAX_PAGES = WeakKeyDict{_SyncPlotResources,_MathJaxPageConfig}()
 
 function _record_syncplot_mathjax!(resources::_SyncPlotResources, config)
@@ -659,11 +651,11 @@ function _ensure_renderer_mathjax_current!(sp::SyncPlot, committed_model::Plot)
 			autoplay = false,
 			timeout_s = spec.timeout_s,
 			title = spec.title,
-			mathjax = current,
 		))
 		_write_syncplot_model(
 			joinpath(tempdir, _SYNCPLOT_MODEL_FILENAME),
 			committed_model,
+			current,
 		)
 		_ec_native(() -> Base.invokelatest(() -> ec.load(window, _file_uri(index_file))), ec, _ec_window_app(window))
 		result = _ec_run(ec, window, _syncplot_readiness_script())
@@ -773,8 +765,30 @@ end
 # the next command on the shared pipe. As the `finalizer` docstring advises,
 # defer the work to a task that runs outside the finalizer; the task keeps `sp`
 # alive until it has run.
+#
+# Julia runs every finalizer once more after its exit hooks. A task started there compiles
+# `close` on another thread while the process shuts down, and that can deadlock in Julia (1.13.5:
+# the exiting thread waits for a compiler lock the other one never gives back): a script that
+# left a window open then never returned. Nothing is started any more once the exit hook below
+# has run (the windows close with their application), and it lets the tasks under way end.
 function _finalize_syncplot!(sp::SyncPlot)
+	_SYNCPLOT_EXITING[] && return nothing
+	Threads.atomic_add!(_SYNCPLOT_CLOSE_TASKS, 1)
 	Threads.@spawn _close_unreachable_syncplot(sp)
+	return nothing
+end
+
+const _SYNCPLOT_EXITING = Threads.Atomic{Bool}(false)
+const _SYNCPLOT_CLOSE_TASKS = Threads.Atomic{Int}(0)
+const _SYNCPLOT_CLOSE_WAIT_S = 5.0       # a close waits for replies of Electron
+const _SYNCPLOT_ATEXIT = Threads.Atomic{Bool}(false)
+
+_register_syncplot_atexit!() =
+	(Threads.atomic_xchg!(_SYNCPLOT_ATEXIT, true) || atexit(_stop_syncplot_closes_at_exit!); nothing)
+
+function _stop_syncplot_closes_at_exit!()
+	_SYNCPLOT_EXITING[] = true
+	timedwait(() -> _SYNCPLOT_CLOSE_TASKS[] == 0, _SYNCPLOT_CLOSE_WAIT_S; pollint = 0.02)
 	return nothing
 end
 
@@ -786,6 +800,8 @@ function _close_unreachable_syncplot(sp::SyncPlot)
 			err,
 			catch_backtrace(),
 		)
+	finally
+		Threads.atomic_sub!(_SYNCPLOT_CLOSE_TASKS, 1)
 	end
 	return nothing
 end
@@ -895,7 +911,7 @@ function _create_syncplot_window(
 		autoplay = autoplay,
 		timeout_s = timeout_s,
 	)
-	# Read (and validate) the MathJax configuration once: the page is built with
+	# Read (and validate) the MathJax configuration once: the page typesets with
 	# it and the SyncPlot records it, so a later change reloads the page.
 	mathjax = _mathjax_page_config()
 	electron_app = app === nothing ? _default_electron_app(ec) : app
@@ -905,7 +921,6 @@ function _create_syncplot_window(
 		autoplay = options.autoplay,
 		timeout_s = options.timeout_s,
 		title = options.title,
-		mathjax = mathjax,
 	)
 	readiness_js = _syncplot_readiness_script()
 
@@ -919,7 +934,7 @@ function _create_syncplot_window(
 	sp = nothing
 	try
 		write(tmpfile, html)
-		_write_syncplot_model(model_file, p)
+		_write_syncplot_model(model_file, p, mathjax)
 		file_uri = _file_uri(tmpfile)
 
 		window = _ec_native(() -> Base.invokelatest(() -> ec.Window(
@@ -944,6 +959,7 @@ function _create_syncplot_window(
 		resources = _SyncPlotResources(tempdir, ec, creation_spec)
 		_record_syncplot_mathjax!(resources, mathjax)
 		sp = SyncPlot(p, electron_app, window, divid, resources)
+		_register_syncplot_atexit!()
 		finalizer(_finalize_syncplot!, sp)
 		_watch_syncplot_window!(sp, ec; retain = options.show)
 		# A 3-D figure without a size of its own is framed for the size this
@@ -1417,11 +1433,14 @@ end
 # react sends is the whole model, so its domains and ranges are the input:
 # the stale ones are dropped first. (Plotly.relayout/update keep them: their
 # input is the window's own layout, which plotly.js has rewritten with the
-# constrained domain.) The script holds no `$`: a script with a `$...$` pair
+# constrained domain.) It also keeps the size of the page's first draw: a window
+# whose `width` was removed stayed that wide. It is measured again. The script
+# holds no `$`: a script with a `$...$` pair
 # waits for MathJax (`_with_live_mathjax`), and a `$` here paired with a
 # single one of the figure's (a currency tick prefix).
 const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
   if (div._fullLayout) {
+    div._fullLayout._initialAutoSizeIsDone = false;
     for (const key of Object.keys(div._fullLayout)) {
       const axis = div._fullLayout[key];
       if (key.replace(/^[xy]axis\d*/, "") === "" && axis) {
@@ -1429,6 +1448,34 @@ const _PLOTLYJS_REACT_FRESH_DOMAINS_JS = raw"""
         delete axis._inputRange;
       }
     }
+  }"""
+
+# The part of a refresh script that brings `div` to the given figure (JSON texts).
+_plotlyjs_react_js(data, layout, config) = """
+  const figure = [$data, $layout, $config];
+  // Where equal axes end depends on what was drawn before (3 px): when the links of the
+  // axes change, the figure is drawn anew, as an export draws it.
+  const links = layout => JSON.stringify(Object.keys(layout || {}).sort().map(key => [key, layout[key]])
+    .filter(([key, axis]) => /^[xy]axis/.test(key) && axis && axis.scaleanchor)
+    .map(([key, axis]) => [key, axis.scaleanchor, axis.scaleratio, axis.constrain]));
+  const anew = async (...figure) => {
+    const frames = ((div._transitionData || {})._frames || []).slice();
+    await Plotly.newPlot(div, ...figure);
+    if (frames.length > 0) await Plotly.addFrames(div, frames);
+  };
+  if (links(div.layout) !== links(figure[1])) {
+    await anew(...figure);
+  } else {
+$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
+    // The margin a pie once needed for outside labels goes with those labels.
+    const pushed = (div._fullLayout || {})._pushmargin || {};
+    Object.keys(pushed).filter(id => /^pie[.].*[.]automargin/.test(id)).forEach(id => delete pushed[id]);
+    // Plotly.react erases the other panels (polar, geo, ...) when the first trace on x and
+    // y axes joins them: that figure is drawn anew.
+    const drawn = kind => !!(div._fullLayout && div._fullLayout._has && div._fullLayout._has(kind));
+    const layout = div._fullLayout && !drawn("cartesian") ? structuredClone(figure[1]) : null;
+    await Plotly.react(div, ...figure);
+    if (layout && drawn("cartesian")) await anew(figure[0], layout, figure[2]);
   }"""
 
 function _plotlyjs_refresh_script(
@@ -1440,7 +1487,9 @@ function _plotlyjs_refresh_script(
 	autoplay::Bool = false,
 )
 	return if rebuild
-		_plotlyjs_newplot_script(model, sp.divid; autoplay = autoplay, purge = true)
+		drawn = data === model.data && layout === model.layout ? model :
+			Plot(data, layout, model.frames; config = model.config)
+		_plotlyjs_newplot_script(drawn, sp.divid; autoplay = autoplay, purge = true)
 	else
 		divid_js = _json_js(sp.divid)
 		# A refresh re-sends every trace (Plotly.react). Its large numeric
@@ -1448,7 +1497,7 @@ function _plotlyjs_refresh_script(
 		# per Float64 instead of about 19 written as JSON digits, and no digit
 		# parsing in the window (mres-06: a label change in a live grid with a
 		# 1000 x 1000 heatmap cost 283 MB as JSON text).
-		data_js = _json_js(_export_typed_arrays(Any[PlotlyBase.JSON.lower(trace) for trace in data]))
+		data_js = _json_js(_export_typed_arrays(Any[JSON.lower(trace) for trace in data]))
 		layout_js = _json_js(layout)
 		config_js = _json_js(model.config)
 		"""
@@ -1456,8 +1505,7 @@ function _plotlyjs_refresh_script(
   if (typeof Plotly === "undefined") return "plotly-not-loaded";
   const div = document.getElementById($divid_js);
   if (!div) return "plot-div-not-found";
-$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
-  await Plotly.react(div, $data_js, $layout_js, $config_js);
+$(_plotlyjs_react_js(data_js, layout_js, config_js))
   return "ok";
 })();
 """
@@ -1498,8 +1546,7 @@ function _plotlyjs_refresh_payload_script(
   if (typeof Plotly === "undefined") return "plotly-not-loaded";
   const div = document.getElementById($divid_js);
   if (!div) return "plot-div-not-found";
-$(_PLOTLYJS_REACT_FRESH_DOMAINS_JS)
-  await Plotly.react(div, $(payload.data), $(payload.layout), $(payload.config));
+$(_plotlyjs_react_js(payload.data, payload.layout, payload.config))
   return "ok";
 })();
 """
@@ -1517,17 +1564,17 @@ function _run_plotlyjs_script!(
 end
 
 # A renderer script that may draw math (a `$...$` pair, `_HTML_MATH_PATTERN`)
-# first waits for the page's MathJax (`_mathjax_lazy_loader_script`), at most
-# the window's `timeout_s` after the load began; past that it draws the math
-# as TeX source. A page PlotlySupply did not build has no loader and draws at
-# once.
+# first waits for the page's MathJax (`_MATHJAX_LOADER_JS`), at most the
+# window's `timeout_s` after the load began; past that it draws the math as TeX
+# source. A page PlotlySupply did not build has no loader and draws at once.
 function _with_live_mathjax(sp::SyncPlot, js::AbstractString)
 	occursin(_HTML_MATH_PATTERN, js) || return js
 	spec = getfield(sp, :_resources).creation_spec
 	budget_ms = round(Int, 1000 * (spec === nothing ? _SYNCPLOT_STARTUP_TIMEOUT_SECONDS : spec.timeout_s))
 	expression = rstrip(c -> isspace(c) || c == ';', js)
 	return "(async function () { const load = window.__plotlysupplyLoadMathJax; " *
-		"if (typeof load === \"function\") await load($budget_ms); return await (\n$expression\n); })()"
+		"if (typeof load === \"function\") await load($(_mathjax_local_settings_js()), $budget_ms); " *
+		"return await (\n$expression\n); })()"
 end
 
 # ── Auto-refresh infrastructure ─────────────────────────────────────
@@ -1661,6 +1708,20 @@ function _check_trace_indices(who::AbstractString, p::Plot, inds; unique::Bool =
 	return nothing
 end
 
+# PlotlyBase's constructors store a trace or layout in a `JSON.Object`; one made
+# from a `Dict` keeps it. A figure holds the kinds it was created with, so a
+# trace or layout that joins it is converted.
+Base.convert(::Type{T}, trace::T) where {T <: GenericTrace} = trace
+Base.convert(::Type{GenericTrace{T}}, trace::GenericTrace) where {T <: AbstractDict{Symbol, Any}} =
+	GenericTrace{T}(convert(T, trace.fields))
+Base.convert(::Type{T}, layout::T) where {T <: Layout} = layout
+function Base.convert(::Type{Layout{T}}, layout::Layout) where {T <: AbstractDict{Symbol, Any}}
+	converted = Layout{T}(T())
+	merge!(empty!(converted.fields), layout.fields)   # without the constructor's defaults
+	converted.subplots = layout.subplots
+	return converted
+end
+
 function _do_addtraces!(p::Plot, traces::AbstractTrace...)
 	push!(p.data, traces...)
 	return p
@@ -1690,6 +1751,7 @@ function _do_relayout!(p::Plot, args...; kwargs...)
 	_share_untouched_template!(memo, p.layout, args, kwargs)
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	staged_traces = IdDict{AbstractTrace,AbstractTrace}()
 	prepared_args, prepared_kwargs =
 		_prepare_relayout_inputs(
@@ -1732,7 +1794,21 @@ end
 # those elements through a caller-owned wrapper.
 _copy_mutation_container(value) =
 	_copy_mutation_container(value, IdDict{Any,Any}())
-const _BuiltinMutationDict = Union{Dict,IdDict}
+# PlotlyBase keeps trace, layout and attribute fields in a `JSON.Object`.
+const _BuiltinMutationDict = Union{Dict,IdDict,JSON.Object}
+
+# The key object `dict` stores for `key`, or `default`: `getkey` for every
+# built-in container.
+_stored_key(dict::Dict, key, default) = getkey(dict, key, default)
+_stored_key(dict::IdDict, key, default) = haskey(dict, key) ? key : default
+# (A `Symbol` equals no other key, so the scan for the stored object is not needed.)
+_stored_key(dict::JSON.Object, key::Symbol, default) = haskey(dict, key) ? key : default
+function _stored_key(dict::JSON.Object, key, default)
+	for stored in keys(dict)
+		isequal(stored, key) && return stored
+	end
+	return default
+end
 const _BuiltinPlotlyAttribute = Union{
 	PlotlyBase.PlotlyAttribute,
 	PlotlyBase.PlotlyFrame,
@@ -2146,11 +2222,10 @@ _clone_layout_for_mutation(layout::AbstractLayout) =
 # a standard Layout or GenericTrace. Three mismatches between PlotlyBase and
 # plotly.js are reconciled on that clone (so a failed call never changes the
 # model), keeping the committed model equal to what the renderer shows:
-#   1. A scalar `title` (plotly.js's legacy string form, written by many
-#      builders and by `Layout(title = "...")`) cannot receive PlotlyBase's
-#      nested writes (`title_x`, `title_font_size`, `title = attr(...)`). It is
-#      promoted to `Dict(:text => title)` first. plotly.js normalizes a string
-#      title to exactly that object, so rendering is unchanged.
+#   1. A scalar `title` (the string form of older plotly.js versions, as in
+#      `Layout(title = "...")`) cannot receive PlotlyBase's nested writes
+#      (`title_x`, `title_font_size`, `title = attr(...)`). It is promoted to
+#      `Dict(:text => title)` first, the object the finalizer makes of it.
 #   2. A Symbol key containing '.' (for example `Symbol("marker.color")`) is a
 #      plotly.js property path. The renderer applies it as a nested path, so the
 #      model stores it nested too (split on '.' only, so `error_y` survives).
@@ -2458,6 +2533,18 @@ function _check_setter_path_containers(
 	return nothing
 end
 
+# Whether `value` is a new text for the title with settings of its own at `path`: it
+# keeps their font, position and margin (the title of a journal figure was cut at the
+# top of the page), as in plotly.js, where `title` was short for `title.text`.
+function _rewrites_title(fields, path::Vector{Symbol}, value)
+	(path[end] === :title && path[1] !== :meta && _is_scalar_plotly_title(value)) || return false
+	for key in path
+		fields = _setter_container_fields(get(fields, key, nothing))
+		fields === nothing && return false
+	end
+	return true
+end
+
 function _apply_plotlybase_setter!(
 	target::PlotlyBase.HasFields,
 	key::Symbol,
@@ -2472,6 +2559,10 @@ function _apply_plotlybase_setter!(
 		return target
 	end
 	paths = _setter_write_paths(key, value)
+	if length(paths) == 1 && _rewrites_title(fields, paths[1], value)
+		_set_plotly_property_path!(fields, Symbol[paths[1]; :text], value)
+		return target
+	end
 	_widen_setter_paths!(fields, paths, value)
 	for written in paths
 		_promote_scalar_titles_on_path!(fields, written)
@@ -2522,7 +2613,9 @@ function _merge_raw_setter_dict!(
 		# its Symbol (the fields are Symbol-keyed).
 		key = raw_key isa AbstractString ? Symbol(raw_key) : raw_key
 		path = _plotly_property_path(key, verb)
-		if path === nothing
+		if key isa Symbol && _rewrites_title(fields, Symbol[key], value_for(value))
+			push!(property_paths, [:title, :text] => value_for(value))
+		elseif path === nothing
 			fields[key] = value_for(value)
 			key isa Symbol && _drop_written_nothing!(fields, Symbol[key])
 		else
@@ -2535,7 +2628,251 @@ function _merge_raw_setter_dict!(
 	return fields
 end
 
+# plotly.js stores the range of a logarithmic axis, its one-sided limits and the
+# annotations on it as the log10 of their data values. `f()`, which may change the
+# type of an axis, keeps those it does not write at their data values, as
+# Plotly.relayout does: an annotation at y = 100 stood at 10^100 once its axis became
+# logarithmic, and a range to 3000 reached 10^3000. A range a logarithmic axis cannot
+# show is removed, an annotation is hidden.
+function _with_axis_values_kept(f, layout::Layout)
+	ranges = _axis_scale_conversions(layout)
+	annotations = _mark_annotations!(layout)
+	ticks = _take_axis_ticks!(layout)
+	# The call may write the range there is again, and equal tuples are one object: a copy
+	# stands in for each range, which tells whether the call wrote it.
+	marks = [_mark_axis_range!(layout, conversion.key, conversion.range) for conversion in ranges]
+	written = trues(length(ranges))
+	origins = Int[]
+	result = try
+		f()
+	finally
+		for (i, (mark, conversion)) in enumerate(zip(marks, ranges))
+			written[i] = !_unmark_axis_range!(layout, conversion.key, mark, conversion.range)
+		end
+		annotations === nothing || (origins = _unmark_annotations!(layout, annotations))
+		ticks === nothing || _return_axis_ticks!(layout, ticks)
+	end
+	_keep_axis_ranges!(layout, ranges[.!written])
+	annotations === nothing || _keep_annotations!(layout, annotations.coordinates, origins)
+	return result
+end
+
+# Annotations on an axis carry this key with their place in the list while a call runs: it
+# tells those the call left alone from new ones, wherever they stand in the list then.
+const _ANNOTATION_MARK = :plotlysupplymark
+
+# Marks copies of the annotations on axes; `nothing` when there are none.
+function _mark_annotations!(layout::Layout)
+	items = get(layout.fields, :annotations, nothing)
+	coordinates = _annotation_coordinates(layout)
+	all(isempty, coordinates) && return nothing
+	marked = Any[isempty(place) ? item : attr(; _symbol_dict(item)..., _ANNOTATION_MARK => i)
+		for (i, (item, place)) in enumerate(zip(items, coordinates))]
+	layout.fields[:annotations] = marked
+	return (; items, marked, coordinates)
+end
+
+# Takes the marks off again; for each annotation there is now, its place in the list
+# before the call, 0 for a new one.
+function _unmark_annotations!(layout::Layout, (; items, marked, coordinates))
+	now = get(layout.fields, :annotations, nothing)
+	if now === marked && length(now) == length(items) && all(now[i] === item for (i, item) in enumerate(marked))
+		layout.fields[:annotations] = items
+		return collect(eachindex(coordinates))
+	end
+	now isa AbstractVector || return Int[]
+	origins = Int[something(_legend_real(_cmn_mapping_get(item, _ANNOTATION_MARK)), 0) for item in now]
+	all(iszero, origins) && return origins
+	layout.fields[:annotations] = Any[origin == 0 ? item : _unmarked_annotation(item, items[origin]) for (item, origin) in zip(now, origins)]
+	return origins
+end
+
+# (A call inside another one gives the mark of the outer one back.)
+function _unmarked_annotation(item, before)
+	fields = _symbol_dict(item)
+	outer = _cmn_mapping_get(before, _ANNOTATION_MARK)
+	outer === nothing ? delete!(fields, _ANNOTATION_MARK) : (fields[_ANNOTATION_MARK] = outer)
+	return attr(; fields...)
+end
+
+# Keeps the annotations a call left alone (`origins`: their places in `before`) at their
+# data values when it changed the type of their axis.
+function _keep_annotations!(layout::Layout, before, origins::Vector{Int})
+	after = get(layout.fields, :annotations, nothing)
+	items = nothing
+	for (i, origin) in enumerate(origins)
+		origin == 0 && continue
+		fields = nothing
+		now = _annotation_coordinates(layout, after[i])
+		for (key, (axis, value, was_log)) in before[origin]
+			moved = get(now, key, nothing)
+			(moved !== nothing && moved[1] == axis && isequal(moved[2], value) && moved[3] != was_log) || continue
+			fields === nothing && (fields = _symbol_dict(after[i]))
+			get(fields, :visible, true) === false && break
+			if was_log
+				fields[key] = exp10(value)
+			elseif value > 0
+				fields[key] = log10(value)
+			else
+				fields[:visible] = false
+				@warn "The annotation $(repr(get(fields, :text, ""))) at $(key) = $(value) is hidden: " *
+					"a logarithmic axis cannot show it."
+				break
+			end
+		end
+		fields === nothing && continue
+		items === nothing && (items = collect(Any, after))
+		items[i] = attr(; fields...)
+	end
+	items === nothing || (layout.fields[:annotations] = items)
+	return nothing
+end
+
+# Takes the `nticks` the layout pass wrote (`_FIN_AXIS_TICKS_KEY`) out of `layout` while a
+# call runs, so that one the call writes is the user's, also when the numbers are equal.
+function _take_axis_ticks!(layout::Layout)
+	record = _fin_meta_get(layout, _FIN_AXIS_TICKS_KEY)
+	(_is_layout_mapping(record) && !isempty(record)) || return nothing
+	ticks = Dict{Symbol, Any}()
+	for (key, n) in _symbol_dict(record)
+		fields = _axis_fields(layout, key)
+		(fields === nothing || !isequal(get(fields, :nticks, nothing), n)) && continue
+		fields[:nticks] = nothing
+		ticks[key] = n
+	end
+	_fin_meta_set!(layout, _FIN_AXIS_TICKS_KEY, Dict{Symbol, Any}())
+	return ticks
+end
+
+function _return_axis_ticks!(layout::Layout, ticks::Dict{Symbol, Any})
+	record = _fin_meta_get(layout, _FIN_AXIS_TICKS_KEY)
+	# A layout pass inside the call has settled the ticks already.
+	settled = !(_is_layout_mapping(record) && isempty(record))
+	for key in collect(keys(ticks))
+		fields = _axis_fields(layout, key)
+		# (The call may also have removed `nticks`: then the place is empty.)
+		untouched = fields !== nothing && haskey(fields, :nticks) && fields[:nticks] === nothing
+		if untouched && !settled
+			fields[:nticks] = ticks[key]
+		else
+			untouched && delete!(fields, :nticks)
+			delete!(ticks, key)
+		end
+	end
+	settled || _fin_meta_set!(layout, _FIN_AXIS_TICKS_KEY, isempty(ticks) ? nothing : ticks)
+	return nothing
+end
+
+function _axis_fields(layout::Layout, key::Symbol)
+	axis = get(layout.fields, key, nothing)
+	return axis isa PlotlyBase.PlotlyAttribute ? axis.fields : axis isa AbstractDict{Symbol} ? axis : nothing
+end
+
+# For every axis of `layout` with a range or one-sided limits: its key, the range (the
+# stored object) and the limits, whether it is logarithmic, and what both become when
+# that changes (`_axis_range_for_scale`, `_axis_limits_for_scale`).
+function _axis_scale_conversions(layout::Layout)
+	out = NamedTuple[]
+	for (key, axis) in layout.fields
+		_fin_is_axis_key(key) || continue
+		range, limits = _cmn_mapping_get(axis, :range), _stored_axis_limits(layout, key)
+		range === nothing && limits == (nothing, nothing) && continue
+		is_log = _axis_type(layout, key) == "log"
+		to = is_log ? "linear" : "log"
+		push!(out, (; key, range, limits, is_log, range_change = _axis_range_for_scale(layout, key, to),
+			limit_change = _axis_limits_for_scale(layout, key, to)))
+	end
+	return out
+end
+
+function _axis_range_slot(layout::Layout, key::Symbol)
+	fields = _setter_container_fields(get(layout.fields, key, nothing))
+	fields === nothing && return nothing, :range
+	return fields, haskey(fields, :range) ? :range : "range"
+end
+
+function _mark_axis_range!(layout::Layout, key::Symbol, range)
+	range isa Union{AbstractVector, Tuple} || return range
+	fields, name = _axis_range_slot(layout, key)
+	mark = collect(Any, range)
+	mark isa valtype(fields) || return range
+	fields[name] = mark
+	return mark
+end
+
+# Puts the range back; whether it is still the one `_mark_axis_range!` left there.
+function _unmark_axis_range!(layout::Layout, key::Symbol, mark, range)
+	fields, name = _axis_range_slot(layout, key)
+	(fields === nothing ? nothing : get(fields, name, nothing)) === mark || return false
+	range === nothing || (fields[name] = range)
+	return true
+end
+
+function _keep_axis_ranges!(layout::Layout, conversions)
+	for (; key, range, limits, is_log, range_change, limit_change) in conversions
+		type_name = _axis_type(layout, key)
+		(type_name == "log") == is_log && continue
+		axis = layout.fields[key]
+		_stored_axis_limits(layout, key) == limits || continue
+		(is_log && !(type_name in ("linear", "-"))) && (range_change = limit_change = (:drop, nothing))
+		fields = _symbol_dict(axis)
+		if range_change[1] === :set
+			fields[:range] = collect(Any, range_change[2])
+		elseif range_change[1] === :drop && range !== nothing
+			delete!(fields, :range)
+			fields[:autorange] = true
+			is_log || @warn "The range $(repr(Tuple(range))) of `$(key)` is removed: a logarithmic axis cannot show it."
+		end
+		if limit_change[1] !== :keep && limits != (nothing, nothing)
+			options = _symbol_dict(fields[:autorangeoptions])
+			foreach(name -> delete!(options, name), _AXIS_LIMIT_OPTION_KEYS)
+			if limit_change[1] === :set
+				merge!(options, limit_change[2])
+			elseif !is_log
+				@warn "The one-sided limit of `$(key)` is removed: a logarithmic axis cannot show it."
+			end
+			isempty(options) ? delete!(fields, :autorangeoptions) : (fields[:autorangeoptions] = attr(; options...))
+		end
+		layout.fields[key] = attr(; fields...)
+	end
+	return nothing
+end
+
+# The coordinates of each annotation of `layout` given as numbers on an axis:
+# attribute => (axis key, value, whether the axis is logarithmic).
+function _annotation_coordinates(layout::Layout)
+	annotations = get(layout.fields, :annotations, nothing)
+	annotations isa AbstractVector || return Dict{Symbol, Tuple{Symbol, Float64, Bool}}[]
+	return [_annotation_coordinates(layout, item) for item in annotations]
+end
+function _annotation_coordinates(layout::Layout, item)
+	out = Dict{Symbol, Tuple{Symbol, Float64, Bool}}()
+	for (letter, ref_key, tail, tail_ref) in (("x", :xref, :ax, :axref), ("y", :yref, :ay, :ayref))
+		ref = something(_fin_string(_cmn_mapping_get(item, ref_key)), letter)
+		axis = _fin_axis_key(ref)
+		axis === nothing && continue
+		is_log = _fin_string(_cmn_mapping_get(get(layout.fields, axis, nothing), :type)) == "log"
+		# (An arrow's tail is in px unless it names the axis.)
+		keys = _fin_string(_cmn_mapping_get(item, tail_ref)) == ref ? (Symbol(letter), tail) : (Symbol(letter),)
+		for key in keys
+			value = _cmn_mapping_get(item, key)
+			_fin_isfinite_real(value) && (out[key] = (axis, Float64(value), is_log))
+		end
+	end
+	return out
+end
+
 function _apply_relayout_setters!(
+	layout::AbstractLayout,
+	args,
+	kwargs,
+	verb::Symbol,
+)
+	layout isa Layout || return _write_relayout_setters!(layout, args, kwargs, verb)
+	return _with_axis_values_kept(() -> _write_relayout_setters!(layout, args, kwargs, verb), layout)
+end
+
+function _write_relayout_setters!(
 	layout::AbstractLayout,
 	args,
 	kwargs,
@@ -2985,27 +3322,10 @@ function _rebase_unchanged_mutation_container!(
 	missing_key = Ref(nothing)
 	processed_staged_keys = IdDict{Any,Nothing}()
 	for (original_key, original_child) in original
-		exact_original_key_present = if staged isa Dict
-			getkey(staged, original_key, missing_key) ===
-				original_key
-		elseif staged isa IdDict
-			haskey(staged, original_key)
-		else
-			haskey(staged, original_key)
-		end
-		staged_key = if exact_original_key_present
-			original_key
-		elseif staged isa Dict || staged isa IdDict
+		staged_key = _stored_key(staged, original_key, missing_key) === original_key ?
+			original_key :
 			Base.deepcopy_internal(original_key, memo)
-		else
-			original_key
-		end
-		key_present = if staged isa Dict
-			getkey(staged, staged_key, missing_key) === staged_key
-		else
-			haskey(staged, staged_key)
-		end
-		if !key_present
+		if _stored_key(staged, staged_key, missing_key) !== staged_key
 			unchanged = false
 			continue
 		end
@@ -3039,13 +3359,7 @@ function _rebase_unchanged_mutation_container!(
 		if rebased_key !== staged_key
 			preserved_roots === nothing ||
 				(preserved_roots[staged_key] = rebased_key)
-			existing_key = if staged isa Dict
-				getkey(staged, rebased_key, missing_key)
-			else
-				haskey(staged, rebased_key) ?
-					rebased_key :
-					missing_key
-			end
+			existing_key = _stored_key(staged, rebased_key, missing_key)
 			(
 				existing_key === missing_key ||
 				existing_key === staged_key
@@ -3505,7 +3819,7 @@ function _rebuild_projected_component!(
 	next_ind = 1
 	while next_ind <= length(nodes)
 		value = nodes[next_ind]
-		if value isa Dict || value isa IdDict
+		if value isa _BuiltinMutationDict
 			for (key, child) in value
 				register_child!(key, next_ind)
 				register_child!(child, next_ind)
@@ -3619,7 +3933,7 @@ function _staged_graph_unchanged(
 	# stores, whose plotting state is their contents. Array/dictionary
 	# wrappers and third-party container subtypes may carry parent links, tags,
 	# or other metadata, so they fall through to structural field comparison.
-	if original isa Dict || original isa IdDict
+	if original isa _BuiltinMutationDict
 		length(original) == length(staged) || return false
 		missing_key = Ref(nothing)
 		for (original_key, original_value) in original
@@ -3634,38 +3948,11 @@ function _staged_graph_unchanged(
 				haskey(projected_roots, memoized_key) ?
 				projected_roots[memoized_key] :
 				memoized_key
-			projected_key_present = if staged isa Dict
-				getkey(
-					staged,
-					projected_key,
-					missing_key,
-				) === projected_key
-			else
-				haskey(staged, projected_key)
-			end
-			memoized_key_present = if staged isa Dict
-				getkey(
-					staged,
-					memoized_key,
-					missing_key,
-				) === memoized_key
-			else
-				haskey(staged, memoized_key)
-			end
 			staged_key =
-				projected_key_present ?
+				_stored_key(staged, projected_key, missing_key) === projected_key ?
 				projected_key :
 				memoized_key
-			key_present = if staged isa Dict
-				getkey(staged, staged_key, missing_key) === staged_key
-			else
-				haskey(staged, staged_key)
-			end
-			(
-				projected_key_present ||
-				memoized_key_present
-			) || return false
-			key_present || return false
+			_stored_key(staged, staged_key, missing_key) === staged_key || return false
 			_staged_graph_unchanged(
 				original_key,
 				staged_key,
@@ -3794,7 +4081,7 @@ function _connect_candidate_graph_nodes!(
 
 	if value isa BigInt
 		return nothing
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		for (key, child) in value
 			_connect_candidate_graph_nodes!(
 				root_index,
@@ -3874,7 +4161,7 @@ function _graph_reaches_staged_node(
 		_array_contains_mutation_container(value) && return true
 	end
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_graph_reaches_staged_node(key, memo, seen) &&
 				return true
@@ -3922,7 +4209,7 @@ function _graph_contains_memoized_identity(
 	haskey(seen, value) && return false
 	seen[value] = nothing
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_graph_contains_memoized_identity(
 				key,
@@ -3979,7 +4266,7 @@ function _collect_graph_mutable_identities!(
 	seen[value] = nothing
 	ismutable(value) && (identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_graph_mutable_identities!(
 				identities,
@@ -4040,7 +4327,7 @@ function _collect_model_memoized_identities!(
 		haskey(memo, value) &&
 		(identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_model_memoized_identities!(
 				identities,
@@ -4107,7 +4394,7 @@ function _collect_setter_memoized_identities!(
 	seen[value] = nothing
 	haskey(memo, value) && (identities[value] = nothing)
 
-	if value isa Dict || value isa IdDict
+	if value isa _BuiltinMutationDict
 		for (key, child) in value
 			_collect_setter_memoized_identities!(
 				identities,
@@ -4516,19 +4803,13 @@ function _collect_changed_graph_nodes!(
 	seen[original] = staged
 
 	node_changed = false
-	if original isa Dict || original isa IdDict
+	if original isa _BuiltinMutationDict
 		node_changed = length(original) != length(staged)
 		missing_key = Ref(nothing)
 		for (original_key, original_child) in original
 			staged_key =
 				Base.deepcopy_internal(original_key, memo)
-			key_present = if staged isa Dict
-				getkey(staged, staged_key, missing_key) ===
-					staged_key
-			else
-				haskey(staged, staged_key)
-			end
-			if !key_present
+			if _stored_key(staged, staged_key, missing_key) !== staged_key
 				node_changed = true
 				continue
 			end
@@ -6144,6 +6425,7 @@ function _do_update!(
 	memo = IdDict{Any,Any}()
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	_, prepared_layout = _prepare_relayout_inputs(
 		(),
 		layout.fields,
@@ -6234,17 +6516,18 @@ const _LAYOUT_OBJECT_FAMILIES = Dict(PlotlyBase._layout_obj_updaters)
 function _apply_layout_updater!(updater, layout::Layout, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
 	verb = nameof(updater)
 	family = get(_LAYOUT_OBJECT_FAMILIES, verb, nothing)
-	# Vector updates and the alias-preserving Mapbox path have their own
-	# merge semantics.
-	(family === nothing || family === :mapbox) && return updater(layout, with; kwargs...)
+	# Vector updates have their own merge semantics.
+	family === nothing && return updater(layout, with; kwargs...)
 	update = _layout_object_update(with, kwargs, verb)
 	prefix = String(family)
 	targets = Symbol[key for key in keys(layout.fields) if startswith(String(key), prefix)]
 	family in targets || pushfirst!(targets, family)
-	for key in targets
-		_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
+	return _with_axis_values_kept(layout) do
+		for key in targets
+			_apply_plotlybase_setter!(layout, key, update, verb; drop_nothing = false)
+		end
+		return layout
 	end
-	return layout
 end
 
 # ── Transactional renderer mutation helpers ────────────────────────
@@ -6265,69 +6548,6 @@ end
 
 _plotly_delta_path(prefix::AbstractString, key) =
 	isempty(prefix) ? string(key) : string(prefix, '.', key)
-
-# plotly.js 2.35.2 `_relayout`/`_restyle` rewrite a string or number assigned
-# at `title`, `<...>axis<N>.title` or `<...>colorbar.title` to `<path>.text`
-# (the legacy-title shim; the regexes below are copied from plotly.min.js),
-# which MERGES the text into the existing title container. PlotlyBase replaces
-# the container, so send the scalar as `{text: value}`: plotly.js then replaces
-# the container too, and the window matches a fresh render of the model.
-# (Restyle values are per-trace arrays, which the shim skips; without the wrap
-# plotly.js would store a bare string as the title container.)
-# A whole container sent by Plotly.restyle (for example a new `marker` holding
-# `colorbar.title = "..."`) is not cleaned by plotly.js either, while a fresh
-# render cleans it, so scalar titles nested in container values are wrapped
-# too (in a copy; the committed model keeps its own values).
-const _PLOTLY_LEGACY_AXIS_TITLE_PATH = r"axis([2-9]|[1-9][0-9]+)?.title$"
-const _PLOTLY_LEGACY_COLORBAR_TITLE_PATH = r"colorbar\.title$"
-
-_is_plotly_legacy_title_path(path::AbstractString) =
-	path == "title" ||
-	occursin(_PLOTLY_LEGACY_AXIS_TITLE_PATH, path) ||
-	occursin(_PLOTLY_LEGACY_COLORBAR_TITLE_PATH, path)
-
-# `container` with every scalar title at a legacy title path wrapped as
-# `{text: title}`; the same object when there is nothing to wrap.
-function _wrap_nested_plotly_titles(path::AbstractString, container)
-	fields = _setter_container_fields(container)
-	fields === nothing && return container
-	wrapped = nothing
-	for (key, child) in fields
-		(key isa Symbol || key isa AbstractString) || continue
-		Symbol(key) in _PLOTLY_ARBITRARY_JSON_ATTRIBUTES && continue
-		child_path = _plotly_delta_path(path, key)
-		replacement = if _is_plotly_delta_container(child)
-			_wrap_nested_plotly_titles(child_path, child)
-		elseif _is_scalar_plotly_title(child) &&
-				_is_plotly_legacy_title_path(child_path)
-			Dict{String,Any}("text" => child)
-		else
-			child
-		end
-		replacement === child && continue
-		if wrapped === nothing
-			wrapped = Dict{Any,Any}()
-			for (copy_key, copy_value) in fields
-				wrapped[copy_key] = copy_value
-			end
-		end
-		wrapped[key] = replacement
-	end
-	return wrapped === nothing ? container : wrapped
-end
-
-function _plotly_delta_value(path::AbstractString, value)
-	# Values inside arbitrary-JSON attributes are data, never titles.
-	any(
-		segment -> Symbol(segment) in _PLOTLY_ARBITRARY_JSON_ATTRIBUTES,
-		eachsplit(path, '.'),
-	) && return value
-	_is_plotly_delta_container(value) &&
-		return _wrap_nested_plotly_titles(path, value)
-	_is_scalar_plotly_title(value) || return value
-	_is_plotly_legacy_title_path(path) || return value
-	return Dict{String,Any}("text" => value)
-end
 
 function _is_atomic_plotly_delta_attribute(key, original, staged)
 	(original isa AbstractDict || staged isa AbstractDict) || return false
@@ -6354,7 +6574,7 @@ function _plotly_leaf_deltas!(
 	memo,
 )
 	original === staged && return deltas
-	isempty(path) || (deltas[path] = _plotly_delta_value(path, staged))
+	isempty(path) || (deltas[path] = staged)
 	return deltas
 end
 
@@ -6376,8 +6596,7 @@ function _plotly_leaf_deltas!(
 				staged_value,
 			)
 				original_value === staged_value ||
-					(deltas[child_path] =
-						_plotly_delta_value(child_path, staged_value))
+					(deltas[child_path] = staged_value)
 			elseif (_is_plotly_delta_container(original_value) ||
 					_is_plotly_delta_container(staged_value)) &&
 					!_is_staged_mutation_clone(
@@ -6390,8 +6609,7 @@ function _plotly_leaf_deltas!(
 				# setter staging; otherwise dotted user keys (for example in
 				# `meta`) would be misinterpreted as property paths.
 				original_value === staged_value ||
-					(deltas[child_path] =
-						_plotly_delta_value(child_path, staged_value))
+					(deltas[child_path] = staged_value)
 			else
 				_plotly_leaf_deltas!(
 					deltas,
@@ -6409,7 +6627,7 @@ function _plotly_leaf_deltas!(
 	for (key, staged_value) in staged
 		haskey(original, key) && continue
 		child_path = _plotly_delta_path(path, key)
-		deltas[child_path] = _plotly_delta_value(child_path, staged_value)
+		deltas[child_path] = staged_value
 	end
 	return deltas
 end
@@ -6533,7 +6751,7 @@ end
 
 # ── plotly.js side effects of incremental renderer calls ───────────
 # Plotly.relayout/restyle/update edit gd.layout/gd.data beyond the keys they
-# are given (plotly.js 2.35.2 `_relayout`/`_restyle` in plotly.min.js, and the
+# are given (plotly.js `_relayout`/`_restyle` in plotly.min.js, and the
 # `impliedEdits` declared by its PlotSchema). The committed model only receives
 # the requested keys, so whenever such an edit could make the window differ from
 # a fresh render of the model, the transaction sends the whole staged model
@@ -6705,16 +6923,6 @@ function _implied_edit_consistent(
 	return _plotly_json_equal(current, expected)
 end
 
-function _layout_has_annotations_or_images(fields)
-	for key in (:annotations, :images)
-		value = get(fields, key, nothing)
-		value === nothing && continue
-		value isa AbstractVector && isempty(value) && continue
-		return true
-	end
-	return false
-end
-
 const _PLOTLY_CARTESIAN_AXIS_KEY = r"^[xy]axis\d*$"
 const _PLOTLY_SCENE_KEY = r"^scene\d*$"
 
@@ -6753,26 +6961,58 @@ const _PLOTLY_COLORAXIS_BOUND_PATH = r"^coloraxis\d*\.(?:cmin|cmax)$"
 const _PLOTLY_COLORAXIS_SCALE_PATH = r"^coloraxis\d*\.colorscale$"
 const _PLOTLY_ASPECTRATIO_PATH = r"^(scene\d*)\.aspectratio(?:\.[xyz])?$"
 
+const _PLOTLY_TICKVALS_PATH = r"^(?:(?:marker|line)\.)?(?:[xy]axis\d*|scene\d*\.[xyz]axis|polar\d*\.(?:radialaxis|angularaxis)|ternary\d*\.[abc]axis|(?:coloraxis\d*\.)?colorbar|gauge\.axis)(?:\.minor)?\.tickvals$"
+
+# Whether `tickvals` written at `path` meet a `dtick` or `tick0`, which left the
+# window's axis at tickmode "linear" while the model's defaults to "array".
+_plotly_tickvals_overruled(fields, parent::AbstractString) =
+	_plotly_value_at(fields, _plotly_path_join(parent, "tickmode")) === _PLOTLY_ABSENT &&
+	any(leaf -> _plotly_has_value(fields, _plotly_path_join(parent, leaf)), ("dtick", "tick0"))
+
+# Whether plotly.js finds the range of a cartesian axis of `fields` from what is drawn.
+function _layout_has_automatic_range(fields)
+	fixed(axis) = _plotly_json_equal(_plotly_value_at(axis, "autorange"), false) ||
+		_is_valid_plotly_range(_plotly_value_at(axis, "range"))
+	return any(key -> !haskey(fields, key), (:xaxis, :yaxis)) ||
+		any(((key, axis),) -> occursin(_PLOTLY_CARTESIAN_AXIS_KEY, string(key)) && !fixed(axis), fields)
+end
+
 function _layout_delta_has_renderer_side_effects(
 	layout::AbstractLayout,
 	layout_delta::AbstractDict,
+	data,
 )
 	isempty(layout_delta) && return false
 	layout isa Layout || return true
 	fields = layout.fields
+	drawn = nothing
 	for (path, value) in layout_delta
 		leaf = _plotly_path_leaf(path)
 		# Axis `type` (any value, including removal) converts or autoranges the
-		# axis range; `reverse` flips it; width/height/autosize write each
-		# other; `allaxes` fans out to every axis.
-		(leaf == "type" || leaf == "reverse") && return true
+		# axis range; `reverse` flips it, and `autorange` keeps the direction
+		# of the range drawn; width/height/autosize write each other;
+		# `allaxes` fans out to every axis.
+		leaf in ("type", "reverse", "autorange") && return true
+		# Equal axes settle at a full draw only (3 px off the image after `axis_equal!`).
+		leaf in ("scaleanchor", "scaleratio", "constrain", "constraintoward") && return true
+		# plotly.js creates an axis with its first trace: a range written to the
+		# labelled axis of an empty grid cell was a JavaScript error.
+		root = first(eachsplit(path, '.'))
+		if occursin(_PLOTLY_CARTESIAN_AXIS_KEY, root)
+			drawn === nothing && (drawn = _fin_drawn_axes(data))
+			Symbol(root) in drawn || return true
+		end
+		# plotly.js widens an automatic range for new shapes only at a full draw.
+		root == "shapes" && _layout_has_automatic_range(fields) && return true
+		# plotly.js reserves the room of a legend that gets a new place only when it is
+		# told of `legend.y`, not for a whole new `legend` (60 px of 91 below the axes).
+		occursin(r"^legend\d*$", path) && return true
+		occursin(_PLOTLY_TICKVALS_PATH, path) &&
+			_plotly_tickvals_overruled(fields, _plotly_path_parent(path)) && return true
 		path in ("width", "height", "autosize") && return true
 		startswith(path, "allaxes") && return true
-		# Replacing a whole axis container converts annotation/image
-		# coordinates when its type changes.
-		occursin(_PLOTLY_AXIS_NAME_LEAF, leaf) &&
-			_layout_has_annotations_or_images(fields) &&
-			return true
+		# A whole axis can hold any of these.
+		occursin(_PLOTLY_AXIS_NAME_LEAF, leaf) && return true
 		# impliedEdits apply only for a non-null value, but removing the
 		# attribute does not undo the edit an earlier call implied (a range
 		# leaves autorange = false, a dtick leaves tickmode = "linear", ...):
@@ -6784,7 +7024,7 @@ function _layout_delta_has_renderer_side_effects(
 				occursin(_PLOTLY_COLORAXIS_BOUND_PATH, path) ||
 				occursin(_PLOTLY_COLORAXIS_SCALE_PATH, path) ||
 				occursin(_PLOTLY_ASPECTRATIO_PATH, path) ||
-				leaf in ("autorange", "cauto", "autocolorscale")) && return true
+				leaf in ("cauto", "autocolorscale")) && return true
 			continue
 		end
 		parent = _plotly_path_parent(path)
@@ -6861,7 +7101,7 @@ const _PLOTLY_TRACE_REFRESH_PATHS = (
 	"autobiny",
 )
 # Trace attributes whose editType includes `clearAxisTypes` in plotly.js
-# 2.35.2 (PlotSchema, any trace type).
+# (PlotSchema, any trace type).
 const _PLOTLY_CLEAR_AXIS_TYPE_ROOTS = (
 	"a", "a0", "atype", "b", "b0", "btype", "dimensions", "imag", "median",
 	"name", "orientation", "q1", "q3", "r", "r0", "real", "scene", "theta",
@@ -6905,6 +7145,8 @@ function _trace_delta_has_renderer_side_effects(
 		root in _PLOTLY_CLEAR_AXIS_TYPE_ROOTS &&
 			_layout_has_explicit_axis_type(layout_fields) &&
 			return true
+		occursin(_PLOTLY_TICKVALS_PATH, path) &&
+			_plotly_tickvals_overruled(fields, _plotly_path_parent(path)) && return true
 		# Removing an attribute does not undo the edit an earlier call implied
 		# (autocontour/zauto/cauto/autocolorscale/tickmode): send the model.
 		if value === nothing
@@ -7019,8 +7261,9 @@ function _incremental_renderer_side_effects(
 	deltas_by_trace::IdDict{AbstractTrace,Dict{String,Any}},
 	layout::AbstractLayout,
 	layout_delta::AbstractDict,
+	data,
 )
-	_layout_delta_has_renderer_side_effects(layout, layout_delta) &&
+	_layout_delta_has_renderer_side_effects(layout, layout_delta, data) &&
 		return true
 	layout_fields = layout isa Layout ? layout.fields : nothing
 	for (original, deltas) in deltas_by_trace
@@ -7125,19 +7368,17 @@ function _prepare_react_values(p::Plot, data, layout)
 	layout_type = fieldtype(typeof(p), :layout)
 	# Mutable struct assignment converts to the declared field type. Perform
 	# both conversions before rendering so commit cannot fail halfway through.
-	# A trace or layout of another type than the figure holds (a
-	# `Layout(IdDict(...))`) is an ArgumentError, not a MethodError from
-	# `convert` (invariant 4).
+	# A trace or layout of a type the figure cannot hold is an ArgumentError, not
+	# a MethodError from `convert` (invariant 4).
 	trace_type = eltype(data_type)
 	for (position, trace) in enumerate(data)
-		trace isa trace_type || throw(ArgumentError(
+		trace isa trace_type || (trace isa GenericTrace && trace_type <: GenericTrace) || throw(ArgumentError(
 			"react!: trace $(position) is a $(typeof(trace)); this figure holds " *
 			"$(trace_type) traces.",
 		))
 	end
-	layout isa layout_type || throw(ArgumentError(
-		"react!: the layout is a $(typeof(layout)); this figure holds a $(layout_type) " *
-		"(as `Layout(...)` builds).",
+	layout isa layout_type || (layout isa Layout && layout_type <: Layout) || throw(ArgumentError(
+		"react!: the layout is a $(typeof(layout)); this figure holds a $(layout_type).",
 	))
 	return convert(data_type, data), convert(layout_type, layout)
 end
@@ -7596,6 +7837,8 @@ function _settled_commit_copy(p::Plot, data, layout)
 	memo = IdDict{Any,Any}()
 	_share_untouched_template!(memo, layout, (), (;))
 	settled = Plot(copy(data), _clone_layout_for_mutation(layout, memo), p.frames; config = p.config)
+	view = _scat_legend_seen(p)
+	view === nothing || (_SCAT_LEGEND_VIEW[settled] = view)
 	return _fin_run!(settled, data, nothing, true) ? settled : nothing
 end
 
@@ -7630,6 +7873,7 @@ function _prepare_relayout_transaction(
 	_share_untouched_template!(memo, p.layout, args, kwargs)
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	staged_traces = IdDict{AbstractTrace,AbstractTrace}()
 	prepared_args, prepared_kwargs =
 		_prepare_relayout_inputs(
@@ -7689,6 +7933,7 @@ function _prepare_relayout_transaction(
 			deltas_by_trace,
 			staged_layout,
 			layout_delta,
+			p.data,
 		)
 		if side_effect_refresh
 			_plotlyjs_refresh_script(
@@ -7808,6 +8053,7 @@ function _prepare_restyle_transaction(
 			deltas_by_trace,
 			candidate_layout,
 			layout_delta,
+			p.data,
 		)
 		if side_effect_refresh
 			_plotlyjs_refresh_script(
@@ -7847,6 +8093,7 @@ function _prepare_update_transaction(
 	memo = IdDict{Any,Any}()
 	setter_origins = IdDict{Any,Nothing}()
 	staged_layout = _clone_layout_for_mutation(p.layout, memo)
+	staged_layout isa Layout && _move_retired_maps!(staged_layout)
 	_, prepared_layout = _prepare_relayout_inputs(
 		(),
 		layout.fields,
@@ -7923,6 +8170,7 @@ function _prepare_update_transaction(
 			deltas_by_trace,
 			staged_layout,
 			layout_delta,
+			p.data,
 		)
 		side_effect_refresh ?
 		_plotlyjs_refresh_script(
@@ -7971,7 +8219,7 @@ function _prepare_purge_transaction(sp::SyncPlot, p::Plot)
 	# the window stays a valid plot whose state equals the Julia model. Frames
 	# are re-added without autoplay; purging never starts an animation.
 	purged_model = Plot(
-		GenericTrace{Dict{Symbol,Any}}[],
+		GenericTrace[],
 		staged_layout,
 		p.frames,
 		p.divid,
@@ -8030,13 +8278,28 @@ function PlotlyBase.react!(sp::SyncPlot, data::AbstractVector{<:AbstractTrace}, 
 	return _syncplot_transaction!(sp, prepare)
 end
 
+# The data and layout of model `p` as a window draws them: settled like those
+# of every commit. A figure built or edited by hand may hold a title given as a
+# string, which plotly.js 4 does not read.
+function _settled_model_values(p::Plot)
+	settled = _settled_commit_copy(p, p.data, p.layout)
+	return settled === nothing ? (p.data, p.layout) : (settled.data, settled.layout)
+end
+
+function _publish_model_values!(p::Plot, data, layout)
+	setfield!(p, :data, data)
+	setfield!(p, :layout, layout)
+	return p
+end
+
 function PlotlyBase.react!(sp::SyncPlot, p::Plot; kwargs...)
 	_compat_reject_keywords("react!", kwargs)
 	prepare = function (target, current)
+		data, layout = _settled_model_values(p)
 		script = _plotlyjs_refresh_script(
 			target,
-			p.data,
-			p.layout;
+			data,
+			layout;
 			model = p,
 			rebuild = true,
 			autoplay = _syncplot_replacement_autoplay(target),
@@ -8076,6 +8339,7 @@ function PlotlyBase.react!(sp::SyncPlot, p::Plot; kwargs...)
 					))
 				end
 			end
+			_publish_model_values!(p, data, layout)
 			setfield!(target, :plot, p)
 			return target
 		end
@@ -8294,6 +8558,21 @@ function _prepare_full_model_mutation_transaction(
 		staged_config,
 	)
 	mutation(candidate)
+	# The layout updaters settle the figure of a window, as `relayout!` does.
+	# Settling can write the traces their staging shares (a colorbar moves), so
+	# the call is then staged on the whole model.
+	if sp !== nothing && mutation_scope !== nothing &&
+			get(mutation_scope, :data_untouched, false) === true &&
+			_settled_commit_copy(p, candidate.data, candidate.layout) !== nothing
+		return _prepare_full_model_mutation_transaction(
+			sp,
+			p,
+			_erased_mutation(current -> (mutation(current); _finalize_figure!(current); nothing)),
+			commit_callback,
+			nothing,
+			preserve_layout_vector,
+		)
+	end
 	affected_roots =
 		_full_model_mutation_affected_roots(
 			p,
@@ -8651,6 +8930,7 @@ function _prepare_full_model_mutation_transaction(
 				IdDict{AbstractTrace,Dict{String,Any}}(),
 				candidate.layout,
 				delta,
+				p.data,
 			) &&
 			(layout_delta = delta)
 	end
@@ -9070,6 +9350,7 @@ function _finish_high_level_plot_fast_transaction(
 		_layout_delta_has_renderer_side_effects(
 			context.staged_layout,
 			layout_delta,
+			candidate.data,
 		)
 	script = if sp === nothing
 		nothing
@@ -9153,68 +9434,6 @@ function _prepare_high_level_plot_mutation_transaction(
 	end
 end
 
-function _prepare_structural_data_mutation_transaction(
-	sp::Union{Nothing,SyncPlot},
-	p::Plot,
-	mutation,
-)
-	# Membership and ordering operations do not mutate trace/layout graphs.
-	# Stage only the data container so existing and newly supplied trace roots
-	# retain their exact public identities.
-	staged_data = copy(p.data)
-	candidate = Plot(
-		staged_data,
-		p.layout,
-		p.frames,
-		p.divid,
-		p.config,
-	)
-	mutation(candidate)
-
-	committed_data = candidate.data
-	data_unchanged =
-		_data_roots_unchanged(committed_data, p.data)
-	preserve_data_identity =
-		!data_unchanged &&
-		candidate.data === staged_data &&
-		p.data isa Vector
-	if data_unchanged
-		nothing
-	elseif preserve_data_identity
-		# Reserve growth before the renderer effect. The post-render commit can
-		# then resize/copy without failing from an allocation.
-		sizehint!(p.data, length(committed_data))
-	else
-		data_type = fieldtype(typeof(p), :data)
-		committed_data = convert(data_type, committed_data)
-	end
-
-	script = sp === nothing ?
-		nothing :
-		_plotlyjs_refresh_script(
-			sp,
-			candidate.data,
-			candidate.layout;
-			model = candidate,
-		)
-	commit = () -> begin
-		if data_unchanged
-			nothing
-		elseif preserve_data_identity
-			resize!(p.data, length(committed_data))
-			copyto!(p.data, committed_data)
-		else
-			setfield!(p, :data, committed_data)
-		end
-		return p
-	end
-	return (
-		script = script,
-		operation = "react",
-		commit = commit,
-	)
-end
-
 function _mutate_and_refresh_syncplot!(
 	mutation,
 	sp::SyncPlot;
@@ -9232,20 +9451,6 @@ function _mutate_and_refresh_syncplot!(
 			commit_callback,
 			mutation_scope,
 			preserve_layout_vector,
-		)
-	_syncplot_transaction!(sp, prepare)
-	return sp
-end
-
-function _mutate_structural_data_and_refresh_syncplot!(
-	mutation,
-	sp::SyncPlot,
-)
-	prepare = (target, current) ->
-		_prepare_structural_data_mutation_transaction(
-			target,
-			current,
-			mutation,
 		)
 	_syncplot_transaction!(sp, prepare)
 	return sp
@@ -9392,32 +9597,6 @@ function _transactional_high_level_model_mutation!(
 	)
 end
 
-function _transactional_structural_plot_mutation!(
-	mutation,
-	p::Plot,
-)
-	prepare = (target, current) ->
-		_prepare_structural_data_mutation_transaction(
-			target,
-			current,
-			mutation,
-		)
-	local_mutation = () -> begin
-		prepared = _prepare_structural_data_mutation_transaction(
-			nothing,
-			p,
-			mutation,
-		)
-		prepared.commit()
-		return p
-	end
-	return _transactional_model_plot_mutation!(
-		p;
-		prepare = prepare,
-		local_mutation = local_mutation,
-	)
-end
-
 _trace_mutation_scope(indices) = (
 	trace_indices = collect(indices),
 	layout = false,
@@ -9464,15 +9643,17 @@ end
 
 function PlotlyBase.movetraces!(sp::SyncPlot, to_end::Int...; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_movetraces!(current, to_end...)
+		_finalize_figure!(current)
 	end
 end
 
 function PlotlyBase.movetraces!(sp::SyncPlot, src::AbstractVector{Int}, dest::AbstractVector{Int}; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _mutate_structural_data_and_refresh_syncplot!(sp) do current
+	return _mutate_and_refresh_syncplot!(sp) do current
 		_do_movetraces!(current, src, dest)
+		_finalize_figure!(current)
 	end
 end
 
@@ -9630,9 +9811,17 @@ function _prepare_trace_splice_fast_transaction(
 		nothing
 	else
 		method = prepend ? "prependTraces" : "extendTraces"
+		# A refresh sends large arrays encoded (`_export_typed_arrays`), and
+		# plotly.js extends decoded arrays only.
 		_plotlyjs_delta_script(
 			sp,
 			[
+				"  for (const i of $(_json_js(indices .- 1))) {",
+				"    for (const key of $(_json_js(collect(keys(inserts))))) {",
+				"      const held = div.data[i][key];",
+				"      if (held && held.bdata !== undefined) div.data[i][key] = Array.from(div._fullData[i][key]);",
+				"    }",
+				"  }",
 				"  await Plotly.$method(div, $(_json_js(inserts)), " *
 				"$(_json_js(indices .- 1)), $(_json_js(limits)));",
 			],
@@ -9907,30 +10096,11 @@ function PlotlyBase.update_polars!(sp::SyncPlot, args...; kwargs...)
 	end
 end
 
-function PlotlyBase.update_mapboxes!(
-	sp::SyncPlot,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	kwargs...,
-)
-	# `row`/`col`/`secondary_y`/`inset`/`show` would become layout attributes (Y31).
-	_verb_reject_cell_keywords("update_mapboxes!", kwargs)
-	return _mutate_and_refresh_syncplot!(
-		sp;
-		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
-	) do current
-		_update_mapboxes_preserving_aliases!(
-			current.layout,
-			with;
-			kwargs...,
-		)
-	end
-end
-
 function _shallow_clone_modern_map_container(value)
 	if value isa _BuiltinPlotlyAttribute &&
-		(value.fields isa Dict || value.fields isa IdDict)
+		value.fields isa _BuiltinMutationDict
 		return typeof(value)(copy(value.fields))
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		return copy(value)
 	end
 	return value
@@ -9954,9 +10124,9 @@ end
 
 function _modern_map_builtin_storage(value)
 	if value isa _BuiltinPlotlyAttribute &&
-		(value.fields isa Dict || value.fields isa IdDict)
+		value.fields isa _BuiltinMutationDict
 		return value.fields
-	elseif value isa Dict || value isa IdDict
+	elseif value isa _BuiltinMutationDict
 		return value
 	end
 	return nothing
@@ -10027,15 +10197,6 @@ function _stage_modern_map_layout_update(
 	protect_domain::Bool = false,
 )
 	update = _combined_map_update(with, kwargs)
-	if target_key === nothing
-		_require_valid_map_update(layout, update)
-	else
-		current = get(layout.fields, target_key, attr())
-		probe = Layout()
-		probe.fields[:map] = current
-		_require_valid_map_update(probe, update)
-	end
-
 	staged_fields = copy(layout.fields)
 	staged_layout = typeof(layout)(staged_fields)
 	# Layout's public constructor may merge defaults. Publish the exact shallow
@@ -10046,6 +10207,15 @@ function _stage_modern_map_layout_update(
 		:subplots,
 		getfield(layout, :subplots),
 	)
+	_move_retired_maps!(staged_layout)
+	if target_key === nothing
+		_require_valid_map_update(staged_layout, update)
+	else
+		current = get(staged_fields, target_key, attr())
+		probe = Layout()
+		probe.fields[:map] = current
+		_require_valid_map_update(probe, update)
+	end
 
 	memo = IdDict{Any,Any}(
 		layout => staged_layout,
@@ -10053,10 +10223,10 @@ function _stage_modern_map_layout_update(
 	)
 	staged_roots = IdDict{Any,Any}()
 	staged_nested = IdDict{Any,Any}()
-	targets = _modern_map_update_keys(layout, target_key)
+	targets = _modern_map_update_keys(staged_layout, target_key)
 	for key in targets
-		haskey(layout.fields, key) || continue
-		original = layout.fields[key]
+		haskey(staged_fields, key) || continue
+		original = staged_fields[key]
 		staged = get(
 			staged_roots,
 			original,
@@ -10147,7 +10317,7 @@ function _modern_map_graph_contains_identity(
 			end
 			# Third-party dictionaries can keep public alias-bearing metadata
 			# outside their key/value iteration.
-			if value isa Dict || value isa IdDict
+			if value isa _BuiltinMutationDict
 				return false
 			end
 		elseif value isa AbstractArray
@@ -10325,6 +10495,7 @@ function _apply_modern_map_update_for_transaction!(
 	end
 
 	update = _combined_map_update(with, kwargs)
+	_move_retired_maps!(layout)
 	current = get(layout.fields, target_key, attr())
 	probe = Layout()
 	probe.fields[:map] = current
@@ -10408,7 +10579,7 @@ function _prepare_modern_map_layout_transaction(
 	end
 	side_effect_refresh =
 		sp !== nothing &&
-		_layout_delta_has_renderer_side_effects(staged_layout, layout_delta)
+		_layout_delta_has_renderer_side_effects(staged_layout, layout_delta, p.data)
 	script = if sp === nothing
 		nothing
 	elseif side_effect_refresh
@@ -10604,15 +10775,16 @@ PlotlyBase.fork(p::_RefreshablePlot) = _clone_refreshable_plot(p)
 # model (`sp.plot.data[1][:y] = …`, `sp.plot.layout[:title] = …`) reach the
 # renderer. The model is not changed.
 function _prepare_redraw_transaction(target::SyncPlot, current::Plot)
+	data, layout = _settled_model_values(current)
 	script = _plotlyjs_refresh_script(
 		target,
-		current.data,
-		current.layout;
+		data,
+		layout;
 		model = current,
 		rebuild = true,
 		autoplay = false,
 	)
-	return (script = script, operation = "redraw", commit = () -> current)
+	return (script = script, operation = "redraw", commit = () -> _publish_model_values!(current, data, layout))
 end
 
 function PlotlyBase.redraw!(p::_RefreshablePlot; kwargs...)
@@ -10734,10 +10906,10 @@ function PlotlyBase.restyle!(
 	return _transactional_plot_mutation!(p, prepare, local_mutation)
 end
 
-# addtraces!/deletetraces! change what the layout must hold (a colorbar's
-# room, an axis' autorange bounds): the figure is settled in the same
+# addtraces!/deletetraces!/movetraces! change what the layout must hold (a colorbar's
+# room and place, an axis' autorange bounds): the figure is settled in the same
 # transaction (invariant 1, errors-inputs-r2-09: `json(fig)` kept the deleted
-# heatmap's margin while `savefig` dropped it). movetraces! changes neither.
+# heatmap's margin while `savefig` dropped it).
 function PlotlyBase.addtraces!(p::_RefreshablePlot, traces::AbstractTrace...; kwargs...)
 	_compat_reject_keywords("addtraces!", kwargs)
 	return _transactional_full_plot_mutation!(p) do current
@@ -10771,8 +10943,9 @@ end
 
 function PlotlyBase.movetraces!(p::_RefreshablePlot, to_end::Int...; kwargs...)
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	return _transactional_full_plot_mutation!(p) do current
 		_do_movetraces!(current, to_end...)
+		_finalize_figure!(current)
 	end
 end
 
@@ -10783,8 +10956,9 @@ function PlotlyBase.movetraces!(
 	kwargs...,
 )
 	_compat_reject_keywords("movetraces!", kwargs)
-	return _transactional_structural_plot_mutation!(p) do current
+	return _transactional_full_plot_mutation!(p) do current
 		_do_movetraces!(current, src, dest)
+		_finalize_figure!(current)
 	end
 end
 
@@ -11033,25 +11207,6 @@ function PlotlyBase.update_geos!(
 	end
 end
 
-function PlotlyBase.update_mapboxes!(
-	p::_RefreshablePlot,
-	with::PlotlyBase.PlotlyAttribute = attr();
-	kwargs...,
-)
-	# `row`/`col`/`secondary_y`/`inset`/`show` would become layout attributes (Y31).
-	_verb_reject_cell_keywords("update_mapboxes!", kwargs)
-	return _transactional_full_plot_mutation!(
-		p;
-		mutation_scope = _LAYOUT_ONLY_MUTATION_SCOPE,
-	) do current
-		_update_mapboxes_preserving_aliases!(
-			current.layout,
-			with;
-			kwargs...,
-		)
-	end
-end
-
 function update_maps!(
 	p::_RefreshablePlot,
 	with::PlotlyBase.PlotlyAttribute = attr();
@@ -11062,6 +11217,21 @@ function update_maps!(
 		with,
 		kwargs,
 	)
+end
+
+"""
+	update_mapboxes!(fig, with=attr(); kwargs...)
+
+Deprecated name of [`update_maps!`](@ref), with the same arguments. plotly.js 4
+has no `layout.mapbox`; the `mapbox` functions and cells draw `layout.map`.
+"""
+PlotlyBase.update_mapboxes!
+
+for T in (:_RefreshablePlot, :SyncPlot, :SubplotFigure)
+	@eval function PlotlyBase.update_mapboxes!(fig::$T, with::PlotlyBase.PlotlyAttribute = attr(); kwargs...)
+		Base.depwarn("`update_mapboxes!` is deprecated, use `update_maps!` instead.", :update_mapboxes!)
+		return update_maps!(fig, with; kwargs...)
+	end
 end
 
 function PlotlyBase.update_scenes!(
@@ -11515,265 +11685,7 @@ end
 
 const _EXPORT_STATE = _ExportState()
 
-const _MATHJAX_CDN_URL =
-	"https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.9/MathJax.js?config=TeX-AMS-MML_SVG"
-const _MATHJAX_SVG_FONT_ENV_VAR = "PLOTLYSUPPLY_MATHJAX_SVG_FONT"
-const _MATHJAX_SVG_FONT_DEFAULT = "Latin-Modern"
-
-# The MathJax SVG font in effect now: `set_default_mathtext!(; font)`, else the
-# PLOTLYSUPPLY_MATHJAX_SVG_FONT environment variable, else Latin-Modern. It is
-# read on every export and live-window update, never cached, so a change takes
-# effect immediately (`_ensure_export_window_locked!`,
-# `_ensure_renderer_mathjax_current!`).
-function _mathjax_svg_font()
-	configured = _MATHTEXT_SETTINGS[].font
-	isempty(configured) || return configured
-	font = strip(get(ENV, _MATHJAX_SVG_FONT_ENV_VAR, ""))
-	isempty(font) && return _MATHJAX_SVG_FONT_DEFAULT
-	canonical = _mathjax_font_name(font)
-	canonical === nothing && throw(ArgumentError(
-		"mathtext: invalid $(_MATHJAX_SVG_FONT_ENV_VAR) value $(repr(String(font))): expected " *
-		"one of the MathJax SVG fonts $(join(_MATHJAX_SVG_FONTS, ", ")).",
-	))
-	return canonical
-end
-
-# The MathJax configuration a page is built with. Pages that typeset labels
-# (export window, live SyncPlot window, HTML export) are rebuilt when it changes.
-_mathjax_page_config() = (
-	font = _mathjax_svg_font(),
-	inherit_text_font = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-
-function _validated_mathjax_font(font::AbstractString)
-	canonical = _mathjax_font_name(font)
-	canonical === nothing && throw(ArgumentError(
-		"invalid MathJax SVG font name $(repr(font)): expected one of " *
-		"$(join(_MATHJAX_SVG_FONTS, ", ")).",
-	))
-	return canonical
-end
-
-# Page-level MathJax 2.7 extensions, installed by every page PlotlySupply builds
-# (`__INHERIT__` is replaced by `null`, `true` or `false`, the
-# `set_default_mathtext!(; inherit_text_font)` setting, and `__FONT__` by the
-# JSON string of the canonical SVG font name).
-#
-# 1. Explicit text metrics. MathJax draws characters it has no glyph for (CJK,
-#    and with `mtextFontInherit` every `\text{…}` run) as SVG <text> that
-#    inherits its font from where MathJax measured it. plotly.js typesets in a
-#    temporary <div> sized to the label, then moves the SVG into the figure
-#    (and toImage serializes it), where that inheritance is lost: the text came
-#    out at the page default size, overlapping or tiny (verified by export).
-#    Each <text> therefore carries the measured `font-size` (and, when
-#    inheriting, family/weight/style) as attributes. Double quotes in font
-#    lists become single quotes: plotly's SVG serializer decodes entities and
-#    would otherwise break the attribute (export failed with "[object Event]").
-# 2. Label font. The label plotly.js is typesetting is looked up (the hidden
-#    source <text>, same TeX after plotly's own `<`/`>` rewrite; a label
-#    without a math group yet is preferred). Its text runs are drawn in its
-#    own font (MathJax `mtextFontInherit`) when the setting says so or, with
-#    the setting `null`, when the figure's style sets a text font family
-#    (`layout.meta.plotlysupply.style.font_family`: every journal preset and
-#    `:publication`), so a label's text parts have the face and size of its
-#    plain text (L9). plotly.js gives its temporary <div> only the label's
-#    font size, so when inheriting the label's family/weight/style are set on
-#    the <div> before MathJax measures it: MathJax then matches the math's
-#    x-height to that font.
-# 3. Calligraphic letters in Latin-Modern. MathJax 2.7.9's Latin-Modern font
-#    data has no calligraphic font: its `-tex-caligraphic` variant (`\mathcal`,
-#    `\cal`) lists the roman Main font, so `\mathcal{E}` came out as an upright
-#    roman E (verified by export: glyph LATINMODERNMAIN-45). The Latin Modern
-#    Math script alphabet (U+1D49C…, MathJax's LatinModernMathJax_Script) is
-#    drawn from the Computer Modern calligraphic design (cmsy), the letters
-#    LaTeX's `\mathcal` prints, so the calligraphic variants are pointed at the
-#    font data's own `script`/`bold-script` variants (same font, offsets and
-#    letter-like-symbol remaps). The patch runs when the font data has loaded,
-#    before anything is typeset. Other fonts have a calligraphic font
-#    (TeX: MathJax_Caligraphic) and are left alone.
-# 4. Script sizes. MathJax 2 never draws a script below `scriptminsize`
-#    (8 px): at journal sizes (8 pt labels, 7.5 px subscripts) the scripts
-#    came out as large as their base. The minimum is lifted, so scripts are
-#    0.71 (and 0.5) of their base at every size, as in TeX.
-const _MATHJAX_PAGE_EXTENSIONS_JS = raw"""
-(function () {
-  var INHERIT = __INHERIT__;
-  var FONT = __FONT__;
-  var current = INHERIT === true;
-  if (FONT === "Latin-Modern") {
-    var patchCaligraphic = function () {
-      var data = MathJax.OutputJax.SVG.FONTDATA;
-      var variants = data && data.VARIANT;
-      if (!variants || !variants["script"] || !variants["bold-script"]) {
-        throw new Error("PlotlySupply: the Latin-Modern font data has no script variant");
-      }
-      variants["-tex-caligraphic"] = variants["script"];
-      variants["-tex-caligraphic-bold"] = variants["bold-script"];
-    };
-    MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
-      var SVG = MathJax.OutputJax.SVG;
-      if (SVG.FONTDATA && SVG.FONTDATA.VARIANT) {
-        patchCaligraphic();
-      } else {
-        MathJax.Hub.Register.LoadHook(SVG.fontDir + "/fontdata.js", patchCaligraphic);
-      }
-    });
-  }
-  var MATH = /([^$]*)([$]+[^$]*[$]+)([^$]*)/;
-  var LT = /(<|&lt;|&#60;)/g, GT = /(>|&gt;|&#62;)/g;
-  var sourceLabel = function (div) {
-    var tex = div.textContent, fallback = null;
-    var nodes = document.querySelectorAll('text[data-math="N"]');
-    for (var i = 0; i < nodes.length; i++) {
-      var node = nodes[i];
-      if (node.style.display !== "none") continue;
-      var m = (node.getAttribute("data-unformatted") || "").match(MATH);
-      if (!m || m[2].replace(LT, "\\lt ").replace(GT, "\\gt ") !== tex) continue;
-      var group = (node.getAttribute("class") || "text").split(" ")[0] + "-math-group";
-      var typeset = false;
-      for (var c = node.parentNode ? node.parentNode.firstChild : null; c; c = c.nextSibling) {
-        if (c.classList && c.classList.contains(group)) { typeset = true; break; }
-      }
-      if (!typeset) return node;
-      if (fallback === null) fallback = node;
-    }
-    return fallback;
-  };
-  var styleFamily = function (label) {
-    var gd = label && label.closest ? label.closest(".js-plotly-plot") : null;
-    var meta = gd && gd.layout && gd.layout.meta;
-    var own = meta && meta.plotlysupply;
-    var style = own && own.style;
-    var family = style && style.font_family;
-    return typeof family === "string" && family.replace(/\s+/g, "") !== "";
-  };
-  var typesetLabel = MathJax.Hub.Typeset;
-  MathJax.Hub.Typeset = function (element) {
-    if (element && element.nodeType === 1 && /^math-output-/.test(element.id || "")) {
-      var label = sourceLabel(element);
-      current = INHERIT !== null ? INHERIT : (label !== null && styleFamily(label));
-      var output = MathJax.OutputJax.SVG;
-      if (output && output.config) output.config.mtextFontInherit = current;
-      if (current && label !== null) {
-        element.style.fontFamily = label.style.fontFamily;
-        element.style.fontWeight = label.style.fontWeight;
-        element.style.fontStyle = label.style.fontStyle;
-      }
-    }
-    return typesetLabel.apply(this, arguments);
-  };
-  MathJax.Hub.Register.StartupHook("SVG Jax Ready", function () {
-    var MML = MathJax.ElementJax.mml;
-    MML.math.prototype.defaults.scriptminsize = "0px";
-    MML.mstyle.prototype.defaults.scriptminsize = "0px";
-    var SVG = MathJax.OutputJax.SVG, TEXT = SVG.BBOX.TEXT, init = TEXT.prototype.Init;
-    TEXT.Augment({
-      Init: function (scale, text, def) {
-        def = def || {};
-        var host = SVG.textSVG;
-        if (host && host.isConnected) {
-          var cs = window.getComputedStyle(host);
-          if (!def["font-size"] && cs.fontSize) def["font-size"] = cs.fontSize;
-          if (current) {
-            if (!def["font-family"] && cs.fontFamily) def["font-family"] = cs.fontFamily.replace(/"/g, "'");
-            if (!def["font-weight"] && cs.fontWeight) def["font-weight"] = cs.fontWeight;
-            if (!def["font-style"] && cs.fontStyle) def["font-style"] = cs.fontStyle;
-          }
-        }
-        return init.call(this, scale, text, def);
-      }
-    });
-  });
-})();
-"""
-
-function _mathjax_config_script(
-	font::AbstractString = _mathjax_svg_font();
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-	name = _validated_mathjax_font(font)
-	extensions = replace(
-		_MATHJAX_PAGE_EXTENSIONS_JS,
-		"__INHERIT__" => inherit_text_font === nothing ? "null" : inherit_text_font ? "true" : "false",
-		"__FONT__" => _json_js(name),
-	)
-	return "  <script type=\"text/x-mathjax-config\">\n" *
-		"    MathJax.Hub.Config({SVG: {font: \"$(name)\"}});\n" *
-		extensions *
-		"  </script>"
-end
-
-# MathJax configuration plus the pinned MathJax 2.7.9 loader, as synchronous
-# tags: plotly.js checks `window.MathJax` when it draws text, so MathJax must
-# be parsed before the first render. Used by the standalone HTML export; the
-# export window and live pages load MathJax on demand
-# (`_mathjax_lazy_loader_script`).
-function _mathjax_head_html(
-	font::AbstractString = _mathjax_svg_font();
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
-	return _mathjax_config_script(font; inherit_text_font = inherit_text_font) *
-		"\n  <script src=\"$(_MATHJAX_CDN_URL)\"></script>"
-end
-
-# The export window loads MathJax only when a figure with math is drawn
-# (`await window.__plotlysupplyLoadMathJax()` before `Plotly.newPlot`), so a
-# figure without math never waits on the CDN: a synchronous loader made the
-# first export of any figure wait for the CDN connection, about 70 s where a
-# firewall drops the packets (exp-07). The promise settles once MathJax has
-# finished starting up (its configuration above applied), or at once with
-# `false` when the script cannot be loaded; the figure is then drawn without
-# typeset math, as with the synchronous loader offline. A failed load is
-# forgotten (its <script> removed), so the next figure with math loads
-# MathJax again: one failed load used to leave every later export of the
-# window without math. Live pages load MathJax the same way
-# (`_syncplot_html`); their updates pass a budget (ms): the promise then
-# settles with `false` once the load has run that long, without stopping it,
-# so updates while the CDN hangs do not each wait the whole budget.
-function _mathjax_lazy_loader_script()
-	return """
-  <script>
-    window.__plotlysupplyLoadMathJax = (function () {
-      var pending = null, loaded = false, started = 0;
-      return function (budget) {
-        if (!pending) {
-          started = Date.now();
-          pending = new Promise(function (resolve) {
-            var script = document.createElement('script');
-            var failed = function () {
-              if (script.parentNode) script.parentNode.removeChild(script);
-              pending = null;
-              resolve(false);
-            };
-            script.src = $(_json_js(_MATHJAX_CDN_URL));
-            script.onload = function () {
-              var hub = window.MathJax && window.MathJax.Hub;
-              if (hub && hub.Register) {
-                hub.Register.StartupHook('End', function () { loaded = true; resolve(true); });
-              } else {
-                failed();
-              }
-            };
-            script.onerror = failed;
-            document.head.appendChild(script);
-          });
-        }
-        if (budget === undefined || loaded) return pending;
-        var left = started + budget - Date.now();
-        if (left <= 0) return Promise.resolve(false);
-        return Promise.race([pending, new Promise(function (resolve) {
-          setTimeout(function () { resolve(false); }, left);
-        })]);
-      };
-    })();
-  </script>"""
-end
-
-function _export_window_html(
-	divid::String;
-	font::AbstractString = _mathjax_svg_font(),
-	inherit_text_font::Union{Nothing,Bool} = _MATHTEXT_SETTINGS[].inherit_text_font,
-)
+function _export_window_html(divid::String)
 	plotlyjs_uri = _plotlyjs_render_asset_uri()
 	match(r"^[A-Za-z0-9_-]+$", divid) === nothing && throw(ArgumentError(
 		"export window div id must contain only letters, digits, '_' and '-'; got $(repr(divid))",
@@ -11788,10 +11700,9 @@ function _export_window_html(
     html, body, #$divid { margin:0; padding:0; width:100%; height:100%; overflow:hidden; }
     @media print {
       /* printToPDF scales the page content down to fit the widest box in the
-         page. MathJax leaves a hidden measuring div (about 300 px wide) in the
-         body, which shrank every narrower PDF/EPS page drawn after it. Every
-         body child but the figure takes no room in print; it is clipped, not
-         removed (the figure's math refers to glyph definitions inside it). */
+         page. plotly.js keeps hidden measuring elements in the body. Every body
+         child but the figure takes no room in print; it is clipped, not
+         removed. */
       body > :not(#$divid) {
         position: absolute !important; left: 0 !important; top: 0 !important;
         width: 0 !important; height: 0 !important;
@@ -11811,8 +11722,7 @@ function _export_window_html(
 <body>
   <div id="$divid"></div>
   <script src="$plotlyjs_uri" charset="utf-8"></script>
-$(_mathjax_config_script(font; inherit_text_font = inherit_text_font))
-$(_mathjax_lazy_loader_script())
+$(_mathjax_loader_html())
 </body>
 </html>
 """
@@ -12072,11 +11982,7 @@ function _ensure_export_window_locked!(
 	tmpfile = joinpath(tempdir, "index.html")
 	win = nothing
 	try
-		write(tmpfile, _export_window_html(
-			divid;
-			font = font,
-			inherit_text_font = mathjax.inherit_text_font,
-		))
+		write(tmpfile, _export_window_html(divid))
 		file_uri = _file_uri(tmpfile)
 		win = _ec_native(() -> Base.invokelatest(() -> ec.Window(
 			app,

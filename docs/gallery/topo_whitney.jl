@@ -40,14 +40,16 @@ fig = with_style(:ieee) do
 		if k == 2                                      # the normal of face 012
 			plot_quiver3d!(sf, [0.36], [0.33], [0.0], [0.0], [0.0], [0.25]; row = 1, col = k, style = :arrow,
 				color = dark, linewidth = 3, headsize = 0.25)
-			annotate!(sf, 0.40, 0.36, 0.30, "\$\\mathbf{n}\$"; row = 1, col = k, showarrow = false, xshift = 8)
+			annotate!(sf, 0.40, 0.36, 0.30, "\$\\mathbf{n}\$"; row = 1, col = k, showarrow = false, xshift = 9)
 		end
 		plot_scatter3d!(sf, V[:, 1], V[:, 2], V[:, 3]; row = 1, col = k, mode = "markers", marker_symbol = "circle", marker_size = 4, color = dark,
 			showlegend = false)
-		foreach(v -> annotate!(sf, V[v, 1], V[v, 2], V[v, 3], string(v - 1); row = 1, col = k, showarrow = false, xshift = -9, yshift = 7), 1:4)
+		for (v, (xshift, yshift)) in enumerate(((-10, 0), (0, -13), (11, 2), (0, 13)))      # labels outside the body
+			annotate!(sf, V[v, 1], V[v, 2], V[v, 3], string(v - 1); row = 1, col = k, showarrow = false, xshift, yshift)
+		end
 		scene!(sf; row = 1, col = k, aspectmode = "cube", showaxis = false, showgrid = false, showbackground = false,
 			showticklabels = false)
-		view!(sf; row = 1, col = k, elev = 19, azim = -60, projection = "orthographic")
+		view!(sf; row = 1, col = k, elev = 20, azim = -32, projection = "orthographic", zoom = 1.25)
 		title!(sf, name; row = 1, col = k)
 		annotate!(sf, 0.0, 0.02, caption; row = 1, col = k, coords = :axes, showarrow = false, anchor = :bottomleft,
 			color = color)

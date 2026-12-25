@@ -191,8 +191,7 @@ end
 
 Resolved drawing target of one figure cell (spec §2):
 
-- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:geo`, `:map`, `:mapbox` or
-  `:domain`.
+- `kind`: `:xy`, `:scene`, `:polar`, `:ternary`, `:smith`, `:geo`, `:map` or `:domain`.
 - `row`, `col`: the SubplotFigure cell (`0, 0` for a plain Plot/SyncPlot). For
   an inset these are the host cell.
 - `xkey`, `ykey`: layout axis keys (`:xaxis3`, `:yaxis3`); `:none` unless
@@ -220,9 +219,9 @@ const _CMN_CELL_KINDS = (
 	:scene,
 	:polar,
 	:ternary,
+	:smith,
 	:geo,
 	:map,
-	:mapbox,
 	:domain,
 )
 
@@ -275,7 +274,7 @@ function _cmn_plot_kind(p::Plot)
 	end
 	fields = p.layout.fields
 	(haskey(fields, :xaxis) || haskey(fields, :yaxis)) && return (:xy, :none)
-	for kind in (:scene, :polar, :ternary, :geo, :map, :mapbox)
+	for kind in (:scene, :polar, :ternary, :smith, :geo, :map)
 		haskey(fields, kind) && return (kind, kind)
 	end
 	return (:xy, :none)
@@ -932,8 +931,9 @@ function _cmn_log_ticks(lo::Float64, hi::Float64, subs::Vector{Float64}, base::F
 		"$(_CMN_MAX_LOG_DECADES) powers of $(base).",
 	))
 	# Relative slack for bounds that are themselves computed powers
-	# (`exp10(range)`), so an end tick is not lost to one ulp of rounding.
-	slack = 1e-9
+	# (`exp10(range)`) or `Float32` data (rounded by up to 6e-8), so an end tick
+	# is not lost to rounding; far less than a pixel.
+	slack = 1e-6
 	out = Float64[]
 	for k in kmin:kmax, s in subs
 		v = _cmn_log_tick_value(s, base, k)
@@ -995,14 +995,14 @@ function log_ticks(lo::Real, hi::Real; subs = (1,), base::Real = 10, kwargs...)
 end
 
 const _CMN_EXPONENT_FORMATS = ("none", "e", "E", "power", "SI", "B")
-# Tick directions: plotly.js 2.35.2 draws ticks "inside" or "outside" the
+# Tick directions: plotly.js draws ticks "inside" or "outside" the
 # axis line only (its `ticks` enumeration is ["outside", "inside", ""]; there
 # is no crossing "inout" tick). "none" removes the tick marks (`ticks = ""`).
 const _CMN_TICK_DIRECTIONS = ("inside", "outside", "none", "")
 # Minor tick length in px chosen by the 2.0 spec (F8): short enough to read
 # as minor next to Plotly's 5 px major ticks.
 const _CMN_MINOR_TICKLEN = 3
-# plotly.js 2.35 defaults `minor.ticklen` to 0.6 * (major `ticklen` || 5)
+# plotly.js defaults `minor.ticklen` to 0.6 * (major `ticklen` || 5)
 # (verified in the bundled plotly.min.js tick-defaults code); an explicit minor
 # length keeps that ratio when the major length is set (`ticklen` keyword).
 const _CMN_MINOR_TICKLEN_RATIO = 0.6
@@ -1414,6 +1414,9 @@ function _apply_ticks!(
 		max(1, ceil(Int, _cmn_decade_count(fig, key, who) / _CMN_DECADES_MAX_LABELS)) :
 		0
 
+	# Decade ticks the layout engine placed stay in its hands (they follow the
+	# range and the size) while the call only changes how ticks look.
+	managed = log_axis && preset === nothing && tickvals === nothing && _axes_log_tick_state(axis_entry) === :fitted
 	minor_fields = nothing
 	clear_minor_array = false
 	# Minor tick placement removed by `:auto` (and replaced by `:decades`).
@@ -1521,13 +1524,18 @@ function _apply_ticks!(
 	tickwidth > 0 && (fields[:tickwidth] = tickwidth)
 	ticklen > 0 && (fields[:ticklen] = ticklen)
 	minor_fields === nothing || (fields[:minor] = attr(minor_fields))
+	# On a log axis the state "automatic" is written out: a paper style labels the
+	# decades of an axis without a tick setting.
+	log_axis && preset === :auto && (fields[:tickmode] = "auto")
 
 	_cmn_merge_layout_key!(fig, key, fields; nested = (:minor,))
+	minor === nothing || _axes_log_fit_own_minor!(_cmn_layout(fig), key)
 	drop_auto_format && _cmn_delete_layout_fields!(fig, key, (:tickformat,))
 	if preset === :decades
 		_cmn_delete_layout_fields!(fig, key, (:tickvals, :ticktext))
 	elseif preset === :auto
-		_cmn_delete_layout_fields!(fig, key, (:tickmode, :tickvals, :ticktext, :tick0, :dtick))
+		_cmn_delete_layout_fields!(fig, key,
+			log_axis ? (:tickvals, :ticktext, :tick0, :dtick) : (:tickmode, :tickvals, :ticktext, :tick0, :dtick))
 	elseif tickvals !== nothing && ticktext === nothing
 		_cmn_delete_layout_fields!(fig, key, (:ticktext,))
 	end
@@ -1538,7 +1546,7 @@ function _apply_ticks!(
 			(:tickmode, :tickvals, :tick0, :dtick);
 			nested = :minor,
 		)
-	elseif clear_minor_array
+	elseif clear_minor_array && !managed
 		_cmn_delete_layout_fields!(
 			fig,
 			key,
@@ -1578,6 +1586,7 @@ function _apply_equal_aspect!(
 	if t.kind === :xy
 		_cmn_check_axis_key(t.xkey, who)
 		_cmn_check_axis_key(t.ykey, who)
+		_require_linkable_axes(fig, t, who)
 		_cmn_merge_layout_key!(
 			fig,
 			t.ykey,
@@ -1619,6 +1628,39 @@ function _apply_equal_aspect!(
 		"cells; this cell is :$(t.kind).",
 	))
 end
+
+# `a` with indices from 1, as the code that numbers its entries reads it (an `OffsetArray`).
+_one_based(a) = a isa AbstractArray && Base.has_offset_axes(a) ? a[map(r -> first(r):last(r), axes(a))...] : a
+
+# plotly.js links the scales of two axes of one type only and ignores the
+# request otherwise (constraints.js `linkableAxes`): the plot kept its shape.
+function _require_linkable_axes(fig, t::_CellTarget, who::AbstractString)
+	xtype, ytype = _aspect_axis_types(fig, t)
+	_linkable_axis_types(xtype, ytype) || throw(ArgumentError(
+		"$(who): equal aspect needs two axes of the same type (plotly.js links no others); " *
+		"the x axis is $(xtype), the y axis $(ytype).",
+	))
+	return nothing
+end
+
+function _aspect_axis_types(fig, t::_CellTarget)
+	return map((t.xkey, t.ykey)) do key
+		declared = _axis_type(fig, key)
+		declared == "-" || return declared
+		return _axes_has_nonnumeric_data(fig, key) ? "date or category" : "linear"
+	end
+end
+
+function _linkable_axis_types(xtype, ytype)
+	xtype == ytype && return true
+	texts = ("date", "category", "multicategory", "date or category")
+	return xtype in texts && ytype in texts && "date or category" in (xtype, ytype)
+end
+
+# Whether a call with the keyword `equalar` links the axes of cell `t`. `nothing`, the
+# default of the functions that draw with equal aspect, links axes of one type.
+_wants_equal_aspect(fig, t::_CellTarget, equalar::Union{Nothing, Bool}) =
+	equalar === nothing ? _linkable_axis_types(_aspect_axis_types(fig, t)...) : equalar
 
 # ---------------------------------------------------------------------------
 # F11: twin y axis on a plain figure
@@ -1785,24 +1827,13 @@ const _CMN_DEFAULT_MARKER_EDGE_WIDTH = 1.5
 
 const _CMN_MARKER_SYMBOLS = Ref{Union{Nothing, Set{String}}}(nothing)
 
-# platform-deps-r2-01: PlotlyBase's bundled plot schema is plotly.js 2.3.0's,
-# while PlotlySupply renders with plotly.js 2.35.2 (`_PLOTLYJS_VERSION`),
-# whose `marker.symbol` enumeration has these eight values more (read from
-# `Plotly.PlotSchema.get()` of the bundled 2.35.2: symbol_defs.js `arrow`
-# n = 53 and `arrow-wide` n = 54, with their open variants; no dot variants).
-const _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS = (
-	"arrow", "arrow-open", "arrow-wide", "arrow-wide-open", "53", "153", "54", "154",
-)
-
-# Every symbol name the bundled plotly.js accepts: PlotlyBase's schema plus
-# the symbols plotly.js added since (cached; building it twice concurrently
-# is harmless).
+# Every symbol name plotly.js accepts, from the schema PlotlyBase bundles
+# (cached; building it twice concurrently is harmless).
 function _cmn_marker_symbol_names()
 	names = _CMN_MARKER_SYMBOLS[]
 	names === nothing || return names
 	schema_values = PlotlyBase.get_plotschema().traces[:scatter][:attributes][:marker][:symbol][:values]
 	names = Set{String}(string(v) for v in schema_values)
-	union!(names, _CMN_PLOTLYJS_EXTRA_MARKER_SYMBOLS)
 	_CMN_MARKER_SYMBOLS[] = names
 	return names
 end
@@ -2020,7 +2051,7 @@ const _CMN_PATCH_MARKER_SIZE = 12
 	_proxy_trace(label; mode="lines", color="", dash="", linewidth=0, marker_symbol="", marker_size=0, marker_color="", marker_line_color="", marker_line_width=0, patch=false, legendgroup="", opacity=1, who)::GenericTrace
 
 Legend-only scatter trace (spec F15): `x = y = [nothing]`, `name =
-_label(label)`, `showlegend = true`, `hoverinfo = "skip"`; it draws nothing in
+_legend_label(label)`, `showlegend = true`, `hoverinfo = "skip"`; it draws nothing in
 the plot area. `mode` is "lines", "markers" or "lines+markers". Line style
 comes from `color`/`dash`/`linewidth`; markers from [`_marker_attr`](@ref)
 with `color` as the series colour (and as the face colour when
@@ -2063,7 +2094,7 @@ function _proxy_trace(
 	fields = Dict{Symbol, Any}(
 		:x => Any[_GAP],
 		:y => Any[_GAP],
-		:name => _label(label),
+		:name => _legend_label(label),
 		:showlegend => true,
 		:hoverinfo => "skip",
 	)

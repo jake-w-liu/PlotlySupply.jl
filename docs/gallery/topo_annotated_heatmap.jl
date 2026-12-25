@@ -30,7 +30,7 @@ fig = with_style(:elsevier) do
 	sf = subplots(1, 2; sync = false, width_ratios = [1, 1.12])
 	figsize!(sf, :elsevier; columns = 2, aspect = 0.42)
 	plot_heatmap!(sf, cases, string.(deltas), permutedims(log10.(err)); row = 1, col = 1, colorscale = "viridis",
-		crange = (-11, -2), text = labels, textsize = 6)               # U[ix, iy]: x = case, y = delta
+		crange = (-11, -2), text = labels, textsize = 7)               # U[ix, iy]: x = case, y = delta
 	colorbar!(sf; row = 1, col = 1, ticks = [-11, -8, -5, -2], title = "\$\\log_{10}\$ error", title_side = :right)
 	ylabel!(sf, "thickness factor \$\\delta\$"; row = 1, col = 1)
 	title!(sf, "graph error and reduction factor"; row = 1, col = 1)

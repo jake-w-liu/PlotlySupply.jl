@@ -5,19 +5,17 @@
 # listed in `_SCI_MATHTEXT_MUTATORS`; api.jl splices that tuple into the
 # transactional wrapper registry.
 #
-# How plotly.js 2.35.2 typesets text (svg_text_utils.js, read from the bundled
-# plotly.min.js) and why this file exists:
+# How plotly.js typesets text (svg_text_utils.js) and why this file exists:
 # - A label is sent to MathJax when it matches /([^$]*)([$]+[^$]*[$]+)([^$]*)/.
 #   Only the first `$…$` group is typeset; the text before and after it is
 #   dropped. Mixed "text $math$ text" labels therefore lose their text, and any
 #   label with two literal `$` characters is mistaken for math.
 # - Before typesetting, `<`, `&lt;`, `&#60;` become `\lt ` and `>`, `&gt;`,
-#   `&#62;` become `\gt ` (inside `\text{}` these print as "\lt"/"\gt").
+#   `&#62;` become `\gt `, which are errors inside `\text{}`.
 # - Plain (non-math) labels: newlines are replaced by spaces, a small set of
 #   HTML tags is interpreted and entities are decoded.
 # `mathtext` turns a matplotlib-style label into one MathJax expression
-# (`\text{…}` for the text parts) so nothing is dropped. Every rule below was
-# checked by exporting figures through the MathJax 2.7.9 export window.
+# (`\text{…}` for the text parts) so nothing is dropped.
 
 export mathtext, set_default_mathtext!, get_default_mathtext
 
@@ -27,8 +25,8 @@ struct _MathtextSettings
 	enabled::Bool
 	# MathJax size switch ("" defers to the active PlotStyle's `mathsize`).
 	size::String
-	# MathJax SVG font ("" defers to PLOTLYSUPPLY_MATHJAX_SVG_FONT, then
-	# "Latin-Modern"); read by the export window and live SyncPlot pages.
+	# Math font (`_MATHJAX_FONTS`; "" defers to PLOTLYSUPPLY_MATHJAX_SVG_FONT,
+	# then "Latin-Modern"); read by the export window and live SyncPlot pages.
 	font::String
 	# Typeset `\text{…}` in the label's own font instead of the MathJax font:
 	# `nothing` follows the figure's style (inherit when it sets a text font
@@ -38,32 +36,15 @@ end
 
 const _MATHTEXT_SETTINGS = Ref(_MathtextSettings(true, "", "", nothing))
 
-# The fonts of MathJax 2.7's SVG output (jax/output/SVG/fonts/<name>). Each was
-# verified to load from the pinned MathJax 2.7.9 CDN by exporting a math label
-# and checking the glyph ids of the SVG (e.g. GYRETERMESMAIN-…). MathJax
-# silently typesets any other name in its TeX font (verified with "bogus":
-# MJMAIN-/MJMATHI- glyphs), so other names are rejected instead of ignored.
-const _MATHJAX_SVG_FONTS = (
-	"TeX", "STIX-Web", "Asana-Math", "Neo-Euler",
-	"Gyre-Pagella", "Gyre-Termes", "Latin-Modern",
+# MathJax's size switches and the size each one sets, relative to
+# `\normalsize` (MathJax 4, input/tex/base/BaseMappings).
+const _MATHTEXT_SIZE_FACTORS = (
+	"Tiny" => 0.5, "tiny" => 0.6, "scriptsize" => 0.7, "SMALL" => 0.7,
+	"footnotesize" => 0.8, "Small" => 0.8, "small" => 0.9, "normalsize" => 1.0,
+	"large" => 1.095, "Large" => 1.2, "LARGE" => 1.44,
+	"huge" => 1.728, "Huge" => 2.074, "HUGE" => 2.49,
 )
-
-# The canonical spelling of a MathJax SVG font name (case-insensitive match),
-# or `nothing` when the name is not one of `_MATHJAX_SVG_FONTS`.
-function _mathjax_font_name(name::AbstractString)
-	wanted = lowercase(strip(String(name)))
-	for font in _MATHJAX_SVG_FONTS
-		lowercase(font) == wanted && return font
-	end
-	return nothing
-end
-
-# MathJax 2.7 size switches. `\footnotesize` is NOT defined in MathJax 2 (it
-# renders as a red undefined macro), so it is not accepted.
-const _MATHTEXT_SIZES = (
-	"tiny", "Tiny", "scriptsize", "small", "normalsize",
-	"large", "Large", "LARGE", "huge", "Huge",
-)
+const _MATHTEXT_SIZES = map(first, _MATHTEXT_SIZE_FACTORS)
 
 # Plotly's HTML tags (svg_text_utils.js TAG_STYLES plus `br`).
 const _MATHTEXT_HTML_TAGS = ("br", "sup", "sub", "s", "u", "b", "i", "a", "span", "em")
@@ -74,25 +55,40 @@ const _MATHTEXT_ENTITIES = Dict(
 	"times" => '×', "plusmn" => '±', "deg" => '°',
 )
 
-# matplotlib-only macros and their MathJax 2 equivalents. `\mathdefault{x}` is
-# an identity wrapper (deleting the name leaves the `{x}` group);
-# `\degree` and `\AA` are undefined in MathJax 2 (red in the render).
+# Macros of matplotlib and LaTeX that MathJax does not define (it prints their
+# names in red), and what draws the same. `\mathdefault{x}` is an identity
+# wrapper: without the name the `{x}` group remains.
 const _MATHTEXT_MACRO_REWRITES = Dict(
 	"mathdefault" => "",
 	"mathregular" => "\\mathrm",
 	"degree" => "{^\\circ}",
-	"AA" => "\\mathring{\\mathrm{A}}",
+	"bm" => "\\boldsymbol",
+	"emph" => "\\textit",
+	"textsl" => "\\textit",
+	"textmd" => "\\text",
 )
 
-# Macros whose first braced argument is not math (text, URLs, CSS, colours):
-# `%`/`#` there are literal and must not be escaped, and no macro inside it is
-# rewritten.
-const _MATHTEXT_RAW_ARG_MACROS = Set([
+# Macros whose first braced argument is text, and those whose first argument is
+# a name (a colour, a URL, CSS): no macro in it is rewritten.
+const _MATHTEXT_TEXT_MACROS = Set([
 	"text", "textrm", "textit", "textbf", "textsf", "texttt", "textnormal",
-	"textup", "textmd", "textsl", "mbox", "hbox", "fbox", "tag",
-	"href", "url", "class", "cssId", "style",
+	"textup", "textmd", "textsl", "emph", "mbox", "hbox", "fbox",
+])
+const _MATHTEXT_NAME_MACROS = Set([
+	"tag", "href", "url", "class", "cssId", "style",
 	"color", "textcolor", "colorbox", "fcolorbox", "definecolor",
 ])
+
+# `c` as it is written inside `\text{…}` to be drawn as typed. MathJax reads
+# text like LaTeX (`%` starts a comment, `_` and `^` are errors, `'` is a
+# closing quote), and plotly.js reads `<`, `>`, `&lt;` and `$` in a label
+# before MathJax does.
+# A typed `√` is the text sign `\surd` draws: MathJax sets the character itself
+# as the top of a root, which hangs below the line in its default font.
+_mathtext_escape(c::Char) =
+	c == '√' ? "\\(\\surd\\)" :
+	c in "%#_{}" ? string('\\', c) :
+	c in "\\\$&<>^~'`" ? "\\unicode{$(Int(c))}" : string(c)
 
 # Declarations that act on the rest of the current group (font, style and size
 # switches, and the infix fraction commands). A math segment containing one at
@@ -168,7 +164,7 @@ end
 # (`_style_mathsize`, src/sci/style.jl). Every
 # PlotStyle field write is validated (constructor and `setproperty!`) against
 # `_STYLE_MATHSIZES`, which is built from `_MATHTEXT_SIZES`, so the style's
-# value is always "" or a `\name` switch MathJax 2 knows (X55).
+# value is always "" or a `\name` switch MathJax knows (X55).
 function _mathtext_default_size()
 	size = _MATHTEXT_SETTINGS[].size
 	return isempty(size) ? _style_mathsize() : size
@@ -194,7 +190,7 @@ Return the package-wide label settings as a `NamedTuple`
   `\$…\$` labels with [`mathtext`](@ref).
 - `size::String`: the MathJax size switch (e.g. `"\\\\large"`) prefixed to math
   labels, or `""`, which defers to the active [`PlotStyle`](@ref)'s `mathsize`.
-- `font::String`: the MathJax SVG font, or `""`, which defers to the
+- `font::String`: the math font, or `""`, which defers to the
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` environment variable and then to
   `"Latin-Modern"`.
 - `inherit_text_font::Union{Nothing,Bool}`: whether the text parts of math
@@ -239,20 +235,21 @@ Configure how PlotlySupply writes and typesets every user-visible label
 
 #### Keywords
 - `size::AbstractString = ""`: MathJax size switch prefixed to every label that
-  contains math: one of `\\tiny`, `\\Tiny`, `\\scriptsize`, `\\small`,
-  `\\normalsize`, `\\large`, `\\Large`, `\\LARGE`, `\\huge`, `\\Huge` (the
-  leading backslash is optional). `""` uses the active [`PlotStyle`](@ref)'s
+  contains math, with LaTeX's sizes: `\\tiny`, `\\scriptsize`,
+  `\\footnotesize`, `\\small`, `\\normalsize`, `\\large` (1.095 times the
+  normal size), `\\Large` (1.2), `\\LARGE`, `\\huge`, `\\Huge`, and MathJax's
+  own `\\Tiny`, `\\SMALL`, `\\Small`, `\\HUGE` (the leading backslash is
+  optional). `""` uses the active [`PlotStyle`](@ref)'s
   `mathsize` (none under the built-in styles: MathJax matches the x-height of
   math to the label's font, and with `inherit_text_font` the text parts are
   drawn at the label's size); pass `"\\\\normalsize"` to switch a style's
   sizing off. The switch scales the whole label, its text parts included.
-  Plain labels are not affected. Other values throw an `ArgumentError`
-  (`\\footnotesize` does not exist in MathJax 2).
+  Plain labels are not affected. Other values throw an `ArgumentError`.
   The size is written into the label strings when a figure is built, so it
   applies to figures created afterwards.
-- `font::AbstractString = ""`: the MathJax SVG font used to typeset math, one of
-  `"TeX"`, `"STIX-Web"`, `"Asana-Math"`, `"Neo-Euler"`, `"Gyre-Pagella"`,
-  `"Gyre-Termes"`, `"Latin-Modern"` (case-insensitive). `""` falls back to the
+- `font::AbstractString = ""`: the font used to typeset math: `"Latin-Modern"`
+  or `"TeX"` (both draw New Computer Modern), `"STIX-Web"` (STIX Two, matches
+  Times) or `"Asana-Math"` (matches Palatino); case-insensitive. `""` falls back to the
   `PLOTLYSUPPLY_MATHJAX_SVG_FONT` environment variable (same names) and then to
   `"Latin-Modern"`. Other names throw an `ArgumentError`.
 - `inherit_text_font::Union{Nothing,Bool} = nothing`: when `true`, the text
@@ -276,9 +273,7 @@ Configure how PlotlySupply writes and typesets every user-visible label
 `savefig` (all formats, including HTML) uses them, and an open `SyncPlot`
 window reloads its page with the new configuration before its next update
 (`relayout!`, `react!`, `plot_*!`, …); until then it keeps its current
-typesetting (the reload also resets any interactive zoom or pan in it). Math
-labels are typeset by MathJax 2.7.9, which is loaded from a CDN, so they need
-network access.
+typesetting (the reload also resets any interactive zoom or pan in it).
 
 All four settings are replaced on every call (an omitted keyword resets it to
 its default). Validation happens before anything changes. Returns the new
@@ -304,12 +299,7 @@ function set_default_mathtext!(
 	font_name = if isempty(strip(font))
 		""
 	else
-		canonical = _mathjax_font_name(font)
-		canonical === nothing && throw(ArgumentError(
-			"set_default_mathtext!: `font` must be \"\" or one of the MathJax SVG " *
-			"fonts $(join(_MATHJAX_SVG_FONTS, ", ")); got $(repr(font)).",
-		))
-		canonical
+		_mathjax_font_name(font, "set_default_mathtext!")
 	end
 	_MATHTEXT_SETTINGS[] =
 		_MathtextSettings(enabled, normalized, font_name, inherit_text_font)
@@ -323,14 +313,17 @@ end
 # Idempotent: `_label(_label(s)) == _label(s)`, so a label that passes through
 # two writers is not mangled. Throws `ArgumentError` for labels that cannot be
 # rendered (see `mathtext`). Text plotly draws WITHOUT MathJax must use
-# `_label_plain` instead (SVG text: shape and bar labels, colorbar tick labels,
-# …), or `_label3d` (3-D scene axis titles and tick labels, drawn by WebGL).
+# `_label_plain` instead (SVG text: shape, bar and slice labels, …), or
+# `_label3d` (3-D scene axis titles and tick labels, drawn by WebGL).
 function _label(s::AbstractString; align::Symbol = :c)::String
 	settings = _MATHTEXT_SETTINGS[]
 	column = _mathtext_align_column(align, "mathtext")
 	settings.enabled || return _mathtext_newlines_to_br(String(s))
 	return _mathtext(String(s), column, nothing)
 end
+
+# A legend entry: its lines begin below each other, like those of plain entries.
+_legend_label(text::AbstractString) = isempty(text) ? "" : _label(text; align = :l)
 
 """
 	mathtext(s::AbstractString; align::Symbol = :c, size::Union{Nothing,AbstractString} = nothing)
@@ -364,11 +357,10 @@ directly when you write raw Plotly attributes.
   label with two of them look like math to plotly).
 - An odd number of unescaped `\$` throws an `ArgumentError`.
 - **Labels with math** become one `\$…\$` expression:
-  - Text parts are written as `\\text{…}` and render literally, without TeX
-    escaping: `% & # _ ^ ~`, balanced `{}` and unicode print as typed
-    (`5\\%` prints the backslash). Backslashes, unbalanced braces, `<`, `>` and
-    `\\\$` are emitted as math symbols so they print literally too. The HTML
-    entities plotly knows (`&amp;`, `&lt;`, `&#36;`, …) are decoded, `<br>`
+  - Text parts are written as `\\text{…}` and print as typed, without TeX
+    escaping: `% & # _ ^ ~ { } < >`, quotes, backslashes and unicode are
+    escaped for you (`5\\%` prints the backslash; `\\\$` is a dollar sign). The
+    HTML entities plotly knows (`&amp;`, `&lt;`, `&#36;`, …) are decoded, `<br>`
     starts a new line, and any other HTML tag throws an `ArgumentError` (use TeX
     such as `\\textbf{…}` inside the math instead).
   - Each math part that shares its line with text (or with another math part)
@@ -376,11 +368,12 @@ directly when you write raw Plotly attributes.
     as TeX and matplotlib typeset every `\$…\$`: in `"Angle: \$-3.1^\\circ\$"` the
     minus stays a unary sign. A part that is a single ordinary symbol (`\$t\$`,
     `\$\\phi\$`) is spaced the same either way and is left bare.
-  - Math parts are kept verbatim, except that the matplotlib-only macros
-    `\\mathdefault{x}` → `{x}`, `\\mathregular` → `\\mathrm`, `\\degree` →
-    `{^\\circ}` and `\\AA` → `\\mathring{\\mathrm{A}}` are rewritten, and `%` and
-    `#` outside text arguments are escaped (a raw `%` would comment out the
-    rest of the label, a raw `#` blanks it). Unbalanced braces, `\\begin`/`\\end`
+  - Math parts are kept verbatim, except that macros MathJax does not define
+    are rewritten (`\\mathdefault{x}` → `{x}`, `\\mathregular` → `\\mathrm`,
+    `\\degree` → `{^\\circ}`, `\\bm` → `\\boldsymbol`), and a raw `%` or `#` is
+    escaped (it would comment out the rest of the label or be an error).
+    `\\text{…}` inside the math is read as LaTeX reads it (`\\%`, `\\textit{…}`, `~`),
+    but a raw `% # & _ ^` in it prints as typed. Unbalanced braces, `\\begin`/`\\end`
     or `\\left`/`\\right`, and a literal `\\\$` inside math (which blanks the whole
     label in plotly; write `\\unicode{36}` instead) throw an `ArgumentError`.
   - A newline (or `<br>`) anywhere produces an `array` environment with one row
@@ -550,11 +543,6 @@ struct _MathtextChar
 	c::Char
 end
 
-# Math-mode TeX inserted verbatim (symbols that cannot live inside `\text{}`).
-struct _MathtextAtom
-	tex::String
-end
-
 # A user math piece (one line of a `$…$` segment).
 struct _MathtextMath
 	tex::String
@@ -562,7 +550,7 @@ struct _MathtextMath
 	leaks::Bool
 end
 
-const _MathtextItem = Union{_MathtextChar, _MathtextAtom, _MathtextMath}
+const _MathtextItem = Union{_MathtextChar, _MathtextMath}
 
 # A line break inside a math segment: a newline, or a `<br>` tag as the text
 # parts take it (`_mathtext_text_items!`: a tag named `br` or `br/`, any case,
@@ -606,7 +594,7 @@ function _mathtext_compose(segments, label::String, column::Char, size::String)
 		# `[` as the optional `\\[<dimension>]` argument, which blanks the label
 		# (verified). A bare `\\{}` guard is not used because the empty group
 		# turns a leading `-` into a binary minus.
-		"\\begin{array}{$(column)}" * join(("{" * row * "}" for row in rows), "\\\\") * "\\end{array}"
+		"\\begin{array}{$(column == 'c' ? "c" : "@{}$(column)@{}")}" * join(("{" * row * "}" for row in rows), "\\\\") * "\\end{array}"
 	end
 	isempty(size) || (body = size * "{" * body * "}")
 	return "\$" * body * "\$"
@@ -618,8 +606,8 @@ function _mathtext_starts_with_size(tex::AbstractString)
 end
 
 # Decode the entities plotly decodes in plain labels. Returns (char, literal)
-# pairs; `literal` marks characters that came from an entity, which are always
-# printed literally (a decoded `{` never balances a raw `}`).
+# pairs; `literal` marks characters that came from an entity: a decoded line
+# feed starts no line, a decoded backslash escapes no `$`.
 function _mathtext_decode_entities(text::AbstractString)
 	decoded = Tuple{Char, Bool}[]
 	position = firstindex(text)
@@ -694,28 +682,10 @@ function _mathtext_plain_text_items!(lines, text::AbstractString)
 			continue
 		elseif !literal && c == '\n'
 			push!(lines, _MathtextItem[])
-		elseif !literal && c == '\\'
-			if k < n && decoded[k + 1] == ('$', false)
-				# `\$`: a literal dollar sign. The `$` character itself cannot
-				# appear in a math label (plotly would split the label there);
-				# MathJax's \unicode renders it (verified).
-				push!(lines[end], _MathtextAtom("\\unicode{36}"))
-				k += 2
-				continue
-			end
-			push!(lines[end], _MathtextAtom("\\backslash"))
-		elseif c == '$'
-			push!(lines[end], _MathtextAtom("\\unicode{36}"))
-		elseif c == '\\'
-			push!(lines[end], _MathtextAtom("\\backslash"))
-		elseif c == '<'
-			push!(lines[end], _MathtextAtom("{<}"))
-		elseif c == '>'
-			push!(lines[end], _MathtextAtom("{>}"))
-		elseif literal && c == '{'
-			push!(lines[end], _MathtextAtom("\\{"))
-		elseif literal && c == '}'
-			push!(lines[end], _MathtextAtom("\\}"))
+		elseif !literal && c == '\\' && k < n && decoded[k + 1] == ('$', false)
+			push!(lines[end], _MathtextChar('$'))
+			k += 2
+			continue
 		else
 			push!(lines[end], _MathtextChar(c))
 		end
@@ -769,9 +739,8 @@ function _mathtext_is_group(tex::AbstractString)
 	return false
 end
 
-# Render one line: runs of text characters become `\text{…}` (unmatched braces
-# split out as `\{`/`\}`), atoms are inserted verbatim. A math piece that shares
-# its line with text or other pieces is wrapped in a group, so it is typeset as
+# Render one line: runs of text characters become `\text{…}`. A math piece that
+# shares its line with text or other pieces is wrapped in a group, so it is typeset as
 # its own formula, as TeX and matplotlib typeset each `$…$`: a leading `-` or
 # `\pm` stays a unary sign and a leading `=` or a trailing `,` gets no spacing
 # against the neighbouring text (G71: "Mode axis: $-3.1^\circ$" printed a
@@ -788,9 +757,7 @@ function _mathtext_render_line(items::Vector{_MathtextItem}, wrap_leaks::Bool)
 			continue
 		end
 		_mathtext_flush_text_run!(chunks, run)
-		if item isa _MathtextAtom
-			push!(chunks, item.tex)
-		elseif item.display
+		if item.display
 			push!(chunks, "{\\displaystyle " * item.tex * "}")
 		elseif ((shared && !_mathtext_is_simple_ord(item.tex)) || (item.leaks && wrap_leaks)) &&
 			   !_mathtext_is_group(item.tex)
@@ -803,8 +770,8 @@ function _mathtext_render_line(items::Vector{_MathtextItem}, wrap_leaks::Bool)
 	out = IOBuffer()
 	for (index, chunk) in enumerate(chunks)
 		# A control word followed by a letter would merge into another name
-		# (`\backslash` + `x` -> `\backslashx`); a space separates them and is
-		# ignored in math mode.
+		# (`\phi` + `x` -> `\phix`); a space separates them and is ignored in
+		# math mode.
 		if index > 1 && _mathtext_isletter(last(chunks[index - 1])) && _mathtext_isletter(first(chunk))
 			print(out, ' ')
 		end
@@ -813,65 +780,23 @@ function _mathtext_render_line(items::Vector{_MathtextItem}, wrap_leaks::Bool)
 	return String(take!(out))
 end
 
-const _MATHTEXT_TEX_ESCAPE_ENTITIES = ("&lt;", "&gt;", "&#60;", "&#62;")
-
 function _mathtext_flush_text_run!(chunks::Vector{String}, run::Vector{Char})
-	isempty(run) && return chunks
-	n = length(run)
-	unmatched = falses(n)
-	open = Int[]
-	for (k, c) in enumerate(run)
-		if c == '{'
-			push!(open, k)
-		elseif c == '}'
-			isempty(open) ? (unmatched[k] = true) : pop!(open)
-		end
-	end
-	for k in open
-		unmatched[k] = true
-	end
-	text = Char[]
-	flush_text() = if !isempty(text)
-		push!(chunks, "\\text{" * String(text) * "}")
-		empty!(text)
-	end
-	for k in 1:n
-		c = run[k]
-		if unmatched[k]
-			flush_text()
-			push!(chunks, c == '{' ? "\\{" : "\\}")
-		elseif c == '&' && any(e -> _mathtext_run_has(run, k, e), _MATHTEXT_TEX_ESCAPE_ENTITIES)
-			# plotly would turn this literal text into `\lt `/`\gt ` before
-			# typesetting; an escaped `&` in math mode breaks the sequence.
-			flush_text()
-			push!(chunks, "\\&")
-		else
-			push!(text, c)
-		end
-	end
-	flush_text()
+	isempty(run) || push!(chunks, "\\text{" * join(Iterators.map(_mathtext_escape, run)) * "}")
 	empty!(run)
 	return chunks
 end
 
-function _mathtext_run_has(run::Vector{Char}, k::Int, needle::String)
-	for (offset, c) in enumerate(needle)
-		index = k + offset - 1
-		(index <= length(run) && run[index] == c) || return false
-	end
-	return true
-end
-
-# Rewrite one math piece (no newlines): matplotlib-only macros, `%` and `#`
-# outside raw arguments; validate braces, environments and \left/\right.
+# Rewrite one math piece (no newlines): macros MathJax does not define, raw `%`
+# and `#`, and in text arguments every raw character that is an error there;
+# validate braces, environments and \left/\right.
 # Returns (tex, leaks), where `leaks` says the piece has a top-level switch.
 function _mathtext_rewrite_math(piece::String, label::String)
 	chars = collect(piece)
 	n = length(chars)
 	out = IOBuffer()
 	depth = 0
-	raw_depths = Int[]          # brace depths at which raw (text) arguments opened
-	pending_raw = false         # a raw-argument macro was just read
+	arguments = Tuple{Int, Symbol}[]   # open text (:text) and name (:name) arguments and their brace depths
+	pending = :math                    # the kind of the argument a macro just read asks for
 	environments = 0
 	delimiters = 0
 	leaks = false
@@ -879,7 +804,7 @@ function _mathtext_rewrite_math(piece::String, label::String)
 	k = 1
 	while k <= n
 		c = chars[k]
-		in_raw = !isempty(raw_depths)
+		mode = isempty(arguments) ? :math : arguments[end][2]
 		if c == '\\'
 			k == n && _mathtext_error(
 				"math $(repr(piece)) ends with a lone backslash (before a line break)",
@@ -892,12 +817,11 @@ function _mathtext_rewrite_math(piece::String, label::String)
 					stop += 1
 				end
 				name = String(chars[(k + 1):stop])
-				if in_raw
+				if mode !== :math
 					print(out, '\\', name)
 				else
-					pending_raw && (pending_raw = false)
 					print(out, get(_MATHTEXT_MACRO_REWRITES, name, "\\" * name))
-					name in _MATHTEXT_RAW_ARG_MACROS && (pending_raw = true)
+					pending = name in _MATHTEXT_TEXT_MACROS ? :text : name in _MATHTEXT_NAME_MACROS ? :name : :math
 					name in _MATHTEXT_SWITCH_MACROS && depth == 0 && (leaks = true)
 					name in _MATHTEXT_DEFINITION_MACROS && (definitions = true)
 					if name == "begin"
@@ -925,7 +849,12 @@ function _mathtext_rewrite_math(piece::String, label::String)
 					"write \\unicode{36} in the math, or put \\\$ in the text outside the math",
 					label,
 				)
-				pending_raw && !in_raw && (pending_raw = false)
+				if mode === :text && next == '('
+					push!(arguments, (depth, :math))   # `\(…\)`: math inside text
+				elseif next == ')' && !isempty(arguments) && arguments[end] == (depth, :math)
+					pop!(arguments)
+				end
+				pending = :math
 				print(out, '\\', next)
 				k += 2
 			end
@@ -933,28 +862,32 @@ function _mathtext_rewrite_math(piece::String, label::String)
 		end
 		if c == '{'
 			depth += 1
-			if pending_raw
-				push!(raw_depths, depth)
-				pending_raw = false
-			end
+			pending === :math || push!(arguments, (depth, pending))
+			pending = :math
 			print(out, c)
 		elseif c == '}'
 			depth -= 1
 			depth < 0 && _mathtext_error("unbalanced braces (an unmatched }) in math $(repr(piece))", label)
-			!isempty(raw_depths) && raw_depths[end] == depth + 1 && pop!(raw_depths)
+			while !isempty(arguments) && arguments[end][1] > depth
+				pop!(arguments)
+			end
 			print(out, c)
 		elseif isspace(c)
 			print(out, c)
 		else
-			# A raw-argument macro followed by a single token (`\text x`).
-			pending_raw && (pending_raw = false)
-			if !in_raw && c == '%'
+			# (a pending argument is this single token: `\text x`)
+			if (pending === :text || mode === :text) && c in "%#&_^<>√"
+				print(out, _mathtext_escape(c))
+			elseif mode === :math && c == '√'
+				print(out, "{\\surd}")
+			elseif mode === :math && c == '%'
 				print(out, "\\%")
-			elseif !in_raw && c == '#' && !definitions
+			elseif mode === :math && c == '#' && !definitions
 				print(out, "\\#")
 			else
 				print(out, c)
 			end
+			pending = :math
 		end
 		k += 1
 	end
@@ -969,15 +902,12 @@ end
 # 3-D scene axis titles and tick labels are drawn by WebGL: `$…$` is printed raw
 # there and HTML entities are not decoded, while `<br>` and `<b>` work
 # (verified in an export); `_label3d` (scene3d.jl) writes them. plotly also
-# never typesets math in SVG text it marks `data-notex` (hover labels, shape
-# labels, pie titles, slider/updatemenu labels), and colorbar tick labels are
-# kept free of math because plotly.js 2.35.2 never finishes typesetting them.
+# never typesets math in SVG text it marks `data-notex` (bar, slice, cell and
+# contour labels, shape labels, sankey nodes, slider and updatemenu labels).
 # `_label_plain` is the label hook for that SVG text: text segments are kept,
-# and math segments are approximated with Unicode symbols and `<sup>`/`<sub>`.
+# and math segments are approximated with Unicode symbols and tags (`_tex_to_plain`).
 # Every dollar sign it writes is the entity `&#36;`, which plotly decodes in
-# all SVG text: two raw `$` make plotly typeset text that is not `data-notex`
-# (colorbar tick labels "\$1k to \$2k" were sent to MathJax, and every export
-# of the figure waited for its timeout and failed).
+# all SVG text: two raw `$` make plotly typeset text that is not `data-notex`.
 
 # Internal label hook for SVG text plotly draws without MathJax (see above).
 # The `$` rules and errors match `mathtext`; when mathtext is disabled only
@@ -990,17 +920,34 @@ function _label_plain(s::AbstractString)::String
 	str = String(s)::String
 	_MATHTEXT_SETTINGS[].enabled || return _mathtext_newlines_to_br(str)
 	isvalid(str) || throw(_mathtext_invalid_utf8(str))
+	return _math_to_plain(str)
+end
+
+# `dollar`: how a dollar sign is written (WebGL text has no entities).
+function _math_to_plain(str::String; dollar::String = "&#36;")::String
 	segments = _mathtext_segments(collect(str), str)
 	out = IOBuffer()
 	for (kind, content) in segments
 		if kind === :text
-			print(out, _mathtext_plain(collect(content)))
+			print(out, _mathtext_plain(collect(content); dollar))
 		else
 			# The math may give a dollar sign too (`\unicode{36}`, `\text{\$}`).
-			print(out, replace(_tex_to_plain(content), '$' => "&#36;"))
+			print(out, replace(_tex_to_plain(content), '$' => dollar))
 		end
 	end
 	return _mathtext_newlines_to_br(String(take!(out)))
+end
+
+# Label hook for text among the data that plotly typesets (point labels,
+# colorbar tick labels): `_label`, but a label that mixes HTML tags with math,
+# which MathJax cannot draw, is approximated as a whole (`_label_plain`).
+function _label_or_plain(s::AbstractString)::String
+	try
+		return _label(s)
+	catch err
+		err isa ArgumentError || rethrow()
+		return _label_plain(s)
+	end
 end
 
 const _TEX_PLAIN_SYMBOLS = Dict{String, String}(
@@ -1015,6 +962,7 @@ const _TEX_PLAIN_SYMBOLS = Dict{String, String}(
 	"Pi" => "Π", "Sigma" => "Σ", "Upsilon" => "Υ", "Phi" => "Φ", "Psi" => "Ψ", "Omega" => "Ω",
 	# letter-like symbols
 	"infty" => "∞", "partial" => "∂", "nabla" => "∇", "ell" => "ℓ", "hbar" => "ℏ",
+	"imath" => "ı", "jmath" => "ȷ",
 	"Re" => "ℜ", "Im" => "ℑ", "aleph" => "ℵ", "emptyset" => "∅", "varnothing" => "∅",
 	"degree" => "°", "AA" => "Å", "circ" => "∘", "prime" => "′", "dagger" => "†",
 	"ddagger" => "‡", "angle" => "∠", "triangle" => "△", "square" => "□", "Box" => "□",
@@ -1057,23 +1005,22 @@ const _TEX_PLAIN_CONTROL_SYMBOLS = Dict{Char, String}(
 	' ' => " ", '\\' => "\n", '|' => "‖",
 )
 
-# Macros whose (math) argument is shown without the styling plain text cannot express.
-const _TEX_PLAIN_FONT_MACROS = Set([
-	"mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal", "mathfrak", "mathscr",
-	"mathnormal", "boldsymbol", "bm", "pmb", "mathdefault", "mathregular", "operatorname",
-	"mathop", "mathbin", "mathrel", "mathord", "mathopen", "mathclose", "mathpunct",
-	"overbrace", "underbrace", "boxed",
-])
-
-# Macros whose argument is literal text.
-const _TEX_PLAIN_TEXT_MACROS = Set([
-	"text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal", "textup",
-	"textmd", "textsl", "mbox", "hbox", "fbox",
-])
+# Macros and declarations that choose the font of their argument or of the rest
+# of the group (`_tex_plain_styled`). Script and Fraktur letters are shown as
+# the letters they are.
+const _TEX_PLAIN_FONT_MACROS = Dict{String, Symbol}(
+	"mathrm" => :up, "mathsf" => :up, "mathtt" => :up, "mathdefault" => :up, "mathregular" => :up,
+	"mathbf" => :bf, "mathit" => :it, "boldsymbol" => :bi, "bm" => :bi, "pmb" => :bi,
+	(name => :math for name in ("mathnormal", "mathcal", "mathfrak", "mathscr", "mathop", "mathbin",
+		"mathrel", "mathord", "mathopen", "mathclose", "mathpunct", "overbrace", "underbrace", "boxed"))...,
+)
+const _TEX_PLAIN_FONT_DECLARATIONS = Dict{String, Symbol}(
+	"rm" => :up, "sf" => :up, "tt" => :up, "it" => :it, "mit" => :math, "bf" => :bf, "bold" => :bf,
+)
 
 # Declarations and spacing/sizing commands with no plain-text equivalent.
 const _TEX_PLAIN_IGNORED = Set([
-	"rm", "it", "bf", "sf", "tt", "cal", "mit", "oldstyle", "scr", "frak", "bbFont", "bold",
+	keys(_TEX_PLAIN_FONT_DECLARATIONS)..., "cal", "oldstyle", "scr", "frak", "bbFont",
 	"displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", _MATHTEXT_SIZES...,
 	"limits", "nolimits", "displaylimits", "strut", "mathstrut", "relax", "nonumber", "notag",
 ])
@@ -1095,10 +1042,14 @@ const _TEX_PLAIN_BLACKBOARD = Dict{String, String}(
 	"R" => "ℝ", "N" => "ℕ", "Z" => "ℤ", "Q" => "ℚ", "C" => "ℂ", "P" => "ℙ", "H" => "ℍ",
 )
 
+# A position in the characters of a math segment and the font of the letters
+# there (`_tex_plain_styled`).
 mutable struct _TexPlainCursor
 	chars::Vector{Char}
 	pos::Int
+	font::Symbol
 end
+_TexPlainCursor(chars::Vector{Char}) = _TexPlainCursor(chars, 1, :math)
 
 _tex_plain_done(cur::_TexPlainCursor) = cur.pos > length(cur.chars)
 
@@ -1109,9 +1060,68 @@ function _tex_plain_skip_spaces!(cur::_TexPlainCursor)
 	return cur
 end
 
-function _tex_to_plain(tex::AbstractString)
-	cur = _TexPlainCursor(collect(tex), 1)
-	return _tex_plain_until!(cur, false)
+# TeX math as text with the tags plotly.js styles in SVG and in WebGL text:
+# `<sub>`, `<sup>`, `<i>` (TeX sets variables in italics) and `<b>`.
+_tex_to_plain(tex::AbstractString) = _tex_plain_tags(_tex_plain_until!(_TexPlainCursor(collect(tex)), false))
+
+# While a formula is converted, a mark before a character says that it is
+# italic or bold; `_tex_plain_tags` writes the tags at the end. The marks are
+# Unicode noncharacters, which a label never holds.
+const _TEX_PLAIN_ITALIC = '\ufdd0'
+const _TEX_PLAIN_BOLD = '\ufdd1'
+
+_tex_plain_is_mark(c::Char) = c == _TEX_PLAIN_ITALIC || c == _TEX_PLAIN_BOLD
+_tex_plain_is_combining(c::Char) = Base.Unicode.category_abbrev(c) == "Mn"
+
+# `text` in `font`: `:math` (italic letters, but upright capital Greek ones),
+# `:up` (upright), `:it` (italic letters and digits), `:bf` (bold) or `:bi`
+# (bold `:math`).
+function _tex_plain_styled(text::AbstractString, font::Symbol)
+	font === :up && return String(text)
+	out = IOBuffer()
+	for c in text
+		if !(isspace(c) || _tex_plain_is_combining(c))
+			(font === :bf || font === :bi) && print(out, _TEX_PLAIN_BOLD)
+			italic = font === :it ? (isletter(c) || isdigit(c)) :
+				font !== :bf && (c in 'a':'z' || c in 'A':'Z' || c in 'α':'ω' || c in "ϵϑϰϕϖϱıȷ")
+			italic && print(out, _TEX_PLAIN_ITALIC)
+		end
+		print(out, c)
+	end
+	return String(take!(out))
+end
+
+# `inner` used inside `outer`: bold type stays bold (`\bm{\mathrm{E}}`).
+_tex_plain_font(outer::Symbol, inner::Symbol) =
+	!(outer in (:bf, :bi)) ? inner : inner in (:up, :bf) ? :bf : :bi
+
+# The marks of `s` as tags around the runs of characters they style.
+function _tex_plain_tags(s::AbstractString)
+	out = IOBuffer()
+	bold = italic = false                    # the open tags, `<i>` inside `<b>`
+	next_bold = next_italic = false
+	for c in s
+		if c == _TEX_PLAIN_BOLD
+			next_bold = true
+			continue
+		elseif c == _TEX_PLAIN_ITALIC
+			next_italic = true
+			continue
+		elseif !_tex_plain_is_combining(c)       # an accent has the style of its letter
+			if (bold, italic) != (next_bold, next_italic)
+				italic && print(out, "</i>")
+				bold && !next_bold && print(out, "</b>")
+				!bold && next_bold && print(out, "<b>")
+				next_italic && print(out, "<i>")
+				bold, italic = next_bold, next_italic
+			end
+			next_bold = next_italic = false
+		end
+		print(out, c)
+	end
+	italic && print(out, "</i>")
+	bold && print(out, "</b>")
+	return String(take!(out))
 end
 
 function _tex_plain_char(c::Char)
@@ -1142,8 +1152,8 @@ const _TEX_PLAIN_SPACE_NAMES = Set(["quad", "qquad"])
 const _TEX_PLAIN_WHITESPACE = (' ', '\t', '\r', '\n')
 
 # Spacing class of the atom at the cursor: `:op` (operator, relation,
-# punctuation, named function), `:space` (a spacing command), `:none`
-# (nothing follows in this group), else `:ord`.
+# punctuation), `:name` (a named function), `:space` (a spacing command),
+# `:none` (nothing follows in this group), `:ignored` (prints nothing), else `:ord`.
 function _tex_plain_peek_class(cur::_TexPlainCursor)
 	_tex_plain_done(cur) && return :none
 	c = cur.chars[cur.pos]
@@ -1162,7 +1172,8 @@ function _tex_plain_peek_class(cur::_TexPlainCursor)
 		stop += 1
 	end
 	name = String(cur.chars[(cur.pos + 1):stop])
-	(name in _TEX_PLAIN_OPERATOR_NAMES || name in _TEX_PLAIN_FUNCTION_NAMES) && return :op
+	name in _TEX_PLAIN_OPERATOR_NAMES && return :op
+	(name in _TEX_PLAIN_FUNCTION_NAMES || name == "operatorname") && return :name
 	name in _TEX_PLAIN_SPACE_NAMES && return :space
 	name in _TEX_PLAIN_IGNORED && return :ignored
 	return :ord
@@ -1177,14 +1188,17 @@ function _tex_plain_whitespace!(out::IO, cur::_TexPlainCursor, prev::Symbol)
 	end
 	next = _tex_plain_peek_class(cur)
 	next === :ignored && return nothing                 # `\bf z`: decided before `z`
-	keep = (prev === :op || next === :op) && !(prev in (:none, :space)) && !(next in (:none, :space))
+	spaced = (:op, :name)
+	keep = (prev in spaced || next in spaced) && !(prev in (:none, :space)) && !(next in (:none, :space))
 	keep && print(out, ' ')
 	return nothing
 end
 
-# Convert until the end of input, or (in_group) until the closing `}`.
+# Convert until the end of input, or (in_group) until the closing `}`. A font
+# declaration (`\bf`) holds until there.
 function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 	out = IOBuffer()
+	font = cur.font
 	# Class of the last atom printed (`_tex_plain_peek_class`).
 	prev = :none
 	while !_tex_plain_done(cur)
@@ -1196,7 +1210,7 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 		class = _tex_plain_peek_class(cur)
 		if c == '}'
 			cur.pos += 1
-			in_group && return String(take!(out))
+			in_group && break
 			print(out, '}')   # a stray `}` is shown rather than dropped
 			prev = :ord
 		elseif c == '{'
@@ -1206,9 +1220,16 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 			isempty(group) || (prev = :ord)
 		elseif c == '^' || c == '_'
 			cur.pos += 1
+			arg = _tex_plain_arg!(cur)
 			tag = c == '^' ? "sup" : "sub"
-			print(out, "<", tag, ">", _tex_plain_arg!(cur), "</", tag, ">")
-			prev = :ord
+			if c == '^' && arg in ("∘", "′", "*")
+				print(out, arg == "∘" ? "°" : arg)          # raised already
+			else
+				print(out, "<", tag, ">", arg, "</", tag, ">")
+			end
+			# The scripts of an operator leave its spacing: `\log_{10} x`, `\sin^2\theta`.
+			prev === :name && print(out, _tex_plain_spaced(cur, ""))
+			prev in (:op, :name) || (prev = :ord)
 		elseif c == '\\'
 			text = _tex_plain_control!(cur)
 			print(out, text)
@@ -1219,30 +1240,71 @@ function _tex_plain_until!(cur::_TexPlainCursor, in_group::Bool)
 			end
 		else
 			cur.pos += 1
-			print(out, _tex_plain_char(c))
+			print(out, _tex_plain_styled(_tex_plain_char(c), cur.font))
 			prev = class
 		end
 	end
+	cur.font = font
 	return String(take!(out))
 end
 
-# One macro argument: a braced group or a single token, converted.
-function _tex_plain_arg!(cur::_TexPlainCursor)
+# One macro argument in `font`: a braced group or a single token, converted.
+function _tex_plain_arg!(cur::_TexPlainCursor, font::Symbol = cur.font)
 	_tex_plain_skip_spaces!(cur)
 	_tex_plain_done(cur) && return ""
+	outer, cur.font = cur.font, font
 	c = cur.chars[cur.pos]
-	if c == '{'
+	text = if c == '{'
 		cur.pos += 1
-		return _tex_plain_until!(cur, true)
+		_tex_plain_until!(cur, true)
 	elseif c == '\\'
-		return _tex_plain_control!(cur)
+		_tex_plain_control!(cur)
+	else
+		cur.pos += 1
+		_tex_plain_styled(_tex_plain_char(c), font)
 	end
-	cur.pos += 1
-	return _tex_plain_char(c)
+	cur.font = outer
+	return text
 end
 
-# One macro argument taken literally (text, colour names, environment names).
-# `\{`, `\}`, `\$` and `\\` print the escaped character, as in MathJax's \text.
+# The argument of a text macro as MathJax prints it: braces only group, an
+# escaped character (`\%`) prints itself, `~` is a space, `\(…\)` is math and
+# a macro is converted.
+function _tex_plain_text_arg!(cur::_TexPlainCursor, font::Symbol)
+	_tex_plain_skip_spaces!(cur)
+	_tex_plain_done(cur) && return ""
+	outer, cur.font = cur.font, font
+	out = IOBuffer()
+	depth = 0
+	while !_tex_plain_done(cur)
+		c = cur.chars[cur.pos]
+		if c == '\\'
+			next = get(cur.chars, cur.pos + 1, '\\')
+			if next in "%#&_{}\$"
+				print(out, _tex_plain_styled(string(next), font))
+				cur.pos += 2
+			elseif next == '('
+				start = cur.pos + 2
+				stop = findfirst(k -> cur.chars[k] == '\\' && get(cur.chars, k + 1, ' ') == ')', start:length(cur.chars))
+				last_math = stop === nothing ? length(cur.chars) : start + stop - 2
+				math = _TexPlainCursor(cur.chars[start:last_math], 1, _tex_plain_font(font, :math))
+				print(out, _tex_plain_until!(math, false))
+				cur.pos = last_math + 3
+			else
+				print(out, _tex_plain_control!(cur))
+			end
+		else
+			cur.pos += 1
+			c == '{' ? (depth += 1) : c == '}' ? (depth -= 1) :
+				print(out, _tex_plain_styled(string(c == '~' ? ' ' : c), font))
+		end
+		depth <= 0 && break
+	end
+	cur.font = outer
+	return String(take!(out))
+end
+
+# One macro argument taken literally (colour names, environment names).
 function _tex_plain_raw_arg!(cur::_TexPlainCursor)
 	_tex_plain_skip_spaces!(cur)
 	_tex_plain_done(cur) && return ""
@@ -1276,9 +1338,45 @@ function _tex_plain_raw_arg!(cur::_TexPlainCursor)
 	return String(take!(out))
 end
 
-# Parenthesise a fraction/root operand unless it is a single "word" or number.
-_tex_plain_operand(s::AbstractString) =
-	occursin(r"^[\p{L}\p{M}\p{N}.]*$", s) ? String(s) : "(" * s * ")"
+# An operand of a fraction or root, in parentheses where it would be misread
+# without: a numerator that is not a product, a denominator or radicand of
+# several factors (`\frac{1}{2x}` is "1/(2x)"). A factor is a number, a word, a
+# letter with its accents and scripts, a differential (`\partial x`), or what
+# stands in bars or parentheses, each also under a root.
+const _TEX_PLAIN_SCRIPT = r"<(su[bp])>(?:(?!</?\1>).)*</\1>"s
+const _TEX_PLAIN_ONE_FACTOR = raw"[√∛∜]?(?:[\p{N}.]+|[\p{L}\p{M}]+|(?:\ufdd0?[∂∇Δδd])?\ufdd0?\p{L}\p{M}*|\|[^|]*\||‖[^‖]*‖|\([^()]*\))"
+const _TEX_PLAIN_FACTOR = Regex("^(?:$(_TEX_PLAIN_ONE_FACTOR))?\$")
+const _TEX_PLAIN_PRODUCT = Regex("^(?>$(_TEX_PLAIN_ONE_FACTOR)|[∂∇⋅×])*+\$")
+
+function _tex_plain_operand(s::AbstractString, single::Bool)
+	bare = replace(replace(s, _TEX_PLAIN_SCRIPT => ""), _TEX_PLAIN_BOLD => "")
+	return occursin(single ? _TEX_PLAIN_FACTOR : _TEX_PLAIN_PRODUCT, bare) ? String(s) : "(" * s * ")"
+end
+
+# `arg` under the accent `name`: on its letter, which scripts may follow
+# (`\hat{E_z}`), or, for a line over or under several, on every character.
+# Another accent over several letters has no plain form and is left out.
+function _tex_plain_accent(arg::AbstractString, name::String)
+	mark = _TEX_PLAIN_ACCENTS[name]
+	letters = count(c -> !(_tex_plain_is_mark(c) || _tex_plain_is_combining(c)), replace(arg, _TEX_PLAIN_SCRIPT => ""))
+	all = name in ("overline", "underline") || (name == "bar" && letters > 1)
+	if !(all || letters == 1)
+		letters > 1 && _tex_plain_warn_unsupported(name, "over several letters is left out")
+		return String(arg)
+	end
+	out = IOBuffer()
+	tag = done = false
+	for c in arg
+		print(out, c)
+		c == '<' && (tag = true)
+		if !(tag || done || _tex_plain_is_mark(c) || _tex_plain_is_combining(c))
+			print(out, mark)
+			done = !all
+		end
+		c == '>' && (tag = false)
+	end
+	return String(take!(out))
+end
 
 function _tex_plain_control!(cur::_TexPlainCursor)
 	n = length(cur.chars)
@@ -1287,7 +1385,7 @@ function _tex_plain_control!(cur::_TexPlainCursor)
 	c = cur.chars[cur.pos]
 	if !_mathtext_isletter(c)
 		cur.pos += 1
-		return get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c))
+		return _tex_plain_styled(get(_TEX_PLAIN_CONTROL_SYMBOLS, c, string(c)), cur.font)
 	end
 	stop = cur.pos
 	while stop < n && _mathtext_isletter(cur.chars[stop + 1])
@@ -1298,19 +1396,77 @@ function _tex_plain_control!(cur::_TexPlainCursor)
 	return _tex_plain_macro!(cur, name)
 end
 
+# Matrix environments and the signs around them: written on one line, the rows
+# separated by semicolons, "(a b; c d)".
+const _TEX_PLAIN_MATRICES = Dict(
+	"pmatrix" => ("(", ")"), "bmatrix" => ("[", "]"), "Bmatrix" => ("{", "}"),
+	"vmatrix" => ("|", "|"), "Vmatrix" => ("‖", "‖"),
+)
+
+# The matrix whose `\begin{environment}` was just read, up to its `\end`.
+function _tex_plain_matrix!(cur::_TexPlainCursor, environment::String)
+	rest = String(cur.chars[cur.pos:end])
+	depth, stop, after = 1, ncodeunits(rest), ncodeunits(rest)
+	for m in eachmatch(Regex("\\\\(begin|end)\\{\\Q$(environment)\\E\\}"), rest)
+		depth += m.captures[1] == "begin" ? 1 : -1
+		depth == 0 || continue
+		stop, after = m.offset - 1, m.offset + ncodeunits(m.match) - 1
+		break
+	end
+	body = _tex_plain_until!(_TexPlainCursor(collect(SubString(rest, 1, thisind(rest, stop))), 1, cur.font), false)
+	cur.pos += length(SubString(rest, 1, thisind(rest, after)))
+	rows = filter!(!isempty, strip.(split(body, '\n')))
+	left, right = _TEX_PLAIN_MATRICES[environment]
+	return left * join(rows, "; ") * right
+end
+
+# Whether the next atom multiplies the one just read: a letter, number,
+# opening bracket or named function, also after spaces.
+function _tex_plain_factor_follows(cur::_TexPlainCursor)
+	ahead = _TexPlainCursor(cur.chars, cur.pos, cur.font)
+	while !_tex_plain_done(ahead)
+		c = ahead.chars[ahead.pos]
+		if c in _TEX_PLAIN_WHITESPACE
+			ahead.pos += 1
+		elseif c == '\\' && get(ahead.chars, ahead.pos + 1, ' ') in ",:>;! "
+			ahead.pos += 2
+		else
+			break
+		end
+	end
+	class = _tex_plain_peek_class(ahead)
+	class === :name && return true
+	class === :ord || return false
+	c = ahead.chars[ahead.pos]
+	return !(c in ")]|/!'" || (c == '\\' && startswith(String(ahead.chars[ahead.pos:end]), r"\\(right|end|%|\||\})")))
+end
+
+# TeX separates an operator name from a following symbol (`\sin\theta`).
+function _tex_plain_spaced(cur::_TexPlainCursor, name::AbstractString)
+	next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
+	return (next == '\\' || _mathtext_isletter(next)) ? name * " " : String(name)
+end
+
 function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	symbol = get(_TEX_PLAIN_SYMBOLS, name, nothing)
-	symbol === nothing || return symbol
+	symbol === nothing || return _tex_plain_styled(symbol, cur.font)
+	upright = _tex_plain_font(cur.font, :up)
 	if name in _TEX_PLAIN_FUNCTION_NAMES
-		# TeX separates an operator name from a following symbol (`\sin\theta`).
-		next = _tex_plain_done(cur) ? ' ' : cur.chars[cur.pos]
-		return (next == '\\' || _mathtext_isletter(next)) ? name * " " : name
-	end
-	name in _TEX_PLAIN_IGNORED && return ""
-	name in _TEX_PLAIN_FONT_MACROS && return _tex_plain_arg!(cur)
-	name in _TEX_PLAIN_TEXT_MACROS && return _tex_plain_raw_arg!(cur)
-	if name == "mathbb"
-		arg = _tex_plain_arg!(cur)
+		return _tex_plain_spaced(cur, _tex_plain_styled(name, upright))
+	elseif haskey(_TEX_PLAIN_FONT_MACROS, name)
+		return _tex_plain_arg!(cur, _tex_plain_font(cur.font, _TEX_PLAIN_FONT_MACROS[name]))
+	elseif haskey(_TEX_PLAIN_FONT_DECLARATIONS, name)
+		cur.font = _TEX_PLAIN_FONT_DECLARATIONS[name]
+		return ""
+	elseif name in _TEX_PLAIN_IGNORED
+		return ""
+	elseif name in _MATHTEXT_TEXT_MACROS
+		return _tex_plain_text_arg!(cur, name == "textbf" ? :bf : name in ("textit", "textsl", "emph") ? _tex_plain_font(cur.font, :it) : upright)
+	elseif name == "operatorname"
+		!_tex_plain_done(cur) && cur.chars[cur.pos] == '*' && (cur.pos += 1)
+		return _tex_plain_spaced(cur, _tex_plain_arg!(cur, upright))
+	elseif name == "mathbb"
+		arg = _tex_plain_arg!(cur, :up)
 		return get(_TEX_PLAIN_BLACKBOARD, arg, arg)
 	elseif name in _TEX_PLAIN_DELIMITER_SIZES
 		_tex_plain_skip_spaces!(cur)
@@ -1318,28 +1474,24 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 		!_tex_plain_done(cur) && cur.chars[cur.pos] == '.' && (cur.pos += 1)
 		return ""
 	elseif haskey(_TEX_PLAIN_ACCENTS, name)
-		mark = _TEX_PLAIN_ACCENTS[name]
-		arg = _tex_plain_arg!(cur)
-		length(arg) == 1 && return arg * mark
-		if name in ("overline", "underline", "bar")
-			return join(string(ch, mark) for ch in arg)
-		end
-		return arg
+		return _tex_plain_accent(_tex_plain_arg!(cur), name)
 	elseif name in ("frac", "dfrac", "tfrac", "cfrac")
 		numerator = _tex_plain_arg!(cur)
 		denominator = _tex_plain_arg!(cur)
-		return _tex_plain_operand(numerator) * "/" * _tex_plain_operand(denominator)
+		fraction = _tex_plain_operand(numerator, false) * "/" * _tex_plain_operand(denominator, true)
+		# "1/2x" reads as 1/(2x): a factor after the fraction needs it grouped.
+		return _tex_plain_factor_follows(cur) ? "(" * fraction * ")" : fraction
 	elseif name == "sqrt"
 		_tex_plain_skip_spaces!(cur)
 		index = ""
 		if !_tex_plain_done(cur) && cur.chars[cur.pos] == '['
 			close = findnext(==(']'), cur.chars, cur.pos)
 			if close !== nothing
-				index = _tex_to_plain(String(cur.chars[(cur.pos + 1):(close - 1)]))
+				index = _tex_plain_until!(_TexPlainCursor(cur.chars[(cur.pos + 1):(close - 1)], 1, cur.font), false)
 				cur.pos = close + 1
 			end
 		end
-		radicand = _tex_plain_operand(_tex_plain_arg!(cur))
+		radicand = _tex_plain_operand(_tex_plain_arg!(cur), true)
 		index == "3" && return "∛" * radicand
 		index == "4" && return "∜" * radicand
 		isempty(index) && return "√" * radicand
@@ -1356,6 +1508,7 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	elseif name == "begin"
 		environment = _tex_plain_raw_arg!(cur)
 		environment in ("array", "tabular") && _tex_plain_raw_arg!(cur)   # column spec
+		haskey(_TEX_PLAIN_MATRICES, environment) && return _tex_plain_matrix!(cur, environment)
 		return ""
 	elseif name == "unicode"
 		arg = strip(_tex_plain_raw_arg!(cur))
@@ -1366,6 +1519,7 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 	end
 	# Unknown macro: shown as written, with its braced arguments, so nothing is
 	# silently lost.
+	_tex_plain_warn_unsupported(name)
 	out = IOBuffer()
 	print(out, '\\', name)
 	while !_tex_plain_done(cur) && cur.chars[cur.pos] == '{'
@@ -1373,4 +1527,20 @@ function _tex_plain_macro!(cur::_TexPlainCursor, name::String)
 		print(out, '{', _tex_plain_until!(cur, true), '}')
 	end
 	return String(take!(out))
+end
+
+# Macros reported as unsupported; each warns once per session.
+const _TEX_PLAIN_WARNED = Set{String}()
+const _TEX_PLAIN_WARNED_LOCK = ReentrantLock()
+
+function _tex_plain_warn_unsupported(name::String, effect::String = "is shown as written")
+	lock(_TEX_PLAIN_WARNED_LOCK) do
+		name in _TEX_PLAIN_WARNED && return true
+		push!(_TEX_PLAIN_WARNED, name)
+		return false
+	end && return nothing
+	@warn "plotly.js cannot typeset math in this text (3-D axis titles, tick labels and points; bar, slice, " *
+		"cell, node and shape labels): `\\$(name)` $(effect). Supported there: Greek letters and " *
+		"common symbols, `_{…}`, `^{…}`, `\\mathbf`, `\\mathit`, `\\mathrm`, `\\text`, `\\frac`, `\\sqrt` and accents."
+	return nothing
 end

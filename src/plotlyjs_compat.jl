@@ -242,38 +242,36 @@ const _TRANSPARENT_BACKGROUND = "rgba(0,0,0,0)"
 # Rationals are written as numbers (`_PLOTLY_JSON_STYLE`, src/api.jl).
 const _JSON_NONFINITE_AS_NULL = (allownan = true, nan = "null", inf = "null", ninf = "null", _PLOTLY_JSON_STYLE...)
 
-# `json` of a figure: the plotly figure JSON, with non-finite numbers written
-# as `null` (plotly.js draws them as gaps) like `savefig(...; format = "json")`
-# does, where PlotlyBase's own serialiser raises on NaN/Inf. `kwargs` are
-# JSON.jl's; the non-finite keywords may be overridden. A grid figure
-# serialises its plotly figure, not its fields. The positional indent of the
-# documented `json(fig, 2)` form is JSON.jl's `pretty` keyword (its own
-# two-argument method is `json(filename, obj)`, which would bypass the
-# figure methods).
-if _JSON_IS_OWN
-	# JSON.jl's writer keywords (the fields of its `WriteOptions`, `pretty`
-	# included); any other keyword reached JSON.jl as a MethodError.
-	const _JSON_WRITE_KEYWORDS = isdefined(PlotlyBase.JSON, :WriteOptions) ?
-		Tuple(unique((:pretty, fieldnames(PlotlyBase.JSON.WriteOptions)...))) : nothing
-	_check_json_keywords(kwargs) =
-		_JSON_WRITE_KEYWORDS === nothing ? nothing : _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
-	json(p::Plot; kwargs...) = (_check_json_keywords(kwargs);
-		PlotlyBase.JSON.json(p; _JSON_NONFINITE_AS_NULL..., kwargs...))
-	json(io::IO, p::Plot; kwargs...) = (_check_json_keywords(kwargs);
-		PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL..., kwargs...))
-	json(sp::SyncPlot; kwargs...) = json(sp.plot; kwargs...)
-	json(io::IO, sp::SyncPlot; kwargs...) = json(io, sp.plot; kwargs...)
-	json(sf::SubplotFigure; kwargs...) = json(getfield(sf, :fig); kwargs...)
-	json(io::IO, sf::SubplotFigure; kwargs...) = json(io, getfield(sf, :fig); kwargs...)
-	function json(fig::Union{Plot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
-		(indent isa Bool || indent < 0) && throw(ArgumentError(
-			"json: the indent must be a non-negative integer; got $(repr(indent)).",
-		))
-		haskey(kwargs, :pretty) && throw(ArgumentError(
-			"json: pass the indent positionally or as `pretty`, not both.",
-		))
-		return json(fig; pretty = Int(indent), kwargs...)
-	end
+# A `Plot` of generic traces: what PlotlySupply and `Plot(...)` build.
+const _GenericTracePlot = Plot{<:AbstractVector{<:GenericTrace}}
+
+# `json` of a figure (JSON.jl's function, which PlotlyBase re-exports): the
+# plotly figure JSON with non-finite numbers written as `null` (plotly.js draws
+# them as gaps), as `savefig(...; format = "json")` writes it, where JSON.jl
+# alone raises on NaN/Inf. `kwargs` are JSON.jl's; the non-finite keywords may
+# be overridden. A window or grid serialises its plotly figure, not its fields.
+const _JSON_WRITE_KEYWORDS = Tuple(unique((:pretty, fieldnames(JSON.WriteOptions)...)))
+_check_json_keywords(kwargs) = _compat_reject_keywords("json", kwargs, _JSON_WRITE_KEYWORDS)
+function JSON.json(p::_GenericTracePlot; kwargs...)
+	_check_json_keywords(kwargs)
+	return invoke(JSON.json, Tuple{Any}, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+end
+function JSON.json(io::IO, p::_GenericTracePlot; kwargs...)
+	_check_json_keywords(kwargs)
+	return invoke(JSON.json, Tuple{IO, Any}, io, p; _JSON_NONFINITE_AS_NULL..., kwargs...)
+end
+JSON.json(fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	JSON.json(_plot_obj(fig); kwargs...)
+JSON.json(io::IO, fig::Union{SyncPlot, SubplotFigure}; kwargs...) =
+	JSON.json(io, _plot_obj(fig); kwargs...)
+function JSON.json(fig::Union{_GenericTracePlot, SyncPlot, SubplotFigure}, indent::Integer; kwargs...)
+	(indent isa Bool || indent < 0) && throw(ArgumentError(
+		"json: the indent must be a non-negative integer; got $(repr(indent)).",
+	))
+	haskey(kwargs, :pretty) && throw(ArgumentError(
+		"json: pass the indent positionally or as `pretty`, not both.",
+	))
+	return JSON.json(fig; pretty = Int(indent), kwargs...)
 end
 
 # Plots built by PlotlySupply (and `Plot(...)` of generic traces) serialise
@@ -281,7 +279,6 @@ end
 # `string` of a figure, and the plotly JSON MIME type. These methods are
 # narrower than PlotlyBase's (a `Plot` of any trace vector), so they extend
 # rather than replace them.
-const _GenericTracePlot = Plot{<:AbstractVector{<:GenericTrace}}
 function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwargs...)
 	_compat_reject_keywords("savejson", kwargs)
 	lowercase(splitext(filename)[2]) == ".json" || throw(ArgumentError(
@@ -292,12 +289,109 @@ function PlotlyBase.savejson(p::_GenericTracePlot, filename::AbstractString; kwa
 	savefig(filename, p; format = "json")
 	return p
 end
-Base.print(io::IO, p::_GenericTracePlot) = (PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
-# The displays below hand the figure to a stock plotly.js (Jupyter, VS Code,
-# Documenter): 3-D scenes framed for the patched label pads are framed again
-# for gl-axes's constants on a copy (`_s3_stock_copy`, O10).
+Base.print(io::IO, p::_GenericTracePlot) = (JSON.json(io, p; _JSON_NONFINITE_AS_NULL...); nothing)
+
+# `p` for a stock plotly.js (Jupyter, VS Code, Documenter, readers of a JSON
+# export), as a copy when something has to change: 3-D scenes are framed for its
+# fixed label distances (`_s3_stock_copy`), axes state what the patched copy
+# does by default (plotlyjs_compat_asset.jl: `secondary_ticks`,
+# `overflow_labels`), a math title at the top edge gets the pad that puts it on
+# the line of a plain one, and colorbar tick labels hold no math, which a stock
+# plotly.js never finishes drawing (the page stays empty).
+function _stock_copy(p::Plot; size = nothing, pan::Bool = true)
+	stock = _s3_stock_copy(p; size, pan)
+	layout_updates = Pair{Symbol, Any}[]
+	for (key, value) in p.layout.fields
+		_automatic_secondary_ticks(p.layout, key, value) && push!(layout_updates, Symbol(key, :_tickmode) => "auto")
+		_keeps_overflow_labels(p.layout, key, value) && push!(layout_updates, Symbol(key, :_ticklabeloverflow) => "allow")
+		startswith(String(key), "coloraxis") || continue
+		labels = _stock_bar_labels(_cmn_mapping_get(value, :colorbar))
+		labels === nothing || push!(layout_updates, Symbol(key, :_colorbar_ticktext) => labels)
+	end
+	pad = _stock_title_pad(p)
+	pad === nothing || push!(layout_updates, :title_pad_t => pad)
+	trace_updates = Tuple{Int, Symbol, Any}[]
+	for (index, trace) in enumerate(p.data), path in ((:colorbar,), (:marker, :colorbar), (:line, :colorbar))
+		labels = _stock_bar_labels(foldl(_cmn_mapping_get, path; init = trace.fields))
+		labels === nothing || push!(trace_updates, (index, Symbol(join(path, "_"), :_ticktext), labels))
+	end
+	isempty(layout_updates) && isempty(trace_updates) && return stock
+	stock === p && (stock = Plot(copy(p.data), deepcopy(p.layout), p.frames; config = p.config))
+	for (name, value) in layout_updates
+		stock.layout[name] = value
+	end
+	for (index, name, labels) in trace_updates
+		stock.data[index] === p.data[index] &&
+			(stock.data[index] = _clone_trace_for_mutation(p.data[index], IdDict{Any, Any}()))
+		stock.data[index][name] = labels
+	end
+	return stock
+end
+
+# `title.pad.t` (px) that gives a math title hung from the top edge the baseline
+# of a plain one in a stock plotly.js; `nothing` for any other title. A plain
+# title has its baseline 0.7 em below its anchor. The box of a formula is centred
+# a quarter em above the anchor instead (svg_text_utils.js), which cut it off at
+# the edge of the page.
+function _stock_title_pad(p::Plot)
+	title = _text_title_dict(p)
+	(title !== nothing && startswith(title[:text], '$') && get(title, :yanchor, nothing) == "top") || return nothing
+	size = _legend_title_font_size(p, title)
+	family = something(_fin_string(_cmn_mapping_get(get(title, :font, nothing), :family)), _text_scope_family())
+	(_, math, display) = first(_text_math_segments(title[:text]))
+	box = _text_math_box(math, _text_drawn_family(family), _text_math_font(), _text_inherits_text_font(), display)
+	pad = something(_legend_real(_cmn_mapping_get(get(title, :pad, nothing), :t)), 0.0)
+	return round(pad + size * (0.95 - (box.h - box.d) / 2); digits = 2)
+end
+
+# The tick labels of a colorbar with their math in Unicode; `nothing` when
+# they hold none.
+function _stock_bar_labels(bar)
+	labels = _cmn_mapping_get(bar, :ticktext)
+	labels isa AbstractVector || return nothing
+	has_math(label) = label isa AbstractString && occursin(_HTML_MATH_PATTERN, label)
+	any(has_math, labels) || return nothing
+	return map(labels) do label
+		has_math(label) || return label
+		try
+			return _math_to_plain(String(label))
+		catch err
+			err isa ArgumentError || rethrow()
+			return replace(label, '$' => "&#36;")      # TeX that cannot be read: its source
+		end
+	end
+end
+
+# Whether the margin grows to hold the tick labels of an axis (`automargin`),
+# so that none has to be left out at the edge of the page. Labels inside the
+# axes are left out past its ends, as plotly.js does by default.
+function _keeps_overflow_labels(layout::Layout, key::Symbol, axis)
+	occursin(r"^[xy]axis\d*$", String(key)) || return false
+	template_axis = _axes_template_entry(layout, startswith(String(key), "x") ? :xaxis : :yaxis)
+	value(name) = something(_cmn_mapping_get(axis, name), _cmn_mapping_get(template_axis, name), Some(nothing))
+	return value(:automargin) === true && value(:ticklabeloverflow) === nothing &&
+		!occursin("inside", string(value(:ticklabelposition)))
+end
+
+function _automatic_secondary_ticks(layout::Layout, key::Symbol, axis)
+	over = _cmn_mapping_get(axis, :overlaying)
+	over isa Union{AbstractString, Symbol} && occursin(r"^[xy]\d*$", String(over)) || return false
+	template_axis = _axes_template_entry(layout, startswith(String(key), "x") ? :xaxis : :yaxis)
+	return all((:tickmode, :tickvals, :dtick)) do name
+		_cmn_mapping_get(axis, name) === nothing && _cmn_mapping_get(template_axis, name) === nothing
+	end
+end
+
+# The figure a notebook shows: settled like an exported one (a `Plot` built by
+# hand is not, and may hold spellings plotly.js 4 no longer reads), for a stock
+# plotly.js.
+function _notebook_copy(p::Plot)
+	settled = _settled_commit_copy(p, p.data, p.layout)
+	return _stock_copy(settled === nothing ? p : settled)
+end
+
 Base.show(io::IO, ::MIME"application/vnd.plotly.v1+json", p::_GenericTracePlot) =
-	(PlotlyBase.JSON.json(io, _s3_stock_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
+	(JSON.json(io, _notebook_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
 
 # The lowered (plain Dict/Array) form of a figure part, with every non-finite
 # number replaced by `nothing` (JSON `null`, which plotly.js draws as a gap).
@@ -307,21 +401,35 @@ _nonfinite_as_nothing(x::AbstractArray{<:Union{Integer,AbstractString,Nothing,Mi
 _nonfinite_as_nothing(x::Union{AbstractArray,Tuple}) = map(_nonfinite_as_nothing, x)
 _nonfinite_as_nothing(x) = x
 
-_symbol_fields(d::AbstractDict) = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(d))
-
-# The text/html MIME type (notebooks, Documenter pages, VS Code) goes through
-# PlotlyBase's `to_html`, whose serialiser raises on NaN/Inf: it renders a
-# copy built from the figure's lowered form with non-finite numbers as `null`,
-# the same document `json(fig)` describes. The figure itself is not changed.
-function Base.show(io::IO, mime::MIME"text/html", p::_GenericTracePlot; kwargs...)
-	lowered = PlotlyBase.JSON.lower(_s3_stock_copy(p))
-	data = [GenericTrace(_symbol_fields(_nonfinite_as_nothing(t))) for t in lowered[:data]]
-	layout = Layout()
-	# Set directly: the constructor would merge the layout defaults again.
-	layout.fields = _symbol_fields(_nonfinite_as_nothing(lowered[:layout]))
-	frames = [PlotlyFrame{Dict{Symbol,Any}}(_symbol_fields(_nonfinite_as_nothing(f))) for f in lowered[:frames]]
-	q = Plot(data, layout, isempty(frames) ? PlotlyFrame[] : frames, p.divid, p.config)
-	return PlotlyBase.to_html(io, q; kwargs...)
+# Notebooks, Documenter pages and VS Code show a figure through the text/html MIME
+# type. The output is a fragment that loads the plotly.js version of this package
+# from its CDN, once per page. It is the stock plotly.js (`_stock_copy`). Every
+# show has its own div id, so a page can show one figure several times.
+function Base.show(io::IO, ::MIME"text/html", p::_GenericTracePlot)
+	figure = merge(_html_figure(_notebook_copy(p)), (divid = string(PlotlyBase.uuid4()),))
+	figure.config[:showSendToCloud] = false
+	print(io, """
+$(_html_figure_div(figure))
+<script type="text/javascript">
+(function () {
+  var page = window.__plotlysupplyPlotlyJS || (window.__plotlysupplyPlotlyJS = {});
+  var url = $(_json_html(_PLOTLY_CDN_URL));
+  var plotly = page[url] || (page[url] = new Promise(function (resolve, reject) {
+    if (window.Plotly && window.Plotly.version === $(_json_html(_PLOTLYJS_VERSION))) { resolve(); return; }
+    var script = document.createElement("script");
+    script.src = url;
+    script.charset = "utf-8";
+    script.onload = resolve;
+    script.onerror = function () { delete page[url]; reject(new Error("plotly.js could not be loaded from " + url)); };
+    document.head.appendChild(script);
+  }));
+  plotly.then(function () {
+$(_html_draw_script(figure))
+  });
+})();
+</script>
+""")
+	return nothing
 end
 
 struct _ExportOptions
@@ -349,37 +457,64 @@ struct _PreparedRendererExport
 	# Some text may hold math (a `\$...\$` pair): the export window loads
 	# MathJax before drawing it.
 	math::Bool
+	# Some trace names places, which plotly.js looks up.
+	places::Bool
 end
 
 _PreparedRendererExport(data_js::String, layout_js::String, config_js::String, options::_ExportOptions) =
 	_PreparedRendererExport(
 		data_js, layout_js, config_js, options,
 		occursin(_HTML_MATH_PATTERN, layout_js) || occursin(_HTML_MATH_PATTERN, data_js),
+		occursin("\"locations\":", data_js),
 	)
 
-# The line of a draw script that loads MathJax (once per window) before a
-# figure with math is drawn (`_mathjax_lazy_loader_script`). A load that
-# failed is recorded in the page for `_EXPORT_MATHJAX_RESULT_JS`.
-_export_mathjax_js(prepared::_PreparedRendererExport) =
-	prepared.math ?
-	"    if (!(await window.__plotlysupplyLoadMathJax())) window.__plotlysupplyMathJaxFailed = true;\n" : ""
+# The lines of a draw script that load MathJax (once per window) before a figure
+# with math is drawn (`_MATHJAX_LOADER_JS`). What went wrong is recorded in the
+# page for `_EXPORT_NOTES_JS`.
+_export_mathjax_js(prepared::_PreparedRendererExport) = prepared.math ? """
+    window.__plotlysupplyTexErrors.length = 0;
+    if (!(await window.__plotlysupplyLoadMathJax($(_mathjax_local_settings_js())))) window.__plotlysupplyMathJaxFailed = true;
+""" : ""
 
-# Whether MathJax was loaded for every draw of the export just captured (and
-# the record cleared for the next one).
-const _EXPORT_MATHJAX_RESULT_JS = "(function () { const failed = window.__plotlysupplyMathJaxFailed === true; " *
-	"window.__plotlysupplyMathJaxFailed = false; return !failed; })()"
+# What went wrong while the export just captured was drawn: whether MathJax was
+# loaded for every draw, the TeX it could not parse (`[source, message]` pairs),
+# and the places it drew nothing for as `[place, reason]` pairs (patches
+# `unknown_country`, `unknown_state`, `missing_outline`, `missing_feature`). The
+# record is cleared for the next export.
+const _EXPORT_NOTES_JS = """
+(function () {
+  const loaded = window.__plotlysupplyMathJaxFailed !== true, places = window.__plotlysupplyUnknownPlaces;
+  window.__plotlysupplyMathJaxFailed = false;
+  delete window.__plotlysupplyUnknownPlaces;
+  return {loaded: loaded, errors: window.__plotlysupplyTexErrors.splice(0), places: places ? Array.from(places) : []};
+})()
+"""
 
 # Set while exports cannot load MathJax: the warning is given once per such
 # run of failures, and an export that typesets its math again ends the run.
 const _EXPORT_MATHJAX_FAILING = Threads.Atomic{Bool}(false)
 
-function _note_export_mathjax(typeset::Bool)
-	if typeset
-		_EXPORT_MATHJAX_FAILING[] = false
+function _note_export(prepared::_PreparedRendererExport, result)
+	if result["loaded"] === true
+		prepared.math && (_EXPORT_MATHJAX_FAILING[] = false)
 	elseif !Threads.atomic_xchg!(_EXPORT_MATHJAX_FAILING, true)
-		@warn "savefig: MathJax could not be loaded from $(_MATHJAX_CDN_URL), so the math " *
-			"(`\$...\$`) of the figure is drawn as TeX source. Math labels need access to that " *
-			"CDN; the next export with math loads MathJax again."
+		@warn "savefig: MathJax $(_MATHJAX_VERSION) could not be loaded, so the math (`\$...\$`) of the " *
+			"figure is drawn as TeX source. The next export with math tries again."
+	end
+	for (tex, message) in unique(Tuple(String.(pair)) for pair in result["errors"])
+		@warn "savefig: MathJax could not typeset a label, so its TeX source is drawn: $message" label = "\$$tex\$"
+	end
+	places = [(String(place), String(reason)) for (place, reason) in result["places"]]
+	# A map of one region holds the outlines of that region only, so a missing outline
+	# says nothing there.
+	occursin(r"\"scope\":\"(?!world)", prepared.layout_js) && filter!(entry -> entry[2] != "outline", places)
+	for (reasons, what) in (
+			(("country names", "USA-states"), "plotly.js does not know these locations, so nothing is drawn for them"),
+			(("outline",), "the map has no outline of these locations, so nothing is drawn for them (a wrong code, " *
+				"or a place too small for the map; `layout.geo.resolution = 50` has more places)"),
+			(("geojson-id",), "the GeoJSON has no feature for these locations, so nothing is drawn for them"))
+		names = [place for (place, reason) in places if reason in reasons]
+		isempty(names) || @warn "savefig: $what: " * join(names, "; ")
 	end
 	return nothing
 end
@@ -674,6 +809,7 @@ function _export_source(p::Plot, options::_ExportOptions; pan::Bool = true)
 	tight_layout!(export_copy)
 	_finalize_figure!(export_copy; size = (options.width, options.height))
 	_s3_refit_scenes!(export_copy, p, (options.width, options.height); pan = pan)
+	pan && _fin_warn_crowded(export_copy, (options.width, options.height))
 	return export_copy
 end
 
@@ -723,8 +859,10 @@ const _BACKGROUND_SUBPLOT_TRACES = Dict{String,Tuple{Symbol,String}}(
 # clears the plot area and every 3-D scene, polar, ternary, geo and smith
 # background, so nothing opaque remains behind the data.
 function _apply_export_background!(layout::AbstractDict, data::AbstractVector, background::String)
+	transparent = background == _TRANSPARENT_BACKGROUND
+	transparent && (background = _clear_page_colour(layout))
 	_lowered_set!(layout, :paper_bgcolor, background)
-	background == _TRANSPARENT_BACKGROUND || return layout
+	transparent || return layout
 	_lowered_set!(layout, :plot_bgcolor, background)
 	subplots = Set{String}()
 	for key in keys(layout)
@@ -752,6 +890,21 @@ function _apply_export_background!(layout::AbstractDict, data::AbstractVector, b
 		end
 	end
 	return layout
+end
+
+# The colour of the page (the figure's, its template's, white) with alpha 0. plotly.js
+# picks ink by the page's colour also when nothing of it shows: on "rgba(0,0,0,0)" the
+# links of a Sankey diagram were white.
+function _clear_page_colour(layout::AbstractDict)
+	template = _lowered_get(_lowered_get(layout, :template, Dict()), :layout, Dict())
+	page = something(_lowered_get(layout, :paper_bgcolor), _lowered_get(template, :paper_bgcolor), "white")
+	colour = try
+		_parse_color(page, "savefig")
+	catch err
+		err isa ArgumentError || rethrow()
+		return "rgba(255,255,255,0)"      # plotly.js draws a colour it cannot read as white
+	end
+	return _rgba_string((colour[1], colour[2], colour[3], 0.0))
 end
 
 # plotly.js derives SVG ids and colorbar classes from each trace's random
@@ -784,7 +937,7 @@ end
 # A large dense numeric array (a 2000 x 2000 heatmap is 4 million numbers) costs
 # far more as JSON text than as bytes: about 19 characters per number against
 # 10.7 for base64 of a Float64, and the export window has to parse every digit.
-# plotly.js (2.28 and later; the bundled one is 2.35) reads a data array given
+# plotly.js (2.28 and later) reads a data array given
 # as `{dtype, bdata, shape}`, so the arrays that carry the data of a trace are
 # sent that way once they have `_EXPORT_TYPED_ARRAY_MIN` elements. Smaller
 # arrays, other attributes and other element types (Int64, dates, strings, ...:
@@ -800,7 +953,7 @@ struct _TypedArrayPayload
 	shape::Union{Nothing,String}
 end
 
-function PlotlyBase.JSON.lower(payload::_TypedArrayPayload)
+function JSON.lower(payload::_TypedArrayPayload)
 	out = Dict{String,Any}("dtype" => payload.dtype, "bdata" => payload.bdata)
 	payload.shape === nothing || (out["shape"] = payload.shape)
 	return out
@@ -862,8 +1015,8 @@ function _prepare_renderer_export(
 )
 	resolved = options === nothing ? _normalize_export_options(p, kwargs) : options
 	figure = source === nothing ? _export_source(p, resolved) : source
-	data = Any[PlotlyBase.JSON.lower(trace) for trace in figure.data]
-	layout = PlotlyBase.JSON.lower(figure.layout)
+	data = Any[JSON.lower(trace) for trace in figure.data]
+	layout = JSON.lower(figure.layout)
 	resolved.background === nothing ||
 		_apply_export_background!(layout, data, resolved.background)
 	resolved.deterministic && _assign_export_uids!(data)
@@ -967,7 +1120,7 @@ end
 # "</script>", "<!--" or "<script" and change how the HTML parser ends the
 # block. U+2028/U+2029 are escaped for pre-ES2019 JavaScript parsers.
 function _json_html(x)
-	json = PlotlyBase.JSON.json(x; _JSON_NONFINITE_AS_NULL...)
+	json = JSON.json(x; _JSON_NONFINITE_AS_NULL...)
 	return replace(
 		json,
 		"<" => "\\u003c",
@@ -1007,52 +1160,18 @@ const _HTML_MATH_PATTERN = r"\$[^$]*\$"
 Write `p` as a standalone HTML page. The page embeds the bundled plotly.js
 $(_PLOTLYJS_VERSION) that desktop plots and image exports render with (so it
 draws exactly like them and needs no network for plotly.js) and loads MathJax
-2.7.9 from its CDN when it is opened, only when the figure has math (a `\$...\$`
-pair in some text). Geo maps also need network: plotly.js fetches their
-topology (topojson) from `cdn.plot.ly`, and tile maps their tiles, so offline
-such a map draws no coastlines. Non-finite numbers become `null` and
+$(_MATHJAX_VERSION) from its CDN when it is opened, only when the figure has math
+(a `\$...\$` pair in some text). Geo maps also need network: plotly.js fetches
+their topology (topojson) from `cdn.plot.ly`, and tile maps their tiles, so
+offline such a map draws no coastlines. Non-finite numbers become `null` and
 every embedded JSON blob is escaped so user text cannot end the inline script.
 """
 function _savefig_html(io::IO, p::Plot; background::Union{Nothing,String} = nothing)
-	lowered = PlotlyBase.JSON.lower(p)
-	data = lowered[:data]
-	layout = lowered[:layout]
-	frames = lowered[:frames]
-	config = lowered[:config]
-	background === nothing || _apply_export_background!(layout, data, background)
-	get!(config, :responsive, true)
-
-	base_url_line = ""
-	if p.config.showLink === true || p.config.showEditInChartStudio === true
-		url = something(p.config.plotlyServerURL, "https://plot.ly")
-		base_url_line = "window.PLOTLYENV.BASE_URL = $(_json_html(url));\n"
-	else
-		for key in (:plotlyServerURL, :linkText, :showLink)
-			haskey(config, key) && delete!(config, key)
-		end
-	end
-
-	data_json = _json_html(data)
-	layout_json = _json_html(layout)
-	config_json = _json_html(config)
-	frames_json = isempty(frames) ? "" : _json_html(frames)
-	# MathJax (a blocking script from its CDN) only when some text may hold
-	# math, i.e. a `$...$` pair (plotly.js's own test): a figure without it
-	# draws without network access.
-	mathjax_head = any(text -> occursin(_HTML_MATH_PATTERN, text),
-		(data_json, layout_json, config_json, frames_json)) ? _mathjax_head_html() : ""
-	then_frames = isempty(frames) ? "" :
-		".then(function () { return Plotly.addFrames(gd, $(frames_json)); })" *
-		".then(function () { return Plotly.animate(gd, null); })"
-	div_width = _html_css_length(_lowered_get(layout, :width), "100%")
-	div_height = _html_css_length(_lowered_get(layout, :height), "100%")
-	divid = string(p.divid)
+	figure = _html_figure(p; background = background)
 	# The same patched Plotly.js that desktop plots and image exports use, so
 	# the saved page draws mathematical legends and text exactly like them; the
 	# page opts in to putting data a late margin push left off its axes back on
-	# them (`_PLOTLYJS_REALIGN_LAYERS_REPLACEMENT`), as the desktop window does.
-	plotlyjs_script = _compatible_plotlyjs_inline_script()
-
+	# them (patch `realign_layers`), as the desktop window does.
 	print(
 		io,
 		"""
@@ -1061,19 +1180,14 @@ function _savefig_html(io::IO, p::Plot; background::Union{Nothing,String} = noth
 <head>
   <meta charset="utf-8" />
   <style>html, body { margin: 0; padding: 0; height: 100%; }</style>
-  <script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-$(mathjax_head)
-$(plotlyjs_script)
+$(_compatible_plotlyjs_inline_script())
 </head>
 <body>
-  <div id="$(_html_attribute(divid))" class="plotly-graph-div" style="height:$(div_height); width:$(div_width);"></div>
+$(_html_figure_div(figure))
   <script type="text/javascript">
-window.PLOTLYENV = window.PLOTLYENV || {};
 window.__plotlysupplyRealignLayers = true;
-$(base_url_line)(function () {
-  var gd = document.getElementById($(_json_html(divid)));
-  if (!gd) { return; }
-  Plotly.newPlot(gd, $(data_json), $(layout_json), $(config_json))$(then_frames);
+(function () {
+$(_html_draw_script(figure))
 })();
   </script>
 </body>
@@ -1083,13 +1197,63 @@ $(base_url_line)(function () {
 	return nothing
 end
 
+# The parts of a figure that an HTML page draws.
+function _html_figure(p::Plot; background::Union{Nothing,String} = nothing)
+	lowered = JSON.lower(p)
+	config = Dict{Symbol,Any}(pairs(lowered[:config]))
+	get!(config, :responsive, true)
+	background === nothing || _apply_export_background!(lowered[:layout], lowered[:data], background)
+	return (divid = string(p.divid), data = lowered[:data], layout = lowered[:layout],
+		frames = lowered[:frames], config = config)
+end
+
+function _html_figure_div(figure)
+	width = _html_css_length(_lowered_get(figure.layout, :width), "100%")
+	height = _html_css_length(_lowered_get(figure.layout, :height), "100%")
+	return "  <div id=\"$(_html_attribute(figure.divid))\" class=\"plotly-graph-div\" " *
+		"style=\"height:$height; width:$width;\"></div>"
+end
+
+# Longest time (ms) a page waits for MathJax before it draws a figure.
+const _HTML_MATHJAX_BUDGET_MS = 10_000
+
+# JavaScript statements that draw `figure` in its div once `Plotly` is defined. A
+# figure with math first waits for MathJax from its CDN, for a limited time; when
+# MathJax arrives later, the figure is drawn again. A MathJax 3 or 4 that the page
+# (a notebook) already has is used as it is, and an older one is left alone.
+function _html_draw_script(figure)
+	data, layout, config = _json_html(figure.data), _json_html(figure.layout), _json_html(figure.config)
+	frames = isempty(figure.frames) ? "" : _json_html(figure.frames)
+	animate = isempty(frames) ? "" :
+		".then(function () { return Plotly.addFrames(gd, $frames); })" *
+		".then(function () { return Plotly.animate(gd, null); })"
+	draw = """
+  var gd = document.getElementById($(_json_html(figure.divid)));
+  if (!gd) { return; }
+  var draw = function () {
+    return Plotly.newPlot(gd, $data, $layout, $config)$animate;
+  };"""
+	any(text -> occursin(_HTML_MATH_PATTERN, text), (data, layout, config, frames)) ||
+		return draw * "\n  draw();"
+	return draw * """
+
+  if (window.MathJax && window.MathJax.version) { draw(); return; }
+  if (!window.__plotlysupplyLoadMathJax) {$(_MATHJAX_LOADER_JS)  }
+  var settings = $(_mathjax_settings_js(; cdn = true));
+  window.__plotlysupplyLoadMathJax(settings, $(_HTML_MATHJAX_BUDGET_MS)).then(function (ready) {
+    draw();
+    if (ready) { return; }
+    window.__plotlysupplyLoadMathJax(settings).then(function (late) { if (late) { Plotly.redraw(gd); } });
+  });"""
+end
+
 function _savefig_json(io::IO, p::Plot; background::Union{Nothing,String} = nothing)
 	if background === nothing
-		PlotlyBase.JSON.json(io, p; _JSON_NONFINITE_AS_NULL...)
+		JSON.json(io, p; _JSON_NONFINITE_AS_NULL...)
 	else
-		lowered = PlotlyBase.JSON.lower(p)
+		lowered = JSON.lower(p)
 		_apply_export_background!(lowered[:layout], lowered[:data], background)
-		PlotlyBase.JSON.json(io, lowered; _JSON_NONFINITE_AS_NULL...)
+		JSON.json(io, lowered; _JSON_NONFINITE_AS_NULL...)
 	end
 	return nothing
 end
@@ -1101,9 +1265,9 @@ function _document_bytes(fmt::String, prepared::_PreparedDocumentExport)
 		_savefig_html(buffer, prepared.plot; background = background)
 	else
 		# A JSON document is drawn by whatever plotly.js reads it, most often a
-		# stock one: its scenes are framed for gl-axes's constant pads (O10).
+		# stock one.
 		options = prepared.options
-		stock = _s3_stock_copy(prepared.plot; size = (options.width, options.height), pan = false)
+		stock = _stock_copy(prepared.plot; size = (options.width, options.height), pan = false)
 		_savefig_json(buffer, stock; background = background)
 	end
 	return take!(buffer)
@@ -1152,8 +1316,15 @@ end
 # temporary div (position:absolute; left:-5000px) to the page and removes it
 # only when it succeeds: after a failed png/svg render the orphan would make
 # every later printed PDF/EPS page longer (an extra blank page), so the
-# leftovers are removed here.
+# leftovers are removed here. The TeX macros that a label of an earlier figure
+# defined (`\newcommand`, `\def`) are forgotten.
 const _EXPORT_RESET_DIV_JS = """
+    if (window.MathJax && MathJax._ && MathJax._.input) {
+      ['new-Command', 'new-Delimiter', 'new-Environment'].forEach(function(name) {
+        var macros = MathJax._.input.tex.MapHandler.MapHandler.getMap(name);
+        if (macros) macros.map.clear();
+      });
+    }
     Array.prototype.slice.call(document.body.children).forEach(function(el) {
       if (el === div || el.contains(div) || !el.style || el.style.left !== '-5000px') return;
       try { Plotly.purge(el); } catch (e) {}
@@ -1260,6 +1431,56 @@ const _SVG_XML_CHAR_CHECK_JS = raw"""
     }
 """
 
+# Cuts the long lines of an SVG into pieces before it is rasterized. The time a
+# CPU canvas needs for one path grows with the square of its length (measured: a
+# noisy line of 100 000 points 3.7 s, of 200 000 points 12 s, in pieces of 250
+# points 0.2 s). Neighbouring pieces share one segment, so the join between them
+# is drawn; a dash pattern is continued with `stroke-dashoffset`; the opacity
+# moves to a group around the pieces, which blends them once, as one path.
+# Shorter lines, splines and anything else keep their markup. The filled area
+# under a noisy curve takes the same quadratic time but cannot be cut without
+# seams: `hasLongFill` tells that the picture is to be drawn in strips, each with
+# the few edges that cross it (50 000 points: 20.8 s, in strips 1.7 s).
+const _CUT_LONG_LINES_JS = raw"""
+    const hasLongFill = function(markup) {
+      const mark = '<path class="js-fill" d="';
+      for (let at = markup.indexOf(mark); at >= 0; at = markup.indexOf(mark, at + 1)) {
+        if (markup.indexOf('"', at + mark.length) - at > 40000) return true;
+      }
+      return false;
+    };
+    const cutLongLines = function(markup) {
+      const long = 5000, piece = 250;
+      return markup.replace(/<path class="js-line" d="([^"]*)" style="([^"]*)"\/>/g, function(tag, d, style) {
+        if (d.length < 2 * long || /[^MLHV\d.,e+-]/.test(d) || style.includes('stroke-dashoffset')) return tag;
+        const lines = [];
+        let count = 0, x, y;
+        for (const step of d.matchAll(/([MLHV])([^MLHV]*)/g)) {
+          const at = step[2].split(',').map(Number);
+          if (at.length !== (step[1] === 'H' || step[1] === 'V' ? 1 : 2) || at.some(Number.isNaN)) return tag;
+          if (step[1] === 'H') { x = at[0]; } else if (step[1] === 'V') { y = at[0]; } else { x = at[0]; y = at[1]; }
+          if (step[1] === 'M') lines.push([]);
+          if (!lines.length) return tag;
+          lines[lines.length - 1].push([x, y]);
+          count += 1;
+        }
+        if (count < long) return tag;
+        let alpha = 1;
+        const look = style.replace(/(^|;)\s*(?:stroke-)?opacity:\s*([\d.]+)/g, function(all, start, value) { alpha *= Number(value); return start; });
+        const dashed = /stroke-dasharray:\s*[\d.]/.test(style);
+        let pieces = '';
+        for (const line of lines) {
+          let length = 0;
+          for (let i = 0; i === 0 || i < line.length - 1; i += piece) {
+            pieces += '<path d="M' + line.slice(i, i + piece + 2).join('L') + '" style="' + look + (dashed ? ' stroke-dashoffset: ' + length + 'px;' : '') + '"/>';
+            if (dashed) for (let k = i + 1; k <= i + piece && k < line.length; k++) length += Math.hypot(line[k][0] - line[k - 1][0], line[k][1] - line[k - 1][1]);
+          }
+        }
+        return '<g class="js-line" style="opacity: ' + alpha + ';">' + pieces + '</g>';
+      });
+    };
+"""
+
 # Draw the figure once with `Plotly.toImage` on the plain figure object (it
 # lays the figure out in its own hidden div; drawing into the export div
 # first would draw everything twice). The patched toImage puts subplot data
@@ -1334,7 +1555,8 @@ $(_RENDERER_RESULT_HANDOFF_JS)
       tag = tag.slice(0, -1) + ' viewBox="0 0 ' + $width_js + ' ' + $height_js + '">';
     }
     tag = tag.slice(0, -1) + ' preserveAspectRatio="none">';
-    const sized = svg.slice(0, root.index) + tag + svg.slice(root.index + root[0].length);
+$(_CUT_LONG_LINES_JS)
+    const sized = svg.slice(0, root.index) + tag + cutLongLines(svg.slice(root.index + root[0].length));
     const canvas = document.createElement('canvas');
     canvas.width = pixelsW;
     canvas.height = pixelsH;
@@ -1358,7 +1580,19 @@ $(_RENDERER_RESULT_HANDOFF_JS)
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, pixelsW, pixelsH);
       }
-      ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+      if (hasLongFill(svg)) {
+        const strip = 32;
+        for (let left = 0; left < pixelsW; left += strip) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(left, 0, strip, pixelsH);
+          ctx.clip();
+          ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+          ctx.restore();
+        }
+      } else {
+        ctx.drawImage(img, 0, 0, pixelsW, pixelsH);
+      }
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -1368,7 +1602,7 @@ $(_RENDERER_RESULT_HANDOFF_JS)
 """
 	end
 	js = _guarded_export_script(divid, options.timeout, body)
-	result = _ec_run(ec, win, js)
+	result = _ec_run_limited(ec, win, js, options.timeout)
 	reply = _check_renderer_result(result, "rendering the $(fmt) image")
 	if reply isa AbstractDict && haskey(reply, "invalidXml")
 		throw(ArgumentError(
@@ -1443,8 +1677,8 @@ function _finalize_image(data_url::String, fmt::String, options::_ExportOptions)
 		bytes = _tiff_encode(width, height, channels, pixels, dpi)
 	elseif fmt == "jpeg"
 		dpi === nothing || (bytes = _jpeg_set_density(bytes, dpi))
-	elseif fmt == "svg"
-		svg = _svg_merge_mathjax_glyphs(String(bytes))
+	elseif fmt == "svg" && (options.deterministic || options.units !== :px)
+		svg = String(bytes)
 		options.deterministic &&
 			(svg = _svg_canonical_elements(_svg_canonical_root(_svg_stable_ids(svg))))
 		if options.units !== :px
@@ -1701,7 +1935,28 @@ const _FLATTEN_COLORBAR_GRADIENTS_JS = """
     })();
 """
 
-const _PREPARE_PRINT_IMAGES_JS = _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBAR_GRADIENTS_JS
+# On a static page plotly.js draws the 3-D scenes on one canvas outside the page and shows
+# them only as images, which `Plotly.toImage` asks for (`toSVG` of its gl3d module). The
+# printed page needs the same images; without them it was empty where a scene is. Tile maps
+# become images in the same way, so that they look as in a PNG file and EPS files hold
+# them without an alpha mask.
+const _SCENES_TO_IMAGES_JS = """
+    {
+      const full = div._fullLayout;
+      const kinds = ['gl3d', 'map', 'mapbox'];
+      const modules = ((full && full._basePlotModules) || []).filter(function(m) { return kinds.indexOf(m.name) >= 0; });
+      if (modules.length > 0) {
+        modules.forEach(function(m) {
+          m.toSVG(div);
+          if (m.name === 'gl3d') return;
+          full._subplots[m.name].forEach(function(id) { full[id]._subplot.div.style.display = 'none'; });
+        });
+        await Promise.all(Array.from(div.querySelectorAll('.glimages image'), function(im) { return im.decode(); }));
+      }
+    }
+"""
+
+const _PREPARE_PRINT_IMAGES_JS = _SCENES_TO_IMAGES_JS * _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBAR_GRADIENTS_JS
 
 # EPS has no transparency, and Ghostscript's eps2write either renders a page
 # with transparency to one bitmap or (-dNOTRANSPARENCY, which savefig uses)
@@ -1715,7 +1970,7 @@ const _PREPARE_PRINT_IMAGES_JS = _SHARPEN_PIXELATED_IMAGES_JS * _FLATTEN_COLORBA
 # transparent pixels (NaN cells) the background colour. What is NOT
 # reproduced: translucent marks over other marks (they cover them instead of
 # letting them show through) and translucent gradient stops other than
-# colorbars. Elements in <defs>/<clipPath>/<mask>/<pattern>/<marker>/<symbol>
+# colorbars. What WebGL draws in a 2-D figure is a bitmap, as in every format. Elements in <defs>/<clipPath>/<mask>/<pattern>/<marker>/<symbol>
 # are never touched (MathJax glyph paths in <defs> take the colour of the
 # <use> that draws them).
 const _FLATTEN_TRANSLUCENCY_JS = """
@@ -1896,6 +2151,60 @@ $(_PREPARE_PRINT_IMAGES_JS)
         }
       }
       translucentNodes.forEach(function(node) { node.style.opacity = '1'; });
+      // The WebGL canvases of 2-D traces (parallel coordinates, scattergl, splom)
+      // cover the whole page, transparent where nothing is drawn: Ghostscript
+      // paints that black. The part they draw on becomes one opaque image, on top
+      // of a picture of the layer below them; the rest of the page stays vector.
+      var container = div.querySelector('.gl-container');
+      var layers = !container ? [] : Array.from(container.querySelectorAll('canvas')).filter(function(c) {
+        return c.classList.contains('gl-canvas') && !c.classList.contains('gl-canvas-pick') && c.width > 0 && c.height > 0;
+      });
+      if (layers.length === 0) return;
+      function sheet(w, h) {
+        var canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        return canvas.getContext('2d', {willReadFrequently: true});
+      }
+      async function picture(src) {
+        var img = new Image();
+        img.src = src;
+        await img.decode();
+        return img;
+      }
+      var W = layers[0].width, H = layers[0].height;
+      var drawn = sheet(W, H);
+      layers.forEach(function(c) { drawn.drawImage(c, 0, 0, W, H); });
+      var alpha = drawn.getImageData(0, 0, W, H).data;
+      var x0 = W, y0 = H, x1 = -1, y1 = -1;
+      for (var y = 0, at = 3; y < H; y++) {
+        for (var x = 0; x < W; x++, at += 4) {
+          if (alpha[at] === 0) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          y1 = y;
+        }
+      }
+      if (x1 >= 0) {
+        var w = x1 - x0 + 1, h = y1 - y0 + 1;
+        var below = full._paper.node().cloneNode(true);
+        below.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        below.setAttribute('width', W);
+        below.setAttribute('height', H);
+        below.setAttribute('viewBox', '0 0 ' + full.width + ' ' + full.height);
+        var page = sheet(w, h);
+        page.fillStyle = css(paper);
+        page.fillRect(0, 0, w, h);
+        page.drawImage(await picture('data:image/svg+xml;charset=utf-8,' +
+          encodeURIComponent(new XMLSerializer().serializeToString(below))), -x0, -y0);
+        page.drawImage(drawn.canvas, -x0, -y0);
+        var image = await picture(page.canvas.toDataURL('image/png'));
+        image.style.cssText = 'position: absolute; left: ' + x0 * full.width / W + 'px; top: ' + y0 * full.height / H +
+          'px; width: ' + w * full.width / W + 'px; height: ' + h * full.height / H + 'px;';
+        container.appendChild(image);
+      }
+      layers.forEach(function(c) { c.style.display = 'none'; });
     })();
 """
 
@@ -1924,7 +2233,10 @@ $(_EXPORT_RESET_DIV_JS)
     div.style.width = width + 'px';
     div.style.height = height + 'px';
     const layout = Object.assign({}, $(prepared.layout_js), {width: width, height: height});
-    const config = Object.assign({}, $(prepared.config_js));
+    // A printed figure is static, like the one `Plotly.toImage` draws: a long
+    // legend shows every entry, and there is no toolbar, whose half-white
+    // background Ghostscript paints opaque over the corner of an EPS file.
+    const config = Object.assign({}, $(prepared.config_js), {staticPlot: true});
     const epsPage = $flatten_translucency;
     // WebGL canvases (3-D scenes, maps) are bitmaps that the transform below
     // enlarges, so draw them with proportionally more pixels; plotly.js
@@ -1982,7 +2294,7 @@ function _capture_pdf_file(
 )
 	options = prepared.options
 	script = _pdf_render_script(divid, prepared; flatten_translucency = flatten_translucency)
-	result = _ec_run(ec, win, script)
+	result = _ec_run_limited(ec, win, script, prepared.options.timeout)
 	result = _check_renderer_result(result, "drawing the PDF page")
 	result == "ok" ||
 		error("savefig: unexpected result from the PDF render step: $(repr(result))")
@@ -2222,8 +2534,8 @@ function _capture_renderer_outputs(
 		urls[fmt] = _capture_image_data_url(ec, win, divid, prepared, fmt)
 	end
 	captures = Pair{String,_CapturedPDF}[]
-	# Whether MathJax typeset the figure's math (`nothing`: it has none).
-	typeset = nothing
+	# What went wrong (`_EXPORT_NOTES_JS`; `nothing`: nothing can have).
+	notes = nothing
 	try
 		for fmt in pdf_formats
 			job_id = _next_pdf_job_id_locked!(state)
@@ -2240,12 +2552,12 @@ function _capture_renderer_outputs(
 			)
 			push!(captures, fmt => captured)
 		end
-		prepared.math && (typeset = _ec_run(ec, win, _EXPORT_MATHJAX_RESULT_JS) === true)
+		(prepared.math || prepared.places) && (notes = _ec_run(ec, win, _EXPORT_NOTES_JS))
 	catch
 		_discard_captured_pdfs(captures)
 		rethrow()
 	end
-	return (urls, captures, typeset)
+	return (urls, captures, notes)
 end
 
 # Remove the private directories of captures that will not be consumed.
@@ -2287,7 +2599,7 @@ function _export_outputs(
 		throw(ArgumentError("renderer export was not prepared"))
 	options = renderer.options
 	pdf_timeout = pdf_timeout_s === nothing ? options.timeout : pdf_timeout_s
-	urls, captures, typeset = _with_export_window(
+	urls, captures, notes = _with_export_window(
 		state;
 		ec = ec,
 		timeout_s = options.timeout,
@@ -2334,7 +2646,7 @@ function _export_outputs(
 			rethrow()
 		end
 	end
-	typeset === nothing || _note_export_mathjax(typeset)
+	notes === nothing || _note_export(renderer, notes)
 
 	for (index, (fmt, captured)) in enumerate(captures)
 		try
@@ -2638,7 +2950,7 @@ by plotly.js in a hidden Electron window (no Kaleido or Python needed); eps is
 converted from a PDF print by Ghostscript (`gs` must be on `PATH`); html and
 json are written in-process. JSON and HTML write non-finite numbers (`NaN`,
 `±Inf`) as `null`, which plotly.js draws as a gap. An html file embeds the
-bundled plotly.js renderer (about 4.5 MB) and loads MathJax from its CDN when
+bundled plotly.js renderer (about 4.8 MB) and loads MathJax from its CDN when
 mathematical text is present.
 
 What each file contains:
@@ -2753,15 +3065,12 @@ With several file names the options and destinations are validated first.
 Each distinct format is rendered once and the files are published one by one
 after all the outputs are ready.
 
-LaTeX labels are typeset by MathJax 2.7 in the font chosen with
+LaTeX labels are typeset by MathJax $(_MATHJAX_VERSION) in the font chosen with
 [`set_default_mathtext!`](@ref)`(; font = ...)`, one of `"Latin-Modern"` (the
-default), `"TeX"`, `"STIX-Web"`, `"Asana-Math"`, `"Neo-Euler"`,
-`"Gyre-Pagella"` and `"Gyre-Termes"`. When no font is set that way, the
-environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT` (same names) is used. The
-font applies to html and image export and to live windows. Under
-Latin-Modern, `\\mathcal` draws Latin Modern's script letters, and
-`\\boldsymbol{\\nabla}`, `\\boldsymbol{\\partial}` and `\\boldsymbol{\\ell}` stay
-upright-regular (the font has no bold glyphs for them; `font = "TeX"` has).
+default), `"TeX"`, `"STIX-Web"` and `"Asana-Math"`. When no font is set that way,
+the environment variable `PLOTLYSUPPLY_MATHJAX_SVG_FONT` (same names) is used.
+The font applies to html and image export and to live windows. TeX that MathJax
+cannot read is drawn as its source, with a warning.
 
 # Errors
 `ArgumentError` for unknown keywords, invalid values, an unsupported format, a
@@ -3216,23 +3525,14 @@ for f in (:add_hrect!, :add_hline!, :add_vrect!, :add_vline!, :add_shape!, :add_
 	end
 end
 
-# The attributes of a layout shape in the bundled plotly.js 2.35.2
-# (`Plotly.PlotSchema.get().layout.layoutAttributes.shapes.items.shape`,
-# without its `editType` bookkeeping entry).
-const _PLOTLY_SHAPE_ATTRIBUTES = (
-	:editable, :fillcolor, :fillrule, :label, :layer, :legend, :legendgroup,
-	:legendgrouptitle, :legendrank, :legendwidth, :line, :name, :opacity, :path,
-	:showlegend, :templateitemname, :type, :visible, :x0, :x0shift, :x1, :x1shift,
-	:xanchor, :xref, :xsizemode, :y0, :y0shift, :y1, :y1shift, :yanchor, :yref,
-	:ysizemode,
-)
 # What the recession table and the target axes decide for every band.
 const _RECESSION_BAND_GEOMETRY = (:type, :path, :x0, :x1, :y0, :y1, :xref, :yref)
 
 # ── Layout shape and image attributes: names and values ──────────────
-# The schema of the bundled plotly.js 2.35.2 (`Plotly.PlotSchema.get().layout.
+# The schema of the bundled plotly.js (`Plotly.PlotSchema.get().layout.
 # layoutAttributes.shapes.items.shape` and `.images.items.image`, without the
-# `editType`/`role` bookkeeping entries): each attribute maps to the kind of
+# `editType`/`role` bookkeeping entries; the names are compared with it by
+# test/export.jl): each attribute maps to the kind of
 # value it takes, a tuple of its enumerated values, or the schema of a nested
 # object. plotly.js silently ignores an unknown name and drops an invalid
 # value (or draws its default), so a typo would do nothing (D5): every
@@ -3625,11 +3925,9 @@ for (fn, desc) in (
 	(:candlestick, "candlestick financial"),
 	(:carpet, "carpet coordinate-system"),
 	(:choropleth, "geographic choropleth"),
-	(:choroplethmapbox, "Mapbox-tiled choropleth"),
 	(:cone, "3D cone vector-field"),
 	(:contour, "2D contour"),
 	(:contourcarpet, "contour over a `carpet` coordinate system"),
-	(:densitymapbox, "density heatmap on Mapbox tiles"),
 	(:funnel, "funnel"),
 	(:funnelarea, "funnel-area"),
 	(:heatmap, "heatmap"),
@@ -3653,7 +3951,6 @@ for (fn, desc) in (
 	(:scattercarpet, "scatter over a `carpet` coordinate system"),
 	(:scattergeo, "geographic scatter"),
 	(:scattergl, "WebGL scatter"),
-	(:scattermapbox, "scatter on Mapbox tiles"),
 	(:scatterpolar, "polar scatter"),
 	(:scatterpolargl, "WebGL polar scatter"),
 	(:scatterternary, "ternary scatter"),
@@ -4085,9 +4382,8 @@ for (fn, name, desc) in (
 	(:update_scenes!, "scene", "3D scene"),
 	(:update_ternaries!, "ternary", "ternary"),
 	(:update_geos!, "geo", "geographic"),
-	(:update_mapboxes!, "mapbox", "mapbox"),
 )
-	subplot_note = if fn in (:update_geos!, :update_mapboxes!)
+	subplot_note = if fn === :update_geos!
 		"On a [`SubplotFigure`](@ref) `sf` the update applies to the `$(name)` " *
 		"object of ONE cell: the cell given by `row`/`col` (pass both) or, " *
 		"without them, the active cell, which then becomes the active cell; " *

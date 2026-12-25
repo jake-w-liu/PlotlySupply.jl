@@ -493,7 +493,7 @@ function _stream_axis(v, who::AbstractString, name::AbstractString, log_axis::Bo
 	length(v) >= 2 || throw(ArgumentError(
 		"$(who): `$(name)` needs at least 2 grid points; got $(length(v)).",
 	))
-	out = Float64[Float64(value) for value in v]
+	out = Float64[Float64(value) for value in _one_based(v)]
 	all(i -> out[i] < out[i + 1], 1:(length(out) - 1)) || throw(ArgumentError(
 		"$(who): `$(name)` must be strictly increasing.",
 	))
@@ -1022,8 +1022,8 @@ function _streamlines_traces(
 
 	xs = _stream_axis(x, who, "x", xlog)
 	ys = _stream_axis(y, who, "y", ylog)
-	Uf = _field2d_matrix(U, who, "U")
-	Vf = _field2d_matrix(V, who, "V")
+	Uf = _one_based(_field2d_matrix(U, who, "U"))
+	Vf = _one_based(_field2d_matrix(V, who, "V"))
 	_field2d_check_shape(xs, ys, Uf, who; allow_edges = false)
 	size(Vf) == size(Uf) || throw(ArgumentError(
 		"$(who): U and V must have the same size (length(x), length(y)) = " *
@@ -1046,7 +1046,7 @@ function _streamlines_traces(
 		"seeds lie at stagnation points).",
 	)
 
-	name = isempty(legend) ? "" : _label(legend)
+	name = _legend_label(legend)
 	mode = arrows && arrowsize > 0 ? "lines+markers" : "lines"
 	# `linewidth = 0`: the style's width, else 1 px (thinner than plotly's
 	# 2 px line default, like matplotlib's streamplot).
@@ -1062,6 +1062,10 @@ function _streamlines_traces(
 		)
 		line = Dict{Symbol, Any}(:width => line_width)
 		isempty(line_colour) || (line[:color] = line_colour)
+		# plotly.js ends a line before every marker that points along it
+		# (`line.backoff = "auto"`), which cut a streamline open behind each of
+		# its arrowheads.
+		mode == "lines+markers" && (line[:backoff] = 0)
 		fields[:line] = attr(; line...)
 		if mode == "lines+markers"
 			# A per-point `marker.size` array makes plotly.js treat the trace

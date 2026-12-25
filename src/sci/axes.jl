@@ -757,10 +757,10 @@ end
 
 # Scientific offset text (G75, matplotlib `ScalarFormatter(useMathText =
 # True)`): the tick labels show `value / 10^k` and one "×10^k" label sits at
-# the end of the axis. matplotlib's default `axes.formatter.limits = (-5, 6)`
-# decides `:auto`: a factor is used when the largest |tick| has order of
-# magnitude <= -5 or >= 6.
-const _AXES_OFFSET_LIMITS = (-5, 6)
+# the end of the axis. `:auto` uses a factor where plotly.js would write one at
+# every tick ("5×10⁻⁵"): when the largest |tick| has order of magnitude <= -4 or
+# >= 4 (its `minexponent` is 3).
+const _AXES_OFFSET_LIMITS = (-4, 4)
 # Largest |k| accepted: 10^k must stay a finite Float64 with room for ticks.
 const _AXES_OFFSET_MAX_EXPONENT = 300
 # Owner name of the offset annotation ("plotlysupply:offset:<axis ref>").
@@ -905,7 +905,7 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 				"$(who): the axis range $(lo) .. $(hi) is empty; `offset` cannot " *
 				"place ticks there.",
 			))
-			inner = _axes_linear_ticks(lo, hi, who)
+			inner = _axes_linear_ticks(lo, hi, who; fits = _axes_offset_label_fit(fig, key, lo, hi, offset))
 			# numerics-10: the ticks are multiples of the 1-2-5 step m·10^e of
 			# `inner`, built from integers (`_cmn_log_tick_value`, correctly
 			# rounded), never from a difference of two large tick values.
@@ -921,9 +921,7 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 		end
 	end
 	k = if offset === :auto
-		largest = maximum(abs, something(visible, ticks))
-		oom = largest == 0 ? 0 : floor(Int, log10(largest))
-		(oom <= _AXES_OFFSET_LIMITS[1] || oom >= _AXES_OFFSET_LIMITS[2]) ? oom : nothing
+		_axes_auto_offset(Float64(maximum(abs, something(visible, ticks))))
 	else
 		Int(offset)
 	end
@@ -932,6 +930,27 @@ function _axes_offset_plan(fig, key::Symbol, values, labels, offset, subs, forma
 	end
 	factor = exp10(k)
 	return (ticks, _axes_offset_labels(ticks, factor), k, false)
+end
+
+# The power of ten `offset = :auto` takes out of labels up to `largest`, or `nothing`.
+function _axes_auto_offset(largest::Float64)
+	oom = largest == 0 ? 0 : floor(Int, log10(largest) + 1e-6)     # (0.0001f0 is 9.9999997e-5)
+	return (oom <= _AXES_OFFSET_LIMITS[1] || oom >= _AXES_OFFSET_LIMITS[2]) ? oom : nothing
+end
+
+# A predicate on tick values that holds when their labels do not touch along
+# axis `key` at the figure's size (as `_axes_secondary_label_fit`).
+function _axes_offset_label_fit(fig, key::Symbol, lo::Float64, hi::Float64, offset)
+	p = _cmn_plot(fig)
+	len = _AXES_TICK_LENGTH_SAFETY * _axes_plan_length(p.layout, _axes_fit_plan(p, _fin_layout_size(p.layout)), key)
+	f = _axes_tick_font(p.layout, key)
+	along = String(key)[1] == 'x' ? 1 : 2
+	return function (values)
+		k = offset === :auto ? _axes_auto_offset(maximum(abs, values)) : Int(offset)
+		labels = _axes_offset_labels(values, exp10(something(k, 0)))
+		room = maximum(label -> _text_extent(label, f)[along], labels) + _AXES_SECONDARY_LABEL_GAP_EM * f
+		return (values[2] - values[1]) / (hi - lo) * len >= room
+	end
 end
 
 # The 1-2-5 step (m, e), m·10^e with m in (1, 2, 5), nearest to `d` (a
@@ -998,6 +1017,9 @@ function _axes_offset_annotation(fig, t::_CellTarget, key::Symbol, letter::Char,
 	size = _axes_size(_cmn_mapping_get(tickfont, :size), root_size)
 	ticks = _cmn_mapping_get(entry, :ticks)
 	ticklen = ticks == "outside" ? _axes_size(_cmn_mapping_get(entry, :ticklen), _AXES_PLOTLY_TICKLEN) : 0.0
+	standoff = _cmn_mapping_get(entry, :ticklabelstandoff,
+		_cmn_mapping_get(_axes_template_entry(layout, letter == 'x' ? :xaxis : :yaxis), :ticklabelstandoff, 0))
+	_fin_isfinite_real(standoff) && (ticklen += max(Float64(standoff), 0.0))
 	side = _cmn_mapping_get(entry, :side)
 	side isa Symbol && (side = String(side))
 	font = Dict{Symbol, Any}(:size => size)
@@ -1140,8 +1162,8 @@ const _AXES_TICKS_DOC_KEYWORDS = """
   integer `k` labels the ticks with `value / 10^k` and draws one
   `"×10^k"` label (mathtext) at the right end of an x axis, below its tick
   labels, or above the top of a y axis; `:auto` does so with k the order of
-  magnitude of the largest |tick| when that is <= -5 or >= 6 (matplotlib's
-  default limits) and removes the factor otherwise; `:none` removes the
+  magnitude of the largest |tick| when that is <= -4 or >= 4 (where the labels
+  would show a power each) and removes the factor otherwise; `:none` removes the
   factor (and the ticks it placed); `nothing` leaves it, unless the call
   sets new tick values, `subs` or a preset, which replace the scaled labels
   and so remove the factor too. The ticks are
@@ -1302,15 +1324,16 @@ end
 # Log-axis tick labels: the paper-style rule (W7) and narrow axes (Z70)
 # ---------------------------------------------------------------------------
 #
-# plotly.js 2.35.2 labels an automatic log axis (axes.js `calcTicks` /
+# plotly.js labels an automatic log axis (axes.js `calcTicks` /
 # `autoTicks`, read in the bundled plotly.min.js): with nt = clamp(L / m, 4,
 # 9) + 1 for an axis of L px (m = 80 on x, 40 on y) and e = (decades shown) /
 # nt, the tick step is `ceil(e)` decades when e > 0.7, linear ticks ("L")
 # when less than one decade is shown, else "D2" (labels at 1, 2, 5 of every
 # decade) for e > 0.3 and "D1" (1, 2, ..., 9). Decade labels in the power
-# format are drawn at 1.25 x the tick font, the digit labels of "D1"/"D2" at
-# 0.75 x; under "D1" a decade label on an x axis moves right by 0.5
-# (negative exponent) or 0.25 of its font size. nt ignores the label widths,
+# format are drawn at 1.25 x the tick font when only decades are labelled, and
+# in the tick font beside digits ("D1"/"D2"; stock plotly.js: 1.25 x, the
+# digits 0.75 x), in their row (stock plotly.js lowers them under "D1"; the
+# patched copy only where a user's "D1" has no room). nt ignores the label widths,
 # so on a narrow axis (a journal column) the digit labels run into each
 # other and into the decade labels (publication-style rep/small/aps.png: the
 # "2" after 10⁻¹, "5678" read as one number).
@@ -1332,22 +1355,24 @@ end
 # those fields) once they fit again. An axis with any tick setting of the
 # user's, `xticks!(fig, :decades)` included, is never touched.
 #
-# Axis fields that place ticks or format their labels: an axis stating none
-# of them shows plotly's automatic ticks.
+# On an axis of less than about three decades the labels 1, 2, 5 of every
+# decade (`dtick = "D2"`, step `_AXES_LOG_FIT_D2`) come first, where they fit:
+# decades alone would leave one number or two.
+const _AXES_LOG_FIT_D2 = 0
+_axes_fit_dtick(step::Int) = step == _AXES_LOG_FIT_D2 ? "D2" : step
+
+# Axis fields that place ticks: an axis stating none of them shows plotly's
+# automatic ticks. (A `tickformat` only writes the labels of the ticks there are.)
 const _AXES_TICK_PLACEMENT_KEYS = (
-	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :tickformat, :ticklabelstep, :minor,
+	:tickmode, :tickvals, :ticktext, :tick0, :dtick, :nticks, :ticklabelstep, :minor,
 )
-# plotly.js 2.35.2 log tick-label sizes relative to the tick font (formatLog).
+# Size of the decade labels relative to the tick font (formatLog).
 const _AXES_LOG_DECADE_FONT = 1.25
-const _AXES_LOG_DIGIT_FONT = 0.75
-# Clear space (px) plotly's labels need before they collide: on an x axis
-# their advance boxes (side bearings included) must not intersect; on a y axis
-# their ink may touch, as on plotly's own "D1" axes at the default size ("9"
-# just under "10"), but not overlap by more than 1 px. Checked against the
-# label boxes plotly.js renders (scratch v5/axes/v05.jl: the modelled gaps of
-# x labels are within 1.5 px of the rendered ones).
-const _AXES_TICK_COLLISION_CLEARANCE_X = 0.0
-const _AXES_TICK_COLLISION_CLEARANCE_Y = -1.0
+# Clear space (in tick-font sizes) plotly's labels need to read as separate
+# numbers: between their advance boxes on an x axis ("9" beside "10"), between
+# their ink on a y axis ("9" under "10").
+const _AXES_TICK_COLLISION_CLEARANCE_X = 0.25
+const _AXES_TICK_COLLISION_CLEARANCE_Y = 0.1
 # Space (in tick-font sizes) the decade labels the fit writes keep between
 # each other.
 const _AXES_DECADE_LABEL_GAP_EM = 0.5
@@ -1357,7 +1382,7 @@ const _AXES_DECADE_LABEL_GAP_EM = 0.5
 # shorter must still fit its labels.
 const _AXES_TICK_LENGTH_SAFETY = 0.95
 # Vertical ink of a tick label on a y axis, in units of its font size s,
-# from plotly.js 2.35.2 (svg_text_utils / axes.js): the baseline sits
+# from plotly.js (svg_text_utils / axes.js): the baseline sits
 # MID_SHIFT = 0.35 s below the tick, digits rise 0.72 s (cap height) above
 # the baseline, and a `<sup>` (font 70 %, dy -0.6 em) tops out at
 # 0.42 s + 0.72 x 0.7 s = 0.92 s above it.
@@ -1380,24 +1405,25 @@ _axes_real_value_or(value, default) =
 	(value isa Real && !(value isa Bool) && isfinite(value)) ? Float64(value) : default
 
 # Entries of an axis's `minor` mapping that style its grid lines
-# (`grid!(...; which = :minor)`): they place no tick and label nothing.
-const _AXES_MINOR_GRID_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash)
+# (`grid!(...; which = :minor)`) and tick marks (`yticks!(...; minor = true)`):
+# they place no tick and label nothing.
+const _AXES_MINOR_LOOK_KEYS = (:showgrid, :gridcolor, :gridwidth, :griddash, :ticks, :ticklen, :tickwidth, :tickcolor)
 
-# Whether an axis's `minor` entry states a tick setting (`relayout!` leaves
-# removed attributes behind as `nothing`; minor grid lines are none, so a
-# paper style still labels the decades of an axis whose minor grid is on).
+# Whether an axis's `minor` entry places ticks (`relayout!` leaves removed
+# attributes behind as `nothing`; minor grid lines and marks place none, so a
+# paper style still labels the decades of an axis that has them).
 function _axes_minor_stated(minor)
 	minor === nothing && return false
 	minor isa PlotlyBase.PlotlyAttribute && (minor = minor.fields)
 	minor isa AbstractDict || return true
-	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_GRID_KEYS), minor)
+	return any(((k, v),) -> v !== nothing && !(Symbol(k) in _AXES_MINOR_LOOK_KEYS), minor)
 end
 
 _axes_is_whole_number(value, low::Real) =
 	value isa Real && !(value isa Bool) && isfinite(value) && isinteger(value) && value >= low
 
 # Whether the tick fields of `axis` are the signature `_axes_log_tick_updates!`
-# writes: `tick0 = 0` and an integer decade step `dtick` WITHOUT `tickmode`
+# writes: `tick0 = 0` and `dtick` an integer decade step or "D2" WITHOUT `tickmode`
 # (plotly.js then takes tickmode "linear"; the `:decades` preset of
 # `_apply_ticks!` states `tickmode = "linear"`, so a user's preset never
 # matches), and a minor placement `tickmode = "linear"`, `tick0 = 0`,
@@ -1406,8 +1432,9 @@ function _axes_is_fitted_decades(axis; linear_mode::Bool = false)
 	mode = _cmn_mapping_get(axis, :tickmode)
 	(mode === nothing || (linear_mode && mode == "linear")) || return false
 	_axes_real_value_or(_cmn_mapping_get(axis, :tick0), NaN) == 0 || return false
-	_axes_is_whole_number(_cmn_mapping_get(axis, :dtick), 1) || return false
-	for key in (:tickvals, :ticktext, :nticks, :tickformat, :ticklabelstep)
+	dtick = _cmn_mapping_get(axis, :dtick)
+	(_axes_is_whole_number(dtick, 1) || dtick == "D2") || return false
+	for key in (:tickvals, :ticktext, :nticks, :ticklabelstep)
 		_cmn_mapping_get(axis, key) === nothing || return false
 	end
 	minor = _cmn_mapping_get(axis, :minor)
@@ -1510,60 +1537,42 @@ function _axes_tick_label_extent(text::AbstractString, s::Float64, letter::Char,
 	return reversed ? (above, below) : (below, above)
 end
 
-# The rows of labels (each: position px along the axis in increasing data
+# The labels (each: position px along the axis in increasing data
 # order, extent towards lower values, extent towards higher values) plotly
 # draws for `choice` (`_axes_plotly_log_dtick`, or an integer decade step)
 # on a log axis showing [a, b] (log10) over `len` px; `reversed` for a
-# reversed axis. Labels in different rows cannot collide: under "D1" plotly
-# lowers the decade labels of an x axis by half their font size, below the
-# digit labels, where only a superscript (the "−1" of 10⁻¹) reaches up into
-# the digits' row.
+# reversed axis.
 function _axes_log_tick_labels(choice, a::Float64, b::Float64, len::Float64, letter::Char,
 	f::Float64, exponentformat, reversed::Bool)
-	digits = NTuple{3, Float64}[]
-	decades = NTuple{3, Float64}[]
-	choice === :linear && return (digits, decades)
+	labels = NTuple{3, Float64}[]
+	choice === :linear && return labels
 	ppd = len / (b - a)
 	toward_high = reversed ? -1.0 : 1.0
-	lowered = choice === :D1 && letter == 'x'
 	for n in floor(Int, a):ceil(Int, b)
 		if a - 1e-9 <= n <= b + 1e-9 && (!(choice isa Integer) || mod(n, choice) == 0)
 			text = _axes_decade_label(n, exponentformat)
-			s = _axes_decade_font(n, exponentformat, f)
+			s = choice isa Integer ? _axes_decade_font(n, exponentformat, f) : f
 			lo, hi = _axes_tick_label_extent(text, s, letter, reversed)
-			# plotly formatLog under "D1": a decade label moves along an x axis
-			# by 0.5 s (negative exponent) or 0.25 s towards higher values, and
-			# a plain-number one up a y axis by s / 6.
-			shift = choice !== :D1 ? 0.0 :
-				letter == 'x' ? s * (n < 0 ? 0.5 : 0.25) :
-				_axes_power_decade(n, exponentformat) ? 0.0 : toward_high * s / 6
-			centre = (n - a) * ppd + shift
-			if lowered
-				push!(decades, (centre, lo, hi))
-				sup = match(r"<sup>(.*)</sup>", text)
-				if sup !== nothing
-					w = s * _TEXT_SCRIPT_SCALE * _text_plain_em(sup.captures[1])
-					push!(digits, (centre + hi - w / 2, w / 2, w / 2))
-				end
-			else
-				push!(digits, (centre, lo, hi))
-			end
+			# plotly formatLog under "D1": a plain-number decade label moves up
+			# a y axis by s / 6.
+			shift = choice === :D1 && letter == 'y' && !_axes_power_decade(n, exponentformat) ? toward_high * s / 6 : 0.0
+			push!(labels, ((n - a) * ppd + shift, lo, hi))
 		end
 		choice isa Integer && continue
 		for m in (choice === :D1 ? (2:9) : (2, 5))
 			position = n + log10(m)
 			a - 1e-9 <= position <= b + 1e-9 || continue
-			lo, hi = _axes_tick_label_extent(string(m), _AXES_LOG_DIGIT_FONT * f, letter, reversed)
-			push!(digits, ((position - a) * ppd, lo, hi))
+			lo, hi = _axes_tick_label_extent(string(m), f, letter, reversed)
+			push!(labels, ((position - a) * ppd, lo, hi))
 		end
 	end
-	return (sort!(digits; by = first), sort!(decades; by = first))
+	return sort!(labels; by = first)
 end
 
-# Whether neighbouring labels in a row of `rows` (`_axes_log_tick_labels`)
-# come closer than `clearance` px.
-function _axes_tick_labels_overlap(rows, clearance::Float64)
-	for labels in rows, i in 2:length(labels)
+# Whether neighbours of `labels` (`_axes_log_tick_labels`) come closer than
+# `clearance` px.
+function _axes_tick_labels_overlap(labels, clearance::Float64)
+	for i in 2:length(labels)
 		(p0, _, hi0), (p1, lo1, _) = labels[i - 1], labels[i]
 		p1 - p0 < hi0 + lo1 + clearance && return true
 	end
@@ -1648,7 +1657,7 @@ collected a second time.
 function _axes_finalize_updates!(updates::Dict{Symbol, Any}, p::Plot, size, accs = nothing)
 	_axes_matched_aspect_updates!(updates, p.layout)
 	_axes_log_leftover_updates!(updates, p.layout)
-	_axes_title_gap_updates!(updates, p.layout)
+	_axes_title_gap_updates!(updates, p.layout, (key, gap) -> _axes_title_neighbour_px(p, size, accs, key, gap))
 	has_log = _axes_has_log_axis(p.layout)
 	has_labels = _axes_has_outside_bar_text(p)
 	(has_log || has_labels) || return updates
@@ -1666,21 +1675,21 @@ end
 # the tick labels' depth, measured to the title's baseline (bottom, right) or
 # its centre line (left, top), so the clear gap between the boxes was about
 # 1.4 em of a journal style's 8 pt title, and it depends on the family, the
-# side and, for MathJax, on the height of the expression. Under a style with
+# side and, for math, on the height of the formula. Under a style with
 # a `title_gap` (`_style_title_gap`: 0.5 em for the sized styles) every
 # Cartesian axis with a title gets
 #
 # - `title.standoff`: plotly's automargin, and the room estimates that follow
 #   it (`_fin_title_push`), reserve `_depth + standoff + 0.7 f` (plus 1.3 f
-#   per extra line) for the title, so the standoff is what makes that hold
-#   the title as drawn at the gap (`_AXES_TITLE_GAP_RESERVE_EM`, more for
-#   MathJax); a title that does not fit its margin is stopped at the paper
-#   edge, nearer than the gap;
+#   per extra line, plus `_axes_title_box_record!` for a tall formula) for the
+#   title, so the standoff is what makes that hold the title as drawn at the
+#   gap (`_AXES_TITLE_GAP_RESERVE_EM`); a title that does not fit its margin
+#   is stopped at the paper edge, nearer than the gap;
 # - a record `layout.meta["plotlysupply:titlegap"]` (axis key => [standoff,
 #   gap px]). plotly.js (src/plotlyjs_compat_asset.jl, the D24 title seams)
 #   then moves a recorded title, once it is drawn, so that its box sits
-#   exactly that many px beyond the union of the tick-label boxes: plain,
-#   MathJax, wrapped and multi-line titles alike, on every side, whatever
+#   exactly that many px beyond the union of the tick-label boxes (the axis
+#   line and its ticks where no label lies beyond them): plain, MathJax, wrapped and multi-line titles alike, on every side, whatever
 #   the tick angle or axis type.
 #
 # A standoff that differs from the recorded one is the user's (it wins: the
@@ -1694,9 +1703,6 @@ const _AXES_TITLE_GAP_META_KEY = Symbol("plotlysupply:titlegap")
 # drew the box 0.07-0.34 em nearer than the standoff, probe j3: the seam
 # moves it in to the gap).
 const _AXES_TITLE_GAP_RESERVE_EM = 0.55
-# Room (em) a MathJax title gets beyond its estimated height (see
-# `_axes_title_gap_updates!`): the largest excess drawn over a plain line.
-const _AXES_TITLE_GAP_MATH_EM = 0.45
 
 # Whether `key` names a Cartesian axis of a layout (xaxis, yaxis5, ...).
 _axes_is_cartesian_key(key) = key isa Symbol && occursin(r"^[xy]axis([1-9][0-9]*)?$", String(key))
@@ -1719,7 +1725,7 @@ end
 # in scope, the record one lookup.
 _axes_wants_title_gaps(layout::Layout) =
 	_style_title_gap(_active_style()) !== nothing ||
-	_fin_meta_get(layout, _AXES_TITLE_GAP_META_KEY) !== nothing
+	_fin_meta_get(layout, _AXES_TITLE_GAP_META_KEY) !== nothing || _axes_has_title_neighbours(layout)
 
 # The size (px) plotly.js draws the title of axis `key` at: its own
 # `title.font.size`, the template's for the axis letter, else plotly's
@@ -1741,11 +1747,14 @@ removes) the `title.standoff` of every titled Cartesian axis of `layout` under
 the scoped style's `title_gap`, and write the matching record into
 `layout.meta` in place. A standoff the user set is kept; ours is removed when
 the style has no gap or the axis no title. A hidden axis keeps what it has.
+`beside(key, gap)` is the least gap (px) that puts the title of `key` past what
+else is drawn there (`_axes_title_neighbour_px`), or 0; under a style without a
+gap only such a title gets one.
 """
-function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
-	gap_em = _style_title_gap(_active_style())
+function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout, beside = (_, _) -> 0.0)
+	style_gap = _style_title_gap(_active_style())
 	record = _axes_title_gap_record(layout)
-	gap_em === nothing && isempty(record) && return updates
+	style_gap === nothing && isempty(record) && !_axes_has_title_neighbours(layout) && return updates
 	fresh = Dict{String, Tuple{Float64, Float64}}()
 	wraps = nothing
 	for (key, axis) in layout.fields
@@ -1758,7 +1767,10 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 			ours && (fresh[name] = rec)
 			continue
 		end
-		if gap_em === nothing || isempty(_fin_title_text(axis))
+		size = _axes_title_font_size(layout, key, axis)
+		gap_em = something(style_gap, _STYLE_SIZED_TITLE_GAP_EM)
+		past = isempty(_fin_title_text(axis)) ? 0.0 : beside(key, gap_em * size)
+		if (style_gap === nothing && past == 0) || isempty(_fin_title_text(axis))
 			ours && (updates[Symbol(key, :_title_standoff)] = nothing)
 			continue
 		end
@@ -1772,27 +1784,9 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		wrap_standoff = _fin_isfinite_real(standoff) && standoff == _FIN_WRAP_STANDOFF &&
 			wrap !== nothing && !wrap[3]
 		(standoff === nothing || ours || wrap_standoff) || continue
-		size = _axes_title_font_size(layout, key, axis)
-		# A MathJax title taller than its plain line (a fraction, a root, a
-		# script) is drawn by the seam at the same gap, but plotly reserves
-		# margin by the standoff: the standoff takes the excess of its
-		# estimated height, so the margin holds the title (the seam then moves
-		# it in to the gap) instead of the paper edge capping the move.
-		# The estimate runs short for scripts and delimiters (drawn 1.2-1.53 em
-		# against 1.125 em for a plain line, render probe j4), so a MathJax
-		# title also gets `_AXES_TITLE_GAP_MATH_EM`.
-		# The further rows of a MathJax array (`\\`) have their room already:
-		# the patched plotly.js pushes `_FIN_MATH_ROW_EM` per row
-		# (`_fin_math_title_rows`); counted here too, a wrapped two-row :aps
-		# y title stood 21 px off its tick labels (vm3-05).
-		text = _fin_title_text(axis)
-		extra = occursin('$', text) ?
-			max(0.0, _text_extent(text, size)[2] - _AXES_LINE_HEIGHT_EM * size * (1 + count(_FIN_LINE_BREAK, text)) -
-				_FIN_MATH_ROW_EM * size * _fin_math_title_rows(text)) +
-			_AXES_TITLE_GAP_MATH_EM * size : 0.0
 		# Rounded to 0.01 px so the value survives a JSON round trip as it is.
-		want = round((gap_em + _AXES_TITLE_GAP_RESERVE_EM) * size + extra; digits = 2)
-		gap = round(gap_em * size; digits = 2)
+		gap = round(max(gap_em * size, past); digits = 2)
+		want = round(max(gap_em * size, past) + _AXES_TITLE_GAP_RESERVE_EM * size; digits = 2)
 		if !(ours && rec[1] == want)
 			title = _cmn_mapping_get(axis, :title)
 			# A title given as a bare string becomes {text, standoff}.
@@ -1810,20 +1804,114 @@ function _axes_title_gap_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 	return updates
 end
 
+# Whether something is drawn where an x axis title would be: the "×10^k" of
+# `xticks!(…; offset)` or a second label row (`secondary_xaxis!(…; side = :bottom)`).
+function _axes_has_title_neighbours(layout::Layout)
+	annotations = get(layout.fields, :annotations, nothing)
+	annotations isa AbstractVector && any(annotations) do item
+		name = _cmn_item_name(item)
+		name isa AbstractString && startswith(name, _AXES_OFFSET_NAME * ":x")
+	end && return true
+	return any(key -> _axes_is_cartesian_key(key) && _axes_label_row(layout, key) !== nothing, keys(layout.fields))
+end
+
+# The axis of the second label row below x axis `key`, or `nothing`: an array
+# axis over it on the same side, with labels and no line of its own.
+function _axes_label_row(layout::Layout, key::Symbol)
+	String(key)[1] == 'x' || return nothing
+	ref = _cmn_axis_ref(key)
+	for (other, axis) in layout.fields
+		(_axes_is_cartesian_key(other) && _fin_string(_cmn_mapping_get(axis, :overlaying)) == ref) || continue
+		(_fin_string(_cmn_mapping_get(axis, :side)) == "bottom" && _cmn_mapping_get(axis, :showline) === false) || continue
+		something(_fin_string(_cmn_mapping_get(layout.fields[key], :side)), "bottom") == "bottom" || continue
+		labels = _cmn_mapping_get(axis, :ticktext)
+		labels isa AbstractVector && !isempty(labels) && return axis
+	end
+	return nothing
+end
+
+# The least gap (px) between the tick labels of x axis `key` and its title that
+# keeps the title clear of a second label row (`gap` below it and its title),
+# or of the "×10^k" at the right end of the line below the labels, when the
+# title is long enough to reach it; 0 without one.
+function _axes_title_neighbour_px(p::Plot, size, accs, key::Symbol, gap::Float64)
+	String(key)[1] == 'x' || return 0.0
+	layout = p.layout
+	root = _fin_font_size(layout)
+	row = _axes_label_row(layout, key)
+	if row !== nothing
+		font = _axes_tick_font(layout, key)
+		lines(labels) = maximum(l -> l isa AbstractString ? _text_extent(l, font)[2] : 0.0, labels; init = 0.0)
+		own = _cmn_mapping_get(layout.fields[key], :ticktext)
+		first_row = max(lines(own isa AbstractVector ? own : ()), _text_extent("0", font)[2])
+		title = _fin_title_text(row)
+		below = isempty(title) ? 0.0 : _text_extent(title, _fin_mapping_font_size(_cmn_mapping_get(row, :title), :font, root))[2] + gap
+		return max(lines(_cmn_mapping_get(row, :ticktext)) - first_row, 0.0) + below + gap
+	end
+	_axes_has_offset(p, key) || return 0.0
+	name = _axes_offset_owner(key)
+	index = findfirst(item -> _cmn_name_matches(_cmn_item_name(item), name), layout.fields[:annotations])
+	index === nothing && return 0.0
+	item = layout.fields[:annotations][index]
+	_cmn_mapping_get(item, :visible) === false && return 0.0
+	width, height = _text_extent(_cmn_mapping_get(item, :text), _fin_mapping_font_size(item, :font, root)) .+
+		_TEXT_ANNOTATION_FRAME
+	axis = layout.fields[key]
+	title = _text_extent(_fin_title_text(axis), _axes_title_font_size(layout, key, axis))[1]
+	plan = accs === nothing ? _axes_fit_plan(p, size) : _axes_fit_plan(p, size, accs)
+	free = _AXES_TICK_LENGTH_SAFETY * _axes_plan_length(layout, plan, key) / 2 - width
+	return title / 2 + _AXES_OFFSET_GAP > free ? height + 2.0 : 0.0
+end
+
+# ---------------------------------------------------------------------------
+# The room of a tall math title
+# ---------------------------------------------------------------------------
+
+const _AXES_TITLE_BOX_META_KEY = Symbol("plotlysupply:titlebox")
+
+"""
+	_axes_title_box_record!(layout::Layout) -> Bool
+
+Write `layout.meta["plotlysupply:titlebox"]`: per Cartesian axis whose math
+title is taller than a plain line, the px it reaches above and below one
+(`_text_math_overhang`). The patched plotly.js gives the title that room, in
+the margin and beside the tick labels (src/plotlyjs_compat_asset.jl), and
+`_fin_title_push` counts it. Returns whether the record changed.
+"""
+function _axes_title_box_record!(layout::Layout)
+	record = nothing
+	for (key, axis) in layout.fields
+		_axes_is_cartesian_key(key) || continue
+		text = _fin_title_text(axis)
+		occursin('$', text) || continue
+		reach = _text_math_overhang(text, _axes_title_font_size(layout, key, axis))
+		sum(reach) > 0 || continue
+		record === nothing && (record = Dict{Any, Any}())
+		# (rounded, so the value survives a JSON round trip as it is)
+		record[key] = Any[round(px; digits = 2) for px in reach]
+	end
+	old = _fin_meta_get(layout, _AXES_TITLE_BOX_META_KEY)
+	old isa PlotlyBase.PlotlyAttribute && (old = old.fields)
+	same = record === nothing ? old === nothing : old isa AbstractDict && length(old) == length(record) &&
+		all(((key, value),) -> isequal(_cmn_mapping_get(old, key), value), record)
+	return !same && _fin_meta_set!(layout, _AXES_TITLE_BOX_META_KEY, record)
+end
+
 # ---------------------------------------------------------------------------
 # Room for bar value labels drawn outside the bars
 # (oned-bar-text-clipped, vm-10)
 # ---------------------------------------------------------------------------
 #
-# plotly.js leaves the text of a bar with `textposition = "outside"` out of
-# the autorange, and clips it at the plot area (`cliponaxis`): the label of
-# the tallest bar was cut at the top, and under the boxed journal styles it
-# was struck through by the top spine and its mirrored ticks. The finalizer
-# gives every automatically ranged value axis with such labels the room of
-# one label beyond its extreme bars (`autorangeoptions.include`), at the
-# figure's size, as the log-tick fit does.
+# plotly.js pads the autorange for the text of a bar with `textposition =
+# "outside"` only on vertical bars, and clips it at the plot area
+# (`cliponaxis`): the label of the longest horizontal bar is cut, and under the
+# boxed journal styles that of the tallest vertical one is struck through by
+# the mirrored ticks of the top spine. The finalizer gives every automatically
+# ranged value axis with such labels the room of one label beyond its extreme
+# bars (`autorangeoptions.include`; plotly.js takes the wider of the two
+# ranges), at the figure's size, as the log-tick fit does.
 
-# plotly.js 2.35 bar text offset from the bar end (bar/plot.js TEXTPAD).
+# plotly.js bar text offset from the bar end (bar/constants.js TEXTPAD).
 const _AXES_BAR_TEXT_PAD = 3.0
 # Clear space (px) between a label and the edge of the plot area.
 const _AXES_BAR_LABEL_CLEARANCE = 3.0
@@ -1869,7 +1957,8 @@ end
 
 # Lowest and highest stack ends of the bars on value axis `key` (orientation
 # `horizontal`) in plotly's "stack" (running sums in trace order) or
-# "relative" (positive and negative values stacked apart) bar mode.
+# "relative" (positive and negative values stacked apart) bar mode; each
+# `offsetgroup` is a stack of its own.
 function _axes_stacked_bar_extent(p::Plot, key::Symbol, horizontal::Bool, relative::Bool)
 	up = Dict{Any, Float64}()
 	down = Dict{Any, Float64}()
@@ -1884,9 +1973,10 @@ function _axes_stacked_bar_extent(p::Plot, key::Symbol, horizontal::Bool, relati
 		values = get(trace.fields, horizontal ? :x : :y, nothing)
 		values isa AbstractVector || continue
 		positions = get(trace.fields, horizontal ? :y : :x, nothing)
+		slot = get(trace.fields, :offsetgroup, nothing)
 		for (i, v) in enumerate(values)
 			(v isa Real && !(v isa Bool) && isfinite(v)) || continue
-			at = positions isa AbstractVector && i <= length(positions) ? positions[i] : i - 1
+			at = (slot, positions isa AbstractVector && i <= length(positions) ? positions[i] : i - 1)
 			if relative && v < 0
 				down[at] = get(down, at, 0.0) + v
 				lo = min(lo, down[at])
@@ -2151,11 +2241,17 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			states[m] === :fitted || delete!(fresh, String(m))
 		end
 		writable = Symbol[m for m in members if states[m] !== :user]
+		# Minor marks the axis had before the fit, or got from `yticks!(minor = ...)`
+		# since, are the user's: the fit places them, their look stays.
+		own_minor = Dict(m => states[m] === :fitted ? get(record, String(m), (0, false))[2] :
+			_cmn_mapping_get(_cmn_mapping_get(get(fields, m, nothing), :minor), :ticks) !== nothing for m in writable)
 		view = _axes_log_view(layout, root, members, plan.accs)
 		# plotly's own dtick choice per axis (an Int: decade labels only).
 		choices = Dict{Symbol, Any}()
 		want = false
 		step = 1
+		# plotly's labels collide on some member; 1, 2, 5 fit on all of them.
+		crowded, sparse = false, true
 		if view !== nothing
 			a, b = view
 			letter = String(root)[1]
@@ -2184,26 +2280,29 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 				if !want
 					choice = choices[m]
 					f_auto = own ? (choice isa Int && power ? tick / _AXES_LOG_DECADE_FONT : tick) : f
-					want = _axes_tick_labels_overlap(
-						_axes_log_tick_labels(choice, a, b, len, letter, f_auto, exponentformat, reversed),
-						letter == 'x' ? _AXES_TICK_COLLISION_CLEARANCE_X : _AXES_TICK_COLLISION_CLEARANCE_Y,
-					)
+					clear = letter == 'x' ? _AXES_TICK_COLLISION_CLEARANCE_X : _AXES_TICK_COLLISION_CLEARANCE_Y
+					overlap(c) = _axes_tick_labels_overlap(
+						_axes_log_tick_labels(c, a, b, len, letter, f_auto, exponentformat, reversed), clear * f_auto)
+					crowded |= overlap(choice)
+					sparse &= choice isa Symbol && !overlap(:D2)
 				end
 				f_decades = own && power ? tick / _AXES_LOG_DECADE_FONT : f
 				step = max(step, _axes_decade_step(a, b, len, letter, f_decades, exponentformat, reversed))
+			end
+			if crowded
+				want = true
+				sparse && (step = _AXES_LOG_FIT_D2)
 			end
 		end
 		for m in writable
 			axis = get(fields, m, nothing)
 			if want
-				_axes_fitted_decades_updates!(updates, layout, m, axis, step)
-				fresh[String(m)] = step
+				_axes_fitted_decades_updates!(updates, layout, m, axis, step; own_minor = own_minor[m])
+				fresh[String(m)] = (step, own_minor[m])
 			elseif states[m] === :fitted
 				# plotly's own labels fit again (a wider figure, fewer decades):
 				# hand the axis back to them.
-				for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
-					updates[Symbol(m, :_, name)] = nothing
-				end
+				_axes_drop_fitted_decades!(updates, m, own_minor[m])
 				delete!(fresh, String(m))
 			end
 		end
@@ -2213,14 +2312,12 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 			_axes_log_font_is_style(axis, tick) || continue
 			# The dtick the axis is drawn with after this pass.
 			dtick = if m in writable
-				want ? step : get(choices, m, nothing)
+				want ? _axes_fit_dtick(step) : get(choices, m, nothing)
 			else
 				_cmn_mapping_get(axis, :tickmode) == "array" ? nothing :
 					something(_cmn_mapping_get(axis, :dtick), get(choices, m, nothing))
 			end
-			decade_labels = (dtick isa Real && !(dtick isa Bool)) &&
-				_axes_exponentformat(layout, m) == "power" &&
-				isempty(something(_cmn_mapping_get(axis, :tickformat), ""))
+			decade_labels = (dtick isa Real && !(dtick isa Bool)) && _axes_exponentformat(layout, m) == "power"
 			target = decade_labels ? tick / _AXES_LOG_DECADE_FONT : tick
 			current = _cmn_mapping_get(_cmn_mapping_get(axis, :tickfont), :size)
 			isapprox(current, target; rtol = 1e-9) || (updates[Symbol(m, :_tickfont_size)] = target)
@@ -2231,7 +2328,8 @@ function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Axe
 end
 
 # The decade steps the log-tick fit wrote, kept in `layout.meta` under
-# `_AXES_LOG_FIT_META_KEY` as `axis key => [dtick]` (the bookkeeping of
+# `_AXES_LOG_FIT_META_KEY` as `axis key => [dtick]`, with a second entry 1 when the
+# look of its minor ticks is the user's (the bookkeeping of
 # `_AXES_BAR_ROOM_META_KEY`). An axis switched to linear sheds the decades
 # the fit wrote (`_axes_log_leftover_updates!`), and before this record only
 # a mark of the log axis on the fit told them from linear ticks of the user's
@@ -2246,22 +2344,41 @@ const _AXES_LOG_FIT_META_KEY = Symbol("plotlysupply:logfit")
 function _axes_log_fit_record(layout::Layout)
 	raw = _fin_meta_get(layout, _AXES_LOG_FIT_META_KEY)
 	raw isa PlotlyBase.PlotlyAttribute && (raw = raw.fields)
-	out = Dict{String, Int}()
+	out = Dict{String, Tuple{Int, Bool}}()
 	raw isa AbstractDict || return out
 	for (k, v) in raw
-		(v isa AbstractVector && length(v) == 1 && _axes_is_whole_number(v[1], 1)) || continue
-		out[String(k)] = Int(v[1])
+		(v isa AbstractVector && length(v) in (1, 2) && _axes_is_whole_number(v[1], _AXES_LOG_FIT_D2)) || continue
+		out[String(k)] = (Int(v[1]), length(v) == 2 && v[2] == 1)
 	end
 	return out
 end
 
-_axes_log_fit_record_write!(layout::Layout, old::Dict{String, Int}, new::Dict{String, Int}) =
+_axes_log_fit_record_write!(layout::Layout, old::T, new::T) where {T <: Dict{String, Tuple{Int, Bool}}} =
 	new == old ? false : _fin_meta_set!(layout, _AXES_LOG_FIT_META_KEY,
-		isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => Any[v] for (k, v) in new))
+		isempty(new) ? nothing : Dict{Any, Any}(Symbol(k) => own ? Any[step, 1] : Any[step] for (k, (step, own)) in new))
+
+# Records that the look of the minor ticks of axis `key` is the user's (`_apply_ticks!`).
+function _axes_log_fit_own_minor!(layout::Layout, key::Symbol)
+	record = _axes_log_fit_record(layout)
+	haskey(record, String(key)) || return false
+	return _axes_log_fit_record_write!(layout, record, merge(record, Dict(String(key) => (record[String(key)][1], true))))
+end
+
+# Updates that remove a fit from axis `key`; the user's minor marks stay.
+function _axes_drop_fitted_decades!(updates, key::Symbol, own_minor::Bool)
+	for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick)
+		updates[Symbol(key, :_, name)] = nothing
+	end
+	own_minor || (updates[Symbol(key, :_minor_ticks)] = updates[Symbol(key, :_minor_ticklen)] = nothing)
+	return updates
+end
 
 # Exponent format of axis `key`: its own, else its template's (the package
-# templates state "power", D21), else `nothing` (plotly's "B").
+# templates state "power", D21), else `nothing` (plotly's "B"). Labels with a
+# `tickformat` are measured as plain numbers.
 function _axes_exponentformat(layout::Layout, key::Symbol)
+	format = _cmn_mapping_get(get(layout.fields, key, nothing), :tickformat)
+	format isa AbstractString && !isempty(format) && return "none"
 	value = _cmn_mapping_get(get(layout.fields, key, nothing), :exponentformat)
 	value === nothing &&
 		(value = _cmn_mapping_get(_axes_template_entry(layout, Symbol(String(key)[1], "axis")), :exponentformat))
@@ -2269,13 +2386,11 @@ function _axes_exponentformat(layout::Layout, key::Symbol)
 end
 
 # style-02. plotly.js formatLog draws the decade labels of a power-format log
-# axis with a numeric dtick at 1.25 x the tick font ("D1"/"D2" axes: the
-# decades at 1.25 x, the digits at 0.75 x). Under a figure style with a tick
-# size (`:publication`, the journal presets, a `fontsize`-scaled one) the
+# axis with a numeric dtick at 1.25 x the tick font. Under a figure style with a
+# tick size (`:publication`, the journal presets, a `fontsize`-scaled one) the
 # finalizer gives such an axis `tickfont.size = tick / 1.25`, so its labels
 # come out at the style's size, and the style's size back once it shows other
-# labels (a "D1"/"D2" axis keeps plotly's mixed sizes: no single font size
-# serves both). Only an axis whose tick font is the style's size or its
+# labels. Only an axis whose tick font is the style's size or its
 # compensated size is the finalizer's; any other size is the user's
 # (`set_fonts!` on a cell, `relayout!`) and stays.
 function _axes_log_font_is_style(axis, tick::Float64)
@@ -2293,7 +2408,7 @@ end
 # every unit of the linear axis (1001 labels for 0..1000) and labels at
 # 0.8 x. They are removed, so the axis shows plotly's automatic ticks at the
 # style's size.
-# vm3-07 (axes-ticks-04 for every path): plotly.js 2.35.2 coerces an axis's
+# vm3-07 (axes-ticks-04 for every path): plotly.js coerces an axis's
 # `scaleanchor` only when the axis has no `matches` (cartesian
 # constraints.handleDefaults), so the equal aspect that `equalar = true`, a
 # mesh plot or a raw relayout wrote on a shared y axis (`subplots(...;
@@ -2346,15 +2461,16 @@ function _axes_log_leftover_updates!(updates::Dict{Symbol, Any}, layout::Layout)
 		_fin_is_axis_key(key) || continue
 		_fin_axis_type(layout, key) == "log" && continue
 		minor = _cmn_mapping_get(axis, :minor)
-		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing || continue
+		_cmn_mapping_get(minor, :tickmode) == "linear" || _cmn_mapping_get(axis, :tickfont) !== nothing ||
+			haskey(record, String(key)) || continue
 		style === nothing && (style = something(_figure_recorded_style(layout), false))
-		step = get(record, String(key), nothing)
-		fitted = step !== nothing && _axes_is_fitted_decades(axis) && _cmn_mapping_get(axis, :dtick) == step
+		# (A call since may have changed the minor ticks: `yticks!(minor = true)`.)
+		step, own_minor = get(record, String(key), (nothing, false))
+		fitted = step !== nothing && _cmn_mapping_get(axis, :tickmode) === nothing &&
+			_cmn_mapping_get(axis, :tick0) == 0 && _cmn_mapping_get(axis, :dtick) == _axes_fit_dtick(step)
 		if fitted || _axes_is_decades_signature(axis, style === false ? 0.0 : Float64(style.tick_fontsize))
 			_cmn_mapping_get(axis, :tickmode) === nothing || (updates[Symbol(key, :_tickmode)] = nothing)
-			for name in (:tick0, :dtick, :minor_tickmode, :minor_tick0, :minor_dtick, :minor_ticks, :minor_ticklen)
-				updates[Symbol(key, :_, name)] = nothing
-			end
+			_axes_drop_fitted_decades!(updates, key, own_minor)
 		end
 		style === false && continue
 		tick = style.tick_fontsize
@@ -2402,22 +2518,23 @@ function _axes_log_view(layout::Layout, root::Symbol, members, accs)
 end
 
 # Add to `updates` what axis `key` (state `:auto` or `:fitted`) needs to show
-# decade labels every `step` decades with unlabelled minor ticks: the
+# decade labels every `step` decades (`_AXES_LOG_FIT_D2`: 1, 2, 5) with
+# unlabelled minor ticks: the
 # signature of `_axes_is_fitted_decades`, minor ticks in the direction of the
-# major ones (none when the axis has no tick marks). Only differences are
-# written.
-function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axis, step::Int)
+# major ones (none when the axis has no tick marks); `own_minor`: with the
+# marks they have. Only differences are written.
+function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axis, step::Int; own_minor::Bool = false)
 	minor = _cmn_mapping_get(axis, :minor)
 	direction = _axes_tick_direction(layout, key)
 	want = Pair{Symbol, Any}[
 		:tick0 => 0,
-		:dtick => step,
+		:dtick => _axes_fit_dtick(step),
 		:minor_tickmode => "linear",
 		:minor_tick0 => 0,
-		:minor_dtick => step == 1 ? "D1" : 1,
-		:minor_ticks => direction,
+		:minor_dtick => step <= 1 ? "D1" : 1,
 	]
-	isempty(direction) || push!(want, :minor_ticklen => _cmn_minor_ticklen(axis, 0))
+	own_minor || push!(want, :minor_ticks => direction)
+	own_minor || isempty(direction) || push!(want, :minor_ticklen => _cmn_minor_ticklen(axis, 0))
 	for (name, value) in want
 		path = String(name)
 		current = startswith(path, "minor_") ? _cmn_mapping_get(minor, Symbol(path[7:end])) :
@@ -2470,10 +2587,11 @@ out settled. The caller runs it under the style the figure carries.
 """
 function _axes_apply_fits!(fig)
 	p = _cmn_plot(fig)
+	recorded = _axes_title_box_record!(p.layout)
 	(_axes_has_log_axis(p.layout) || _axes_has_outside_bar_text(p) || _axes_wants_title_gaps(p.layout)) ||
-		return false
+		return recorded
 	updates = _axes_finalize_updates!(Dict{Symbol, Any}(), p, _fin_layout_size(p.layout))
-	isempty(updates) && return false
+	isempty(updates) && return recorded
 	relayout!(_cmn_relayout_target(fig); updates...)
 	return true
 end
@@ -2533,7 +2651,7 @@ function _axes_equal!(
 		_s3_finish_scene!(fig, t, state)
 		_s3_finish_ticks!(fig, t, state)
 	else
-		# axes-ticks-04: plotly.js 2.35 ignores `scaleanchor` on an axis that
+		# axes-ticks-04: plotly.js ignores `scaleanchor` on an axis that
 		# has `matches` (a shared y of a subplot row), which left the cell
 		# unconstrained. The constraint then goes on the cell's x axis
 		# instead (one x unit = 1/ratio y units: the same aspect); with both
@@ -2645,13 +2763,22 @@ function _axes_cell_axis_keys(layout::Layout, t::_CellTarget)
 	return vcat(out, overlays)
 end
 
+# Remove the items of `owner` from a layout list, which stays as it is without any.
+function _axes_drop_named!(fig, field::Symbol, owner::AbstractString, who::AbstractString)
+	existing = get(_cmn_layout(fig).fields, field, nothing)
+	(existing isa AbstractVector && any(item -> _cmn_name_matches(_cmn_item_name(item), owner), existing)) || return nothing
+	return _upsert_named!(fig, field, owner, Any[]; who = who)
+end
+
 function _axes_off!(fig; row = nothing, col = nothing, inset = nothing)
 	who = "axis_off!"
 	t = _cell_target(fig; row = row, col = col, inset = inset, who = who)
 	if t.kind === :xy
 		for key in _axes_cell_axis_keys(_cmn_layout(fig), t)
 			_cmn_merge_layout_key!(fig, key, Dict{Symbol, Any}(:visible => false))
+			_axes_drop_named!(fig, :annotations, _axes_offset_owner(key), who)
 		end
+		_axes_drop_named!(fig, :shapes, "$(_AXES_SPINE_SHAPE):$(t.xref)$(t.yref)", who)
 	elseif t.kind === :scene
 		hidden = attr(visible = false, showbackground = false)
 		_merge_scene_layout_attr!(
@@ -3195,32 +3322,6 @@ end
 
 const _AXES_GRID_AXES = (:both, :x, :y, :none)
 const _AXES_GRID_WHICH = (:major, :minor, :both)
-# Plotly dash names, and the matplotlib line-style codes mapped onto them.
-const _AXES_DASH_NAMES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
-const _AXES_DASH_ALIASES = Dict(
-	"-" => "solid",
-	"--" => "dash",
-	":" => "dot",
-	"-." => "dashdot",
-)
-# Plotly's custom dash list: lengths in px or % ("5px,10px,2px,2px").
-const _AXES_DASH_LIST = r"^\s*\d+(\.\d+)?(px|%)?(\s*,\s*\d+(\.\d+)?(px|%)?)*\s*$"
-
-function _axes_dash(dash, who::AbstractString)
-	(dash isa AbstractString || dash isa Symbol) || throw(ArgumentError(
-		"$(who): `dash` must be a string; got $(repr(dash)).",
-	))
-	name = String(dash)
-	isempty(name) && return ""
-	haskey(_AXES_DASH_ALIASES, name) && return _AXES_DASH_ALIASES[name]
-	(name in _AXES_DASH_NAMES || occursin(_AXES_DASH_LIST, name)) && return name
-	throw(ArgumentError(
-		"$(who): `dash` must be one of $(join(repr.(_AXES_DASH_NAMES), ", ")), " *
-		"a matplotlib style (\"-\", \"--\", \":\", \"-.\") or a px/% list " *
-		"such as \"5px,3px\"; got $(repr(dash)).",
-	))
-end
-
 function _axes_grid!(
 	fig;
 	axis::Union{Symbol, AbstractString} = :both,
@@ -3244,7 +3345,7 @@ function _axes_grid!(
 		"$(who): `which` must be :major, :minor or :both; got $(repr(which)).",
 	))
 	_axes_check_size(width, "width", who)
-	dash_name = _axes_dash(dash, who)
+	dash_name = _line_dash(dash, who)
 	gridcolor = if alpha !== nothing
 		_rgba(_axes_is_unset_color(color) ? "#000000" : color, alpha; who = who)
 	elseif !_axes_is_unset_color(color)
@@ -3402,6 +3503,18 @@ function _axes_real_value(v, what::AbstractString, who::AbstractString)
 		"$(who): $(what) must be a finite real number; got $(repr(v)).",
 	))
 	return Float64(v)
+end
+
+# The range (data units) plotly.js gives the automatic axis `root`: the data
+# extent with the room it leaves beside markers, text and bars. At the bare
+# extent, the first and last marker were cut in half by the frame.
+function _axes_automatic_range(fig, root::Symbol, log_axis::Bool, who::AbstractString)
+	p = _cmn_plot(fig)
+	shown = _fin_shown_range(p.layout, root, _fin_collect_axes(p))
+	extent = _axes_group_extent(fig, root, who)
+	(shown === nothing || extent === nothing) && return extent
+	lower, upper = log_axis ? exp10.(shown) : shown
+	return isfinite(lower) && isfinite(upper) ? (lower, upper) : extent
 end
 
 # Union of the data extents of every axis (of the root's letter) whose
@@ -3607,7 +3720,7 @@ function _axes_format_number(v::Float64; sigdigits::Int = 6)
 end
 
 # Text metrics used to estimate how far a top x axis (tick labels plus title)
-# reaches above the plot area. Measured on plotly.js 2.35.2 SVG exports (tick
+# reaches above the plot area. Measured on plotly.js SVG exports (tick
 # label baselines and title boxes at layout font sizes 8, 12 and 20): a text
 # box is 1.3 em per line (svg_text_utils LINE_SPACING); the axis title sits
 # `title.standoff` px (plotly_white sets 15) above the tick labels; an axis
@@ -3773,7 +3886,7 @@ function _axes_secondary_xaxis!(
 	explicit = _from_axis_range(layout, root)
 	# A field plot's tight range (cell edges, not centres) is known too.
 	known = explicit === nothing ? _axes_known_range(fig, root) : explicit
-	limits = known === nothing ? _axes_group_extent(fig, root, who) : known
+	limits = known === nothing ? _axes_automatic_range(fig, root, log_axis, who) : known
 	limits === nothing && throw(ArgumentError(
 		"$(who): the x range of this cell is unknown; add data or set it with " *
 		"`xrange!` first.",
@@ -3849,7 +3962,13 @@ function _axes_secondary_xaxis!(
 		lines = primary_text isa AbstractVector ? maximum(
 			(label isa AbstractString ? 1 + count(r"<br\s*/?>", label) : 1 for label in primary_text);
 			init = 1) : 1
-		text = String["<br>"^lines * label for label in text]
+		# (plotly.js draws only the `$…$` of a label with math, so a math label is
+		# lowered in its own formula, whose em is `k` of the font's)
+		family = _cmn_mapping_get(_cmn_mapping_get(get(layout.fields, t.xkey, nothing), :tickfont), :family)
+		family = _text_drawn_family(family isa AbstractString ? family : _text_scope_family())
+		drop = round(lines * _FIN_LINE_EM / (family.ex / _text_math_font().x_height); digits = 3)
+		text = String[occursin('$', label) ? "\$\\lower{$(drop)em}{" * strip(label, '$') * "}\$" : "<br>"^lines * label
+			for label in text]
 	end
 	title_text = _label(title)
 
@@ -3917,14 +4036,13 @@ function _axes_secondary_xaxis!(
 		# Horizontal: plotly.js tilts labels it finds close together, which
 		# would break the line offset above (render: optical_cividis (d)).
 		fields[:tickangle] = 0
-		# plotly.js reserves a title line below an axis whose title text is ""
-		# (render probe: a blank band under the row), so no title leaves the
-		# text unset.
-		if isempty(title_text)
-			kept = _symbol_dict(fields[:title])
-			delete!(kept, :text)
-			isempty(kept) ? delete!(fields, :title) : (fields[:title] = attr(; kept...))
-		end
+	end
+	# plotly.js reserves a title line beside an axis whose title text is ""
+	# (render probe: a blank band), so no title leaves the text unset.
+	if isempty(title_text)
+		kept = _symbol_dict(fields[:title])
+		delete!(kept, :text)
+		isempty(kept) ? delete!(fields, :title) : (fields[:title] = attr(; kept...))
 	end
 	title_clearance = (side_name == "top" && !in_inset && _axes_is_top_cell(fig, t)) ?
 		_axes_title_clearance(layout, _axes_top_axis_depth(layout, fields)) :
@@ -3946,8 +4064,8 @@ function _axes_secondary_xaxis!(
 			members = _axes_match_members(fig, root, who),
 		)
 	end
-	# A row replaced without a title drops the previous row's title text.
-	(stacked && isempty(title_text) && existing_ref !== nothing) &&
+	# An axis replaced without a title drops the previous one's title text.
+	(isempty(title_text) && existing_ref !== nothing) &&
 		_cmn_delete_layout_fields!(fig, key, (:text,); nested = :title)
 	_cmn_merge_layout_key!(fig, key, fields; nested = (:title,))
 	title_clearance === nothing ||
@@ -4049,7 +4167,7 @@ line and no tick marks; its labels sit one text line below the primary tick
 labels (one line per line of the primary's tick labels at call time) and are
 never tilted, which suits group captions under grouped ticks (`f = finv =
 identity`, `ticks` at the group centres). Its `title` is drawn below that
-row, so give the axis title there and leave the primary's empty:
+row, and so is the title of the primary axis:
 
 ```julia
 fig = plot_scatter(1:7, rand(7))
@@ -4247,7 +4365,6 @@ function _axes_inset!(
 		host_grid = _cmn_mapping_get(get(layout.fields, host_key, nothing), :showgrid)
 		host_grid isa Bool && (fields[:showgrid] = host_grid)
 	end
-	root_autorange = Dict{Symbol, Bool}()
 	for (share, host_key, fields) in ((sharex, host.xkey, xfields), (sharey, host.ykey, yfields))
 		share || continue
 		root = _axes_match_root(sf, host_key, who)
@@ -4255,23 +4372,11 @@ function _axes_inset!(
 		# Matched axes must have the same type.
 		axis_type = _axis_type(layout, root)
 		axis_type == "-" || (fields[:type] = axis_type)
-		root_entry = get(layout.fields, root, nothing)
-		exponent = _cmn_mapping_get(root_entry, :exponentformat)
+		exponent = _cmn_mapping_get(get(layout.fields, root, nothing), :exponentformat)
 		exponent isa AbstractString && (fields[:exponentformat] = exponent)
-		# plotly.js 2.35.2 (cartesian layout defaults) does not reset its
-		# "explicit range seen" flag between match groups: a group whose root
-		# leaves `autorange` unset gets `autorange = false`, and so the default
-		# range [-1, 4], whenever an earlier group has an explicit range (an
-		# `xrange!`, a `secondary_xaxis!`). Stating the root's autorange (true
-		# unless it has a range) keeps the shared range as it was.
-		_cmn_mapping_get(root_entry, :autorange) === nothing &&
-			(root_autorange[root] = first(_stored_axis_range(layout, root)) === nothing)
 	end
 	_cmn_merge_layout_key!(sf, xkey, xfields; nested = (:title,))
 	_cmn_merge_layout_key!(sf, ykey, yfields; nested = (:title,))
-	for (root, value) in root_autorange
-		_cmn_merge_layout_key!(sf, root, Dict{Symbol, Any}(:autorange => value))
-	end
 	if fill !== nothing
 		# Drawn in the inset's own shape layer: above the plot-area fill and
 		# the host cell, below the inset's traces.
@@ -4400,7 +4505,8 @@ it again.
   its edge is an `ArgumentError`). A panel beside a cell that already
   reaches the figure edge needs a grid cell of its own instead:
   `subplots(1, 2; width_ratios = [4, 1], shared_yaxes = true)`.
-  With `coords = :paper` each is in [0, 1] (fractions of the whole figure),
+  With `coords = :paper` each is in [0, 1] (fractions of the area inside the
+  figure margins),
   and `x0 + width`, `y0 + height` must not exceed 1.
   With `coords = :data` they are host DATA coordinates (data values on log
   axes; the inset spans `x0 .. x0 + width`), converted to fractions of the
@@ -4413,10 +4519,7 @@ it again.
   the call makes active). The host must be a Cartesian (xy) cell.
 - `coords = :axes`: `:axes`, `:data` or `:paper`.
 - `sharex`, `sharey`: share the host axis range (`matches`); the inset then
-  also takes the host's axis type (and exponent format). The shared root
-  axis gets an explicit `autorange` (`true` unless it has a range), which
-  plotly.js 2.35 needs to keep the shared range automatic when another
-  axis group of the figure has an explicit range. A log host axis
+  also takes the host's axis type (and exponent format). A log host axis
   gives a log inset axis; an unshared inset axis gets its own scale through
   the plot calls (`xscale = "log"` with `inset = k`) and its own range
   through `xrange!(sf, (lo, hi); inset = k)` (DATA units on log axes).

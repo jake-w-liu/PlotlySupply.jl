@@ -30,7 +30,7 @@ const _CBAR_BOTTOM_OFFSET = 0.12
 # Thickness of the bars PlotlySupply places, in px (spec F5); plotly's 30 px
 # default is out of proportion next to a subplot cell.
 const _CBAR_CELL_THICKNESS = 12
-# plotly.js 2.35 colorbar defaults, needed to put a title annotation next to
+# plotly.js colorbar defaults, needed to put a title annotation next to
 # a bar whose geometry was not written explicitly.
 const _CBAR_DEFAULT_THICKNESS = 30.0
 const _CBAR_DEFAULT_XPAD = 10.0
@@ -72,9 +72,7 @@ const _CBAR_ROOT_TRACE_TYPES = (
 	"volume",
 	"isosurface",
 	"choropleth",
-	"choroplethmapbox",
 	"choroplethmap",
-	"densitymapbox",
 	"densitymap",
 )
 const _CBAR_CONTOUR_TYPES = ("contour", "contourcarpet", "histogram2dcontour")
@@ -275,7 +273,10 @@ function _cbar_slot(trace, index::Int)
 		axis = _cbar_coloraxis_ref(_cmn_mapping_get(mapping, :coloraxis))
 		(axis !== nothing || _cbar_has_numbers(_cmn_mapping_get(mapping, :color))) ||
 			continue
-		shows = axis === nothing && _cmn_mapping_get(mapping, :showscale) === true
+		# plotly.js shows a bar that is described, unless it is told not to.
+		shown = _cmn_mapping_get(mapping, :showscale)
+		shows = axis === nothing && (shown === true ||
+			(shown === nothing && _is_layout_mapping(_cmn_mapping_get(mapping, :colorbar))))
 		return _CbarSlot(index, container, axis, shows)
 	end
 	return nothing
@@ -394,8 +395,7 @@ function _cbar_trace_region(p::Plot, trace::GenericTrace)
 		domain = get(fields, :domain, nothing)
 		xdomain = something(_domain_tuple(_cmn_mapping_get(domain, :x)), (0.0, 1.0))
 		ydomain = something(_domain_tuple(_cmn_mapping_get(domain, :y)), (0.0, 1.0))
-		key = "domain:$(xdomain[1]),$(xdomain[2])|$(ydomain[1]),$(ydomain[2])"
-		return (key = key, xdomain = xdomain, ydomain = ydomain)
+		return (key = _domain_area_key(layout, xdomain, ydomain), xdomain = xdomain, ydomain = ydomain)
 	elseif kind !== nothing
 		ref_key = kind == "scene" ? :scene : kind == "geo" ? :geo : :subplot
 		ref = string(get(fields, ref_key, kind))
@@ -420,15 +420,36 @@ function _cbar_push_region!(regions::Vector{Any}, region)
 	return regions
 end
 
-# Regions of all traces bound to coloraxis `id`, and of those bound before
+# `trace.meta` of a filled or line contour given the scale of a `shared_colorbar!`
+# instead of its coloraxis: `[id of the coloraxis, whether this trace draws the bar]`.
+const _CBAR_SHARED_META = Symbol("plotlysupply:shared_scale")
+
+function _cbar_shared_scale(trace)
+	raw = trace isa GenericTrace ? _colour_meta_get(trace, _CBAR_SHARED_META) : nothing
+	return raw isa AbstractVector && length(raw) == 2 && raw[1] isa AbstractString ? raw : nothing
+end
+
+function _cbar_shared_holder(trace)
+	raw = _cbar_shared_scale(trace)
+	return raw !== nothing && raw[2] === true ? String(raw[1]) : nothing
+end
+
+# The coloraxis id whose colours the trace of `slot` shows, or `nothing`.
+function _cbar_scale_id(trace, slot)
+	slot === nothing && return nothing
+	slot.coloraxis === nothing || return slot.coloraxis
+	raw = _cbar_shared_scale(trace)
+	return raw === nothing ? nothing : String(raw[1])
+end
+
+# Regions of all traces showing the colours of coloraxis `id`, and of those before
 # `start_index`.
 function _cbar_coloraxis_regions(p::Plot, id::String, start_index::Int)
 	all_regions = Any[]
 	old_regions = Any[]
 	for index in eachindex(p.data)
 		trace = p.data[index]
-		slot = _cbar_slot(trace, index)
-		(slot === nothing || slot.coloraxis != id) && continue
+		_cbar_scale_id(trace, _cbar_slot(trace, index)) == id || continue
 		region = _cbar_trace_region(p, trace)
 		_cbar_push_region!(all_regions, region)
 		index < start_index && _cbar_push_region!(old_regions, region)
@@ -578,7 +599,7 @@ Traces bound to a shared `coloraxis` draw no bar of their own: the bar of
 `layout.<coloraxis>` is placed next to the union of all cells that use it,
 unless it was placed explicitly (a bar sitting where this function put it for
 the previous set of cells is moved). Math colorbar titles of the placed bars
-are then drawn as annotations (plotly.js 2.35 cannot typeset them there).
+are then drawn as annotations (plotly.js misplaces them there).
 """
 function _place_cell_colorbars!(p::Plot, start_index::Int)
 	start_index > length(p.data) && return nothing
@@ -648,9 +669,9 @@ end
 
 # ── Math titles as annotations ──────────────────────────────────────────────
 #
-# plotly.js 2.35.2 typesets a MathJax colorbar title rotated by 90° beside the
-# bar for title.side "top"/"bottom" and draws it unrotated and unclipped by
-# the margins for "right" (verified by rendering every side). Such titles are
+# plotly.js draws a math title above or below a vertical colorbar turned by
+# 90° and beside the bar (verified by rendering every side; its own MathJax
+# title right of the bar is placed well only since 4.0). Math titles are
 # drawn as a paper-referenced annotation next to the bar instead, named
 # "plotlysupply:colorbar_title:<key>:<side>" so later calls replace it. <key>
 # is the coloraxis id of a coloraxis bar. A trace bar's is the plot-area key
@@ -779,7 +800,7 @@ function _cbar_find_title_annotation(p::Plot, key::AbstractString)
 		side in _CBAR_TITLE_SIDES || continue
 		text = _cmn_mapping_get(item, :text)
 		text isa AbstractString || continue
-		return (text = String(text), side = side)
+		return (text = String(text), side = side, font = _cmn_mapping_get(item, :font))
 	end
 	return nothing
 end
@@ -845,6 +866,21 @@ function _cbar_span(position::Float64, len::Float64, anchor::String)
 	anchor in ("middle", "center") && return (position - len / 2, position + len / 2)
 	anchor in ("top", "right") && return (position - len, position)
 	return (position, position + len)
+end
+
+# The font a title of `bar` was given, or `nothing`.
+_cbar_title_font(bar::AbstractDict) = _cmn_mapping_get(get(bar, :title, nothing), :font)
+
+# Removes the title of `bar` but keeps the font set for it: a later title,
+# plain or math, takes it again.
+function _cbar_drop_title!(bar::Dict{Symbol,Any})
+	font = _cbar_title_font(bar)
+	if font === nothing
+		delete!(bar, :title)
+	else
+		bar[:title] = _cbar_attr(Dict{Symbol,Any}(:font => font))
+	end
+	return nothing
 end
 
 function _cbar_title_annotation(name::String, text::String, side::Symbol, g)
@@ -914,13 +950,14 @@ function _cbar_upsert_title_annotation!(
 	text::AbstractString,
 	side::Symbol,
 	geometry,
+	font,
 )
 	owner = _cbar_title_owner(key)
 	kept = _cbar_annotations_without(p, owner)
-	push!(
-		kept,
-		_cbar_title_annotation(owner * ":" * String(side), String(text), side, geometry),
-	)
+	annotation = _symbol_dict(_cbar_title_annotation(owner * ":" * String(side), String(text), side, geometry))
+	# Without a size it gets that of a plain title (`_fin_size_cbar_titles`).
+	font === nothing || (annotation[:font] = _cbar_attr(_symbol_dict(font)))
+	push!(kept, _cbar_attr(annotation))
 	p.layout.fields[:annotations] = kept
 	return nothing
 end
@@ -938,9 +975,10 @@ function _cbar_convert_math_titles!(p::Plot, indices, coloraxes)
 		geometry = _cbar_geometry(p, bar, _cbar_slot_range(trace, slot))
 		geometry === nothing && continue
 		side = _cbar_title_side(bar)
-		delete!(bar, :title)
+		font = _cbar_title_font(bar)
+		_cbar_drop_title!(bar)
 		_cbar_set_slot_bar!(trace, slot, bar)
-		_cbar_upsert_title_annotation!(p, _cbar_claim_title_key!(p, index), text, side, geometry)
+		_cbar_upsert_title_annotation!(p, _cbar_claim_title_key!(p, index), text, side, geometry, font)
 	end
 	for id in coloraxes
 		key = Symbol(id)
@@ -953,9 +991,10 @@ function _cbar_convert_math_titles!(p::Plot, indices, coloraxes)
 		geometry = _cbar_geometry(p, bar, _cbar_coloraxis_range(p, id))
 		geometry === nothing && continue
 		side = _cbar_title_side(bar)
-		delete!(bar, :title)
+		font = _cbar_title_font(bar)
+		_cbar_drop_title!(bar)
 		_cbar_store_coloraxis!(p, id, _symbol_dict(axis), bar)
-		_cbar_upsert_title_annotation!(p, id, text, side, geometry)
+		_cbar_upsert_title_annotation!(p, id, text, side, geometry, font)
 	end
 	return nothing
 end
@@ -1185,9 +1224,10 @@ function _cbar_apply_title!(
 			_cbar_geometry(p, bar, range) :
 			nothing
 		if geometry !== nothing
-			delete!(bar, :title)
+			font = _cbar_title_font(bar)
+			_cbar_drop_title!(bar)
 			owner = index > 0 ? _cbar_claim_title_key!(p, index) : key
-			_cbar_upsert_title_annotation!(p, owner, title, title_side, geometry)
+			_cbar_upsert_title_annotation!(p, owner, title, title_side, geometry, font)
 		else
 			existing = get(bar, :title, nothing)
 			fields = existing isa AbstractString ?
@@ -1214,7 +1254,7 @@ function _cbar_apply_title!(
 		fields[:side] = String(found.side)
 		bar[:title] = _cbar_attr(fields)
 	else
-		_cbar_upsert_title_annotation!(p, owner, found.text, found.side, geometry)
+		_cbar_upsert_title_annotation!(p, owner, found.text, found.side, geometry, found.font)
 	end
 	return nothing
 end
@@ -1433,9 +1473,9 @@ Edit the colorbars that already exist in a figure.
 - `title::AbstractString=""`: bar title (LaTeX/mathtext via [`mathtext`](@ref));
   `""` keeps the current title.
 - `title_side::Symbol=:top`: `:top`, `:right` (rotated, beside the tick
-  labels) or `:bottom`; applied with a new `title`. Plotly.js 2.35 cannot
-  typeset a math (`\$…\$`) colorbar title on any side, so a math title is drawn
-  as an annotation next to the bar (named
+  labels) or `:bottom`; applied with a new `title`. Plotly.js misplaces a
+  math (`\$…\$`) title above or below a bar, so a math title is drawn as an
+  annotation next to the bar (named
   `"plotlysupply:colorbar_title:<area>:<side>"`, or
   `"plotlysupply:colorbar_title:<area>#<n>:<side>"` for a further bar of the
   same plot area, each bar its own); its distance for `:right`
@@ -1577,7 +1617,7 @@ end
 
 # ── shared_colorbar! ────────────────────────────────────────────────────────
 
-# `ticks` (colour units) and `ticklabels` (same length, as `_label` text) of
+# `ticks` (colour units) and `ticklabels` (same length, as label text) of
 # a bar, checked: `(values, labels)`, each `nothing` when not given.
 function _cbar_tick_options(ticks, ticklabels, who::AbstractString)
 	tick_values = ticks === nothing ? nothing : _checked_real_vector(ticks, who, "ticks")
@@ -1592,10 +1632,7 @@ function _cbar_tick_options(ticks, ticklabels, who::AbstractString)
 		length(ticklabels) == length(tick_values) || throw(ArgumentError(
 			"$(who): $(length(ticklabels)) `ticklabels` for $(length(tick_values)) `ticks`.",
 		))
-		# tm-cbar-math-ticklabels-hang: plotly.js 2.35.2 never finishes
-		# MathJax colorbar tick labels (every export waited for its timeout),
-		# so their math is drawn as Unicode with <sup>/<sub> (`_label_plain`).
-		tick_labels = String[_label_plain(string(label)) for label in ticklabels]
+		tick_labels = String[_label_or_plain(string(label)) for label in ticklabels]
 	end
 	return tick_values, tick_labels
 end
@@ -1867,6 +1904,8 @@ function _shared_colorbar_carried(p::Plot, slots::Vector{_CbarSlot})
 				thinned && key === :nticks && continue
 				settings[key] = value
 			end
+			font = _cbar_title_font(bar)
+			font === nothing || (settings[:title] = _cbar_attr(Dict{Symbol,Any}(:font => font)))
 			first_bar = false
 		end
 	end
@@ -2090,8 +2129,10 @@ function _shared_colorbar_apply!(
 			key === nothing || push!(removed_titles, key)
 		end
 		_colour_meta_delete!(trace, _CBAR_TITLE_TAG_META)
+		_colour_meta_delete!(trace, _CBAR_SHARED_META)
 		if slot in banded
 			_cbar_set_banded_scale!(trace, scale, limits)
+			_colour_meta_put!(trace, _CBAR_SHARED_META, Any[id, isempty(bound) && slot === first(banded)])
 		elseif slot.container === :root
 			trace.fields[:coloraxis] = id
 			delete!(trace.fields, :showscale)
@@ -2226,7 +2267,7 @@ function _cbar_slot_explicit_limits(p::Plot, trace::GenericTrace, slot::_CbarSlo
 end
 
 # Contours coloured by band or line (`contours.coloring` "fill", the
-# default, or "lines"). plotly.js 2.35.2 derives a contour's colour limits
+# default, or "lines"). plotly.js derives a contour's colour limits
 # from its own levels and writes them back to a coloraxis it is bound to, so
 # such contours on a shared coloraxis are drawn with wrong colours (and a
 # heatmap on the same axis loses the axis' scale). They keep their own
@@ -2406,7 +2447,7 @@ has them: the first bar's number format, thickness, … and title (unless
 panels keep their decade labels).
 
 Filled and line contours (`contours.coloring` `"fill"`, the default, or
-`"lines"`) are not bound to the coloraxis: plotly.js 2.35 recomputes a bound
+`"lines"`) are not bound to the coloraxis: plotly.js recomputes a bound
 contour's colour limits from its levels, which miscolours the contours and
 every heatmap on the same axis. They get the shared scale, `zmin`/`zmax` =
 the shared limits and no bar of their own instead, so they match the shared
