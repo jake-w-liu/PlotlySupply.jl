@@ -307,12 +307,16 @@ end
 		# started here can close the window while Julia is still compiling the call.
 		PlotlySupply._ec_run(ec, sp.app, """
 			(function () {
-			    const page = require('electron').BrowserWindow.fromId($(sp.window.id)).webContents;
+			    const electron = require('electron');
+			    const page = electron.BrowserWindow.fromId($(sp.window.id)).webContents;
 			    const pid = page.getOSProcessId();
 			    page.on('page-title-updated', function (event, title) {
-			        if (title === 'crash-test-ready' && pid > 0 && page.getOSProcessId() === pid) {
-			            page.forcefullyCrashRenderer();
-			        }
+			        if (title !== 'crash-test-ready' || pid <= 0 || page.isDestroyed()) return;
+			        // Only the original, unshared renderer of this test window.
+			        const shared = electron.webContents.getAllWebContents().some(
+			            other => other.id !== page.id && !other.isDestroyed() && other.getOSProcessId() === pid
+			        );
+			        if (!shared && page.getOSProcessId() === pid) process.kill(pid, 'SIGKILL');
 			    });
 			    return 'ok';
 			})()
