@@ -2,8 +2,8 @@
 
 Load time, time to first figure (TTFX), the cost of the precompile workload,
 scaling of the hot paths with the problem size, and what a figure keeps of the
-caller's data. The full output of the last recorded run is in
-[RESULTS.md](RESULTS.md).
+caller's data. [RESULTS.md](RESULTS.md) includes the 2.2.0 allocation checks and the
+last quiet-machine timing comparison.
 
 ## Running
 
@@ -14,7 +14,8 @@ julia --project=benchmark benchmark/benchmarks.jl --quick    # a few minutes
 ```
 
 `benchmarks.jl` prints every table and writes them to `benchmark/RESULTS.md`
-with the date, commit, machine, Julia version and load average. Options:
+with the UTC date, commit, machine, Julia version and load average. Use
+`--output FILE` to keep a local run separate from the recorded results.
 
 | option | effect |
 |---|---|
@@ -33,8 +34,8 @@ The parts also run alone: `benchmark/ttfx.jl`, `benchmark/scaling.jl`
 
 The benchmark environment resolves its own dependency versions. For a
 before/after comparison of the package alone both sides must load the same versions:
-compare the `Manifest.toml` of the two trees first. The recorded run compares a release
-with the packages of its time.
+compare the `Manifest.toml` of the two trees first. The recorded timing comparison used PlotlyBase 0.8 for 2.1.0 and 0.11 for
+the development checkout.
 
 Timings are minima over fresh processes (TTFX) or repeated calls (scaling),
 reported with the median/maximum so the noise is visible. Allocated bytes are

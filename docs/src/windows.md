@@ -24,6 +24,11 @@ in a window by Julia's display system.
 
 ## Updating a window
 
+After `display(fig)` opens an Electron window, calls such as
+`plot_scatter!(fig, x, y)` update that window. If you open a window with
+`sp = to_syncplot(fig)`, pass `sp` to subsequent mutators so the window
+receives the changes.
+
 Every mutator, `relayout!`, `restyle!`, `add_trace!` and the other PlotlyBase
 update functions applied to a `SyncPlot` (or to a `SubplotFigure` created with
 `sync = true`) update the window in one transaction; if the renderer fails,
