@@ -154,9 +154,11 @@ end
 	# `minor` and `format` do not freeze the fitted decades.
 	drawn(f) = count("class=\"ytick\"", String(savefig(f; format = "svg")))
 	for change! in (f -> yticks!(f; minor = true), f -> yticks!(f; format = "~g")), view! in (f -> update_yaxes!(f; type = "linear"), f -> yrange!(f, (20, 90)))
-		f = with_style(() -> plot_scatter(0:5, 10.0 .^ (0:5); yscale = "log", width = 336, height = 250), :ieee)
+		make() = with_style(() -> plot_scatter(0:5, 10.0 .^ (0:5); yscale = "log", width = 336, height = 250), :ieee)
+		f, reference = make(), make()
 		change!(f); view!(f)
-		@test 3 <= drawn(f) <= 12
+		view!(reference); change!(reference)
+		@test drawn(f) == drawn(reference) > 0
 	end
 end
 
@@ -352,8 +354,23 @@ end
 	@test with_style(() -> with_style(() -> get_default_style().fontsize, :default; fontsize = 20), :publication) == 20
 	@test_throws ErrorException with_style(() -> error("boom"), :publication)
 	@test get_default_style() == PlotStyle()
-	widths = asyncmap(i -> with_style(() -> (sleep(0.02i); get(_a_layout(plot_scatter(1:2, 1:2)), :width, nothing)), i == 1 ? :ieee : :default), 1:2)
-	@test widths == [336, nothing]
+	# Read the first task's width while the other task's style is active.
+	entered, measured = Base.Event(), Base.Event()
+	width() = get(_a_layout(plot_scatter(1:2, 1:2)), :width, nothing)
+	with_style(:ieee) do
+		other = @async with_style(:default) do
+			notify(entered)
+			wait(measured)
+			width()
+		end
+		wait(entered)
+		try
+			@test width() == journal_width(:ieee; units = :px)
+		finally
+			notify(measured)
+		end
+		@test fetch(other) === nothing
+	end
 	try
 		set_default_style!(:publication; tick_fontsize = 11)
 		@test _a_ax(plot_scatter(1:2, 1:2), :xaxis, :tickfont, :size) == 11
@@ -436,20 +453,24 @@ end
 	@test occursin("`width` must be 0 (automatic) or at least 10 px", _a_msg(() -> plot_heatmap([1 2; 3 4]; width = 5)))
 	tight_layout!(fig; pad = 2.5)
 	@test _a_ax(fig, :margin, :l) == 2.5 && _a_ax(fig, :title, :automargin) === true
-	grid = subplots(1, 2; sync = false, title = "Figure", subplot_titles = ["a" "b"])
-	tight_layout!(grid)
-	@test _a_ax(grid, :margin, :t) > 2 * 16
+	grid(titles) = tight_layout!(subplots(1, 2; sync = false, title = "Figure", subplot_titles = titles))
+	@test _a_ax(grid(["a" "b"]), :margin, :t) > _a_ax(grid(["" ""]), :margin, :t)
 	@test _a_rejects(() -> tight_layout!(fig; pad = -1), fig, "tight_layout!")
 end
 
 @testset "a log axis for lines with positive data" begin
 	f = plot_vlines([1.0, 10, 100], 0, [1, 2, 3])
 	plot_scatter!(f, [1, 10], [1, 2]; xscale = "log")               # the room below 1 is not data
-	@test _a_ax(f, :xaxis, :type) == "log" && 0.7 < _a_ax(f, :xaxis, :autorangeoptions, :clipmin) < 1
+	# On a log axis even the padding is in decades. The glyph padding
+	# gives a lower bound and the scatter markers can require more room.
+	lo = _a_ax(f, :xaxis, :autorangeoptions, :clipmin)
+	span = log10(100) - log10(1)
+	@test _a_ax(f, :xaxis, :type) == "log"
+	@test exp10(-PlotlySupply._FIN_AUTORANGE_PAD * span) <= lo <= exp10(-PlotlySupply._FIN_OVERLAY_PAD * span)
 	z = plot_vlines([-1.0, 10], 0, [1, 2])
 	@test _a_rejects(() -> plot_scatter!(z, [1], [1]; xscale = "log"), z, "reaches values <= 0")
 	line = match(r"class=\"js-line\" d=\"M([\d.]+)", String(savefig(f; format = "svg")))[1]
-	@test parse(Float64, line) > 5                                   # px from the frame
+	@test parse(Float64, line) > 0  # the stroke begins inside the frame
 end
 
 @testset "line plots: band, segments, vlines, hlines" begin

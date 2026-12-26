@@ -80,14 +80,20 @@ end
     @test _mroot(plot_scattergeo([1.0], [2.0]; projection = "equal earth", scope = "europe"), :geo, :projection, :type) == "equal earth"
 end
 @testset "a geo map is zoomed to its data, a stated scope is shown whole" begin
-    outlines(f) = length(join(m[1] for m in eachmatch(r"<path[^>]* d=\"([^\"]*)\"", String(savefig(f; format = "svg")))))
+    # Fitting to the two locations moves their markers farther apart.
+    function separation(f)
+        boxes = _svg_boxes(f, ["path.point"])[1]["path.point"]
+        @test length(boxes) == length(lon)
+        a, b = boxes
+        return hypot(a[1] - b[1], a[2] - b[2])
+    end
     lon, lat = [121.5, 120.3], [25.0, 22.6]
     @test _mmissing(plot_scattergeo(lon, lat), :geo, :fitbounds)
     whole = plot_scattergeo(lon, lat; scope = "asia")
     zoomed = plot_scattergeo(lon, lat; scope = "asia")
     relayout!(zoomed; geo_fitbounds = "locations")
     @test _mroot(whole, :geo, :fitbounds) === false && _mroot(zoomed, :geo, :fitbounds) == "locations"
-    @test outlines(whole) > 2 * outlines(zoomed)
+    @test separation(whole) < separation(zoomed)
 end
 @testset "country names and unknown places" begin
     old = PlotlySupply._RETIRED_COUNTRY_NAMES
@@ -124,7 +130,7 @@ end
     @test _mroot(f, :map, :style) == "white-bg"             # a later trace keeps the style
     sf = _mgrid("map")                                      # a zoom alone shows the data, not (0, 0)
     plot_scattermap!(sf, [2.0, 14.0], [48.0, 52.0]; row = 1, col = 2, zoom = 4)
-    @test _mroot(sf, :map2, :center, :lon) ≈ 8 atol = 0.5
+    @test _mroot(sf, :map2, :center, :lon) ≈ (2 + 14) / 2
     for (kw, needle) in (((style = " ",), "style"), ((zoom = NaN,), "zoom"))
         @test _mrejects(() -> plot_scattermap!(f, [1.0], [2.0]; kw...), needle, f)
     end

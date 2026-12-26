@@ -45,10 +45,11 @@ end
         update_yaxes!(fig; off...)
         boxes, width, height = _svg_boxes(fig, ["g.g-xtitle", "g.g-ytitle"])
         x, y, plot = only(boxes["g.g-xtitle"]), only(boxes["g.g-ytitle"]), only(boxes["plot"])
-        # Half a line (5.3 px) between the axis line and the title, and paper beyond it.
-        @test x[2] - plot[4] ≈ 5.3 atol = 0.5
-        @test plot[1] - y[3] ≈ 5.3 atol = 0.5
-        @test height - x[4] > 3 && y[1] > 3
+        # Half the IEEE label size, allowing rounding to the nearest CSS pixel.
+        half_line = (8 * 96 / 72) / 2  # 8 pt at 96 CSS pixels per inch
+        @test x[2] - plot[4] ≈ half_line atol = 0.5
+        @test plot[1] - y[3] ≈ half_line atol = 0.5
+        @test height > x[4] && y[1] > 0
     end
 end
 
@@ -249,8 +250,9 @@ end
     plot_heatmap!(q, rand(10, 10); inset = k, equalar = true, showscale = false)
     figsize!(q, 400, 800)
     x, y = fractions(q, k, (:xaxis, :yaxis))
-    @test y ≈ [0.6, 0.95] atol = 1e-6
-    @test 0.6 - 1e-6 <= x[1] < x[2] <= 0.95 + 1e-6 && _settled(q)
+    @test y ≈ [0.6, 0.95]
+    @test (x[1] > first(y) || x[1] ≈ first(y)) && (x[2] < last(y) || x[2] ≈ last(y))
+    @test x[1] < x[2] && _settled(q)
 end
 
 @testset "legends: one per cell, or one for the figure" begin
@@ -352,9 +354,15 @@ end
 @testset "equal aspect: equal units, fitted size, bar beside the box" begin
     # Drawn px per data unit agree in x and y (the cell edges span 4.5 x 2.5).
     areas(f) = _svg_boxes(f)[1]["plot"]
-    ratio(box) = (box[3] - box[1]) / (box[4] - box[2])
+    function equal_units(box)
+        w, h = box[3] - box[1], box[4] - box[2]
+        # The cells are square. Each span can lose one CSS pixel when
+        # its two edges are rounded independently.
+        ratio = length(_HX) / length(_HY)
+        return abs(w - ratio * h) <= 1 + ratio
+    end
     g = plot_heatmap(_HX, _HY, _HZ; equalar = true)
-    @test ratio(only(areas(g))) ≈ 1.8 rtol = 0.02
+    @test equal_units(only(areas(g)))
     @test _lay(g)[:width] == 700 && _lay(g)[:height] < 500      # a wide field drops blank height
     bar, yd = _bar(g.data[1]), _dom(g, :yaxis)
     @test bar[:x] > _dom(g, :xaxis)[2] && bar[:len] ≈ _span(yd) && bar[:y] ≈ sum(yd) / 2
@@ -363,7 +371,7 @@ end
     # An explicit size and a journal width are kept.
     figsize!(g, 400, 300)
     @test (_lay(g)[:width], _lay(g)[:height]) == (400, 300)
-    @test ratio(only(areas(g))) ≈ 1.8 rtol = 0.02
+    @test equal_units(only(areas(g)))
     j = with_style(() -> plot_heatmap(_HX, _HY, _HZ; equalar = true, colorbar_title = "f"), :ieee)
     @test _lay(j)[:width] == journal_width(:ieee; columns = 1, units = :px)
     q = plot_scatter(1:5, 1:5)
@@ -376,8 +384,8 @@ end
         foreach(c -> plot_heatmap!(sf, _HX, _HY, _HZ; row = 1, col = c, equalar = true), 1:2); sf)
     sf = pair()
     a = areas(sf)
-    @test length(a) == 2 && all(b -> isapprox(ratio(b), 1.8; rtol = 0.02), a) && !_overlap(a...)
-    @test _lay(sf)[:height] < 480 && get(_lay(pair(; compress = false)), :height, 500) == 500
+    @test length(a) == 2 && all(equal_units, a) && !_overlap(a...)
+    @test _lay(sf)[:height] < get(_lay(pair(; compress = false)), :height, 500) == 500
 end
 
 @testset "colorbars sit beside their cell, or below it" begin

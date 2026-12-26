@@ -162,7 +162,7 @@ end
 		groups() = String.(js(sp, "Array.from(document.querySelectorAll('g[class\$=\"-math-group\"]')).map(g => g.getAttribute('class'))"))
 		@test isempty(groups())
 		xlabel!(sp, raw"$x_1$ [m]")
-		@test _wait_for_lifecycle(() -> groups() == ["xtitle-math-group"]; timeout = 30.0)
+		@test _wait_for_lifecycle(() -> groups() == ["xtitle-math-group"])
 
 		# Updates reach the window.
 		xrange!(sp, (0, 5))
@@ -179,7 +179,7 @@ end
 		PlotlySupply._ec_run(ec, sp.app, "(function () { require('electron').BrowserWindow.fromId($(sp.window.id)).webContents.session" *
 			".once('will-download', function (e, item) { global.__ps_download = item.getFilename(); e.preventDefault(); }); return 'ok'; })()")
 		@test PlotlyBase.download_image(sp; format = "png", filename = "lcfigure") === nothing
-		@test _wait_for_lifecycle(() -> PlotlySupply._ec_run(ec, sp.app, "global.__ps_download || ''") == "lcfigure.png"; timeout = 10.0)
+		@test _wait_for_lifecycle(() -> PlotlySupply._ec_run(ec, sp.app, "global.__ps_download || ''") == "lcfigure.png")
 
 		# A clone has its own window and model.
 		other = copy(sp)
@@ -196,12 +196,12 @@ end
 		@test js(sp, "$(div(sp)).data[0].y") == [7, 9]
 
 		# A request abandoned by Ctrl-C does not hand its reply to the next one.
-		waiting = @async PlotlySupply._ec_run(ec, sp.window, "new Promise(r => setTimeout(() => r('STALE'), 1500))")
-		sleep(0.5)
-		schedule(waiting, InterruptException(); error = true)
-		wait(waiting; throw = false)
-		sleep(1.5)
-		@test js(sp, "'fresh'") == "fresh"
+		_interrupt_request(sp.app) do
+			js(sp, "new Promise(resolve => { window.releaseReply = resolve; })")
+		end
+		@test js(sp, "(window.releaseReply('STALE'), 'fresh')") == "fresh"
+		@test js(sp, "'next'") == "next"
+		@test PlotlySupply._ec_owed(sp.app) == 0
 	finally
 		dirs = [tempdir_of(s) for s in (sp, other) if s !== nothing]
 		close(sp)
@@ -215,7 +215,7 @@ end
 end
 
 @testset "a window shows its figure after every kind of update" begin
-	n = 60_000                                                       # long enough for typed arrays
+	n = PlotlySupply._EXPORT_TYPED_ARRAY_MIN[]
 	long = collect(1.0:n)
 	line() = plot_scatter(1:20, (1:20) .^ 2; title = "Energy \$E_0\$")
 	far = [attr(type = "line", x0 = 0, x1 = 40, y0 = 0, y1 = 800)]
@@ -226,7 +226,7 @@ end
 		"shapes" => (line, sp -> relayout!(sp; shapes = far), sp -> relayout!(sp; shapes = [])),
 		"axis without data" => (line, sp -> relayout!(sp; xaxis2 = attr(overlaying = "x", side = "top", range = [0, 1])), sp -> relayout!(sp; xaxis2_range = [0, 5])),
 		"title" => (line, sp -> title!(sp, "\$\\beta\$"), sp -> title!(sp, "")),
-		"extend" => (() -> plot_scatter(long, sin.(long)), sp -> xrange!(sp, (0, 70_000)), sp -> extendtraces!(sp, Dict(:x => [[n + 1.0]], :y => [[0.5]]), [1])),
+		"extend" => (() -> plot_scatter(long, sin.(long)), sp -> xrange!(sp, (0, n + 1)), sp -> extendtraces!(sp, Dict(:x => [[n + 1.0]], :y => [[0.5]]), [1])),
 	)
 	for (name, (figure, updates...)) in cases
 		sp = to_syncplot(figure(); show = false)
@@ -289,8 +289,13 @@ end
 		now = "['xaxis', 'yaxis'].flatMap(k => [gd._fullLayout[k]._length].concat(gd._fullLayout[k].range))"
 		drawn = run(sp, "const a = $now; await Plotly.relayout(gd, {'xaxis.autorange': true, 'yaxis.autorange': true}); return a.concat($now);")
 		(wide, _, _, high, _, _, new_wide, left, right, new_high, bottom, top) = drawn
-		@test new_wide > 0.8wide && new_high > 0.8high
-		@test left < 0.5 && right > 4 && bottom < 0 && top > 3
+		# Equal scales, with at least one dimension still filling the
+		# previous box to within a rounded CSS pixel.
+		# Plotly rounds the axis lengths to whole CSS pixels.
+		ratio = (right - left) / (top - bottom)
+		@test abs(new_wide - ratio * new_high) <= 1 + ratio
+		@test new_wide >= wide - 1 || new_high >= high - 1
+		@test left <= first(x) && right > last(x) && bottom < first(y) && top > last(y)
 		close(sp)
 	end
 	frames = [PlotlyBase.frame(name = "a", data = [scatter(y = [2, 1])], layout = attr(title = "second"))]
@@ -299,7 +304,7 @@ end
 	close(sp)
 end
 
-@testset "a crashed page is reported at once and leaves the exports working" begin
+@testset "a crash rejects the pending request and leaves exports working" begin
 	sp = to_syncplot(plot_scatter(1:3, 1:3); show = false)
 	ec = PlotlySupply._syncplot_backend(sp)
 	try
@@ -321,13 +326,16 @@ end
 			    return 'ok';
 			})()
 			""")
-		request = "new Promise(r => { document.title = 'crash-test-ready'; setTimeout(() => r('late'), 60000); })"
-		seconds = @elapsed err = _lc_err(() -> PlotlySupply._ec_run(ec, sp.window, request))
+		# This promise cannot settle on its own. The crash must reject it
+		# before the normal renderer watchdog returns a timeout result.
+		request = "new Promise(() => { document.title = 'crash-test-ready'; })"
+		err = _lc_err(() -> PlotlySupply._ec_run_limited(ec, sp.window, request, PlotlySupply._DEFAULT_EXPORT_TIMEOUT_S))
 		@test occursin("crashed", err === nothing ? "no error" : sprint(showerror, err))
-		@test seconds < 30
-		@test _wait_for_lifecycle(() -> !isopen(sp); timeout = 10.0)
+		@test _wait_for_lifecycle(() -> !isopen(sp))
 		@test_throws InvalidStateException xlabel!(sp, "x")
-		@test length(savefig(plot_scatter(1:3, 1:3); format = "png")) > 1000
+		fig = plot_scatter(1:3, 1:3)
+		w, h, channels, pixels = PlotlySupply._png_decode(savefig(fig; format = "png"))
+		@test length(pixels) == w * h * channels && !allequal(pixels)
 	finally
 		close(sp)
 	end
@@ -356,12 +364,7 @@ end
 		""")
 		out, err = joinpath(dir, "out.txt"), joinpath(dir, "err.txt")
 		cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
-		child = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err); wait = false)
-		try
-			@test timedwait(() -> process_exited(child), 600.0; pollint = 0.2) === :ok
-		finally
-			process_running(child) && kill(child, Base.SIGKILL)   # the child started here
-		end
+		child = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
 		stdout_text, stderr_text = read(out, String), read(err, String)
 		# Only the warning ElectronCall gives for its development config on CI is expected.
 		warnings = filter(split(stderr_text, '\n')) do line

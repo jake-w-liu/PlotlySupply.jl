@@ -175,8 +175,11 @@ end
     @test length(bars) == 10 && !any(_overlap(bars[i], bars[j]) for i in 1:10 for j in i+1:10)
     # Nothing to draw, a cell with a curve on the second y axis only, an image with free axes.
     for f in (plot_scatter(Float64[], Float64[]; equalar = true), plot_image(rand(20, 30, 3); extent = (0, 800, 0, 1), equalar = false))
-        plot = only(boxes(f)["plot"])
-        @test plot[3] - plot[1] > 400 && plot[4] - plot[2] > 300
+        b, width, height = _svg_boxes(f, String[])
+        left, top, right, bottom = only(b["plot"])
+        # Each dimension gives more space to data than to both margins combined.
+        @test right - left > left + (width - right)
+        @test bottom - top > top + (height - bottom)
     end
     sf = subplots(2, 1; sync = false, specs = reshape([Spec(secondary_y = true), Spec()], 2, 1))
     plot_scatter!(sf, X, cos.(X); row = 1, col = 1, secondary_y = true)
@@ -275,7 +278,10 @@ end
     end
     a, b = layout(build(true)), layout(build(false))
     @test all(k -> isapprox(a[:margin][k], b[:margin][k]; atol = 1), (:l, :r, :t, :b))
-    @test all(((s, t),) -> isapprox(s[:y], t[:y]; atol = 2e-3), zip(a[:annotations], b[:annotations]))
+    # Compare paper fractions in the same CSS pixels as the margins.
+    paper = a[:height] - a[:margin][:t] - a[:margin][:b]
+    @test length(a[:annotations]) == length(b[:annotations])
+    @test all(abs(s[:y] - t[:y]) * paper <= 1 for (s, t) in zip(a[:annotations], b[:annotations]))
     sf = _grid(sf -> foreach(i -> _line!(sf, i, 1; ylabel = "a long axis title that needs two lines"), 1:3), 3, 1; size = (336, 420))
     page = PlotlySupply._finalize_export_copy(_model(sf), (width = 336, height = 420)).layout
     @test page[:margin] == layout(sf)[:margin]

@@ -9,15 +9,36 @@ const _PLOTLYSUPPLY_TESTUTILS = true
 # them, or every later file of the run measures something else.
 _package_defaults() = sprint() do io
     for default in (:_ACTIVE_STYLE, :_DEFAULT_TEMPLATE, :_DEFAULT_LEGEND_POSITION, :_MATHTEXT_SETTINGS)
-        dump(io, getfield(PlotlySupply, default)[]; maxdepth = 20)
+        dump(io, getfield(PlotlySupply, default)[]; maxdepth = typemax(Int))
     end
 end
 
 struct _UnsupportedTrace <: AbstractTrace end
 
-# Whether `predicate()` holds within `timeout` seconds.
-_wait_for_lifecycle(predicate; timeout::Float64 = 60.0) =
-    timedwait(() -> predicate() === true, timeout; pollint = 0.02) === :ok
+# Wait for the event. Use the channel's own deadline for abandoned replies
+# as the backstop if Electron never sends it.
+_wait_for_lifecycle(predicate) =
+    timedwait(() -> predicate() === true, PlotlySupply._EC_SETTLE_TIMEOUT_S[]) === :ok
+
+# The renderer holds the reply until the test releases it. Interrupt only
+# once Julia has written the request and is waiting for that reply.
+function _interrupt_request(f, app)
+    state = PlotlySupply._ec_state(app)
+    task = @async try
+        f()
+    catch err
+        err isa InterruptException || rethrow()
+        err
+    end
+    try
+        @test _wait_for_lifecycle(() -> istaskdone(task) ||
+            (islocked(app.comm_lock) && state.inflight === nothing))
+    finally
+        istaskdone(task) || schedule(task, InterruptException(); error = true)
+    end
+    @test fetch(task) isa InterruptException
+    @test PlotlySupply._ec_owed(app) == 1
+end
 
 # Nested field of a layout, trace or attribute, e.g.
 # `_lookup(fig.layout, :scene, :xaxis, :range)`; a missing level throws a KeyError.
@@ -88,7 +109,8 @@ const _SVG_BOXES_JS = raw"""
   try {
     const svg = host.querySelector('svg');
     svg.setAttribute('width', W); svg.setAttribute('height', H);
-    await new Promise(r => setTimeout(r, 50));
+    svg.getBoundingClientRect(); // start loading any fonts used by the new SVG
+    await document.fonts.ready;
     const R = svg.getBoundingClientRect(), out = {plot: []};
     for (const s of selectors) {
       out[s] = [];
@@ -123,6 +145,7 @@ function _svg_boxes(fig, selectors = _TEXT_SELECTORS)
     found = PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, js))
     return Dict(String(k) => [Float64.(b) for b in v] for (k, v) in found), W, H
 end
+# Opposite edges can each round by half a CSS pixel.
 _overlap(a, b, px = 1) = min(a[3], b[3]) - max(a[1], b[1]) > px && min(a[4], b[4]) - max(a[2], b[2]) > px
 
 # Text (and legend boxes) that leave the page, lie on other text, or, for
@@ -136,7 +159,10 @@ function _collisions(fig)
         # of two axes the empty corners of the text boxes may meet.
         ticks = all(item -> endswith(item[1], "tick text"), (items[i], items[j]))
         ticks && items[i][1] == items[j][1] && continue
-        _overlap(items[i][2], items[j][2], ticks ? 3 : 1) && push!(bad, (items[i], items[j]))
+        # Allow for the descender space at a corner, in the actual tick font.
+        clearance = ticks ? max(1, minimum(box[4] - box[2] for (_, box) in (items[i], items[j])) *
+            PlotlySupply._TEXT_LINE_BELOW_EM / PlotlySupply._TEXT_PLAIN_LINE_EM) : 1
+        _overlap(items[i][2], items[j][2], clearance) && push!(bad, (items[i], items[j]))
     end
     for (s, b) in items, area in boxes["plot"]
         s in _TITLE_SELECTORS && _overlap(b, area) && push!(bad, (s, b, "plot", area))

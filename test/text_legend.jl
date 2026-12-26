@@ -137,10 +137,11 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		foreach(c -> plot_scatter!(sc, x, x; row = 1, col = c), 1:2)
 		title!(sc, "Error"; row = 1, col = 1)
 		@test sort([a[:text] for a in annotations(sc)]) == ["Error", "col 1", "col 2", "two"]
-		bottoms = sort([b[4] for b in _svg_boxes(sc, ["g.annotation"])[1]["g.annotation"]])
-		@test bottoms[1] ≈ bottoms[2] atol = 1.1                                # (plotly.js rounds the boxes)
-		@test bottoms[3] ≈ bottoms[4] atol = 1.1
-		@test bottoms[2] < bottoms[3] - 10
+		boxes = sort(_svg_boxes(sc, ["g.annotation"])[1]["g.annotation"]; by = last)
+		# Each edge is rounded to the nearest pixel. Rows must not overlap.
+		@test boxes[1][4] ≈ boxes[2][4] atol = 1
+		@test boxes[3][4] ≈ boxes[4][4] atol = 1
+		@test boxes[2][4] < min(boxes[3][2], boxes[4][2])
 		long = "A rather long panel title for a cell"
 		sl = subplots(2, 2; sync = false)
 		plot_scatter!(sl, x, x; row = 1, col = 1)
@@ -361,7 +362,8 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		set_legend!(sf; row = 1, col = 1, position = :outside_right)
 		place() = (lg(sf), dom(sf, :xaxis))
 		before = place()
-		@test lg(sf)[:y] ≈ dom(sf, :yaxis)[2] atol = 1e-3
+		_, height = PS._fin_layout_size(pl(sf).layout)
+		@test abs(lg(sf)[:y] - dom(sf, :yaxis)[2]) * height <= 1  # one CSS pixel
 		@test lg(sf)[:x] > dom(sf, :xaxis)[2]
 		set_legend!(sf; showlegend = false)                                    # the plot takes the room
 		@test dom(sf, :xaxis)[2] > before[2][2]
@@ -445,7 +447,9 @@ isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 		end
 		f = full()
 		PS._finalize_figure!(f)
-		@test lg(f)[:x] > 1 && margin(f, :r) > 50
+		boxes, width, _ = _svg_boxes(f, [_LEGENDS])
+		legend = only(boxes[_LEGENDS])
+		@test lg(f)[:x] > 1 && only(boxes["plot"])[3] <= legend[1] < legend[3] <= width + 1
 		@test lg(full(width = 300, height = 250))[:yref] == "container"
 	end
 	@testset "invalid calls change nothing" begin

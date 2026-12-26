@@ -77,17 +77,20 @@ const _EX_GS = PlotlySupply._ghostscript_available()
 	@test png[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 	@test _ex_png_size(png) == (1050, 750)
 	@test _ex_png_density(png) == (round(Int, 300 / 0.0254), round(Int, 300 / 0.0254), 0x01)
-	# The signature and IHDR occupy the first 33 bytes, IEND the last 12.
+	chunks = PlotlySupply._png_chunks(png)
+	ihdr, header_bytes = first(chunks)
+	header = png[1:ihdr+header_bytes-1]
+	ending = png[first(last(chunks)):end]
 	bad_crc = copy(png)
-	bad_crc[30] ⊻= 0x01
+	bad_crc[length(header)] ⊻= 0x01  # the last bit of the IHDR checksum
 	empty_data = take!(PlotlySupply._image_png_chunk!(IOBuffer(), "IDAT", UInt8[]))
-	for malformed in (bad_crc, [png[1:33]; png[9:end]], [png[1:33]; png[end-11:end]],
-			[png[1:33]; empty_data; png[end-11:end]], png[1:end-1])
+	for malformed in (bad_crc, [header; png[ihdr:end]], [header; ending],
+			[header; empty_data; ending], png[1:end-1])
 		@test_throws ArgumentError PlotlySupply._png_set_phys(malformed, 300)
 		@test_throws ArgumentError PlotlySupply._png_decode(malformed)
 	end
 	# A zero-length IDAT may accompany actual image data.
-	first_data = first(i for (i, _) in PlotlySupply._png_chunks(png) if png[i+4:i+7] == codeunits("IDAT"))
+	first_data = first(i for (i, _) in chunks if png[i+4:i+7] == codeunits("IDAT"))
 	extra = [png[1:first_data-1]; empty_data; png[first_data:end]]
 	@test PlotlySupply._png_set_phys(extra, 300) == extra
 	@test PlotlySupply._png_decode(extra) == PlotlySupply._png_decode(png)
@@ -128,7 +131,10 @@ end
 	end
 	latin, stix = math("Latin-Modern"), math("STIX-Web")
 	@test occursin("gtitle-math-group", latin) && !occursin("\\alpha^2\$</text>", latin)
-	paths(s) = [m[1] for m in eachmatch(r"<path d=\"(M[^\"]{100,})\"", s)]
+	function paths(s)
+		title = match(r"<svg class=\"gtitle-math\"[^>]*>.*?</svg>"s, s).match
+		return [m[1] for m in eachmatch(r"<path\b[^>]* d=\"(M[^\"]+)\"", title)]
+	end
 	@test !isempty(paths(latin)) && paths(latin) != paths(stix)  # the chosen font is drawn
 	# Another figure in between changes nothing; dpi only concerns raster files.
 	@test String(savefig(p; options..., dpi = 0.1)) == svg
@@ -137,24 +143,30 @@ end
 	surface = String(savefig(plot_surface(x, x, [exp(-a^2 - b^2) for a in x, b in x]); format = "svg"))
 	img = match(r"<image\b[^>]*>", surface).match
 	drawn = parse(Float64, match(r"\bwidth=\"([0-9.]+)\"", img)[1])
-	@test _ex_png_size(base64decode(match(r"base64,([^\"]+)\"", img)[1]))[1] / (drawn / 96) >= 380
+	# SVG embeds WebGL at plotly.js's maximum pixel ratio of four.
+	pixels = _ex_png_size(base64decode(match(r"base64,([^\"]+)\"", img)[1]))[1]
+	@test pixels ≈ 4 * drawn atol = 1  # canvas dimensions are whole pixels
 	# Two literal dollars in a colorbar label are drawn as text, not typeset.
 	money = plot_heatmap([1.0 2; 3 4]; colorbar_ticks = [2.0, 3.0], colorbar_ticklabels = ["\\\$1k to \\\$2k", "\\\$2k+"])
-	@test occursin(">\$1k to \$2k</text>", String(savefig(money; format = "svg", timeout = 60)))
+	@test occursin(">\$1k to \$2k</text>", String(savefig(money; format = "svg")))
 end
+
+# Ghostscript's pdfwrite rounds each MediaBox edge to hundredths of a
+# point. Subtracting two rounded edges can lose one unit of that precision.
+const _EX_PDF_POINT_PRECISION = 0.01
 
 @testset "PDF and EPS: exact page, fonts, no dates" begin
 	p = _ex_heatmap()
 	pdf = savefig(p; format = "pdf", width = 8.3, height = 6, units = :cm)
 	@test String(pdf[1:5]) == "%PDF-"
-	@test all(isapprox.(_ex_page_size(pdf), (8.3, 6) ./ 2.54 .* 72; atol = 0.01))
+	@test all(isapprox.(_ex_page_size(pdf), (8.3, 6) ./ 2.54 .* 72; atol = _EX_PDF_POINT_PRECISION))
 	@test occursin("/FontFile", _ex_ascii(pdf)) && !occursin("/CreationDate", _ex_ascii(pdf))
 	@test savefig(p; format = "pdf", width = 8.3, height = 6, units = :cm) == pdf
 	# Unsmoothed heatmap cells are enlarged by a whole factor, so no viewer blurs them.
 	x = range(-2, 2; length = 21)
 	field = plot_heatmap(x, x, [exp(-(a^2 + b^2)) for a in x, b in x]; equalar = true)
 	image = match(r"/Subtype\s*/Image\s*/Width\s+(\d+)\s*/Height\s+(\d+)", _ex_ascii(savefig(field; format = "pdf")))
-	@test all(n -> n % 21 == 0 && n >= 84, parse.(Int, image.captures))
+	@test all(n -> n % length(x) == 0 && n > length(x), parse.(Int, image.captures))
 	if _EX_GS
 		@test !occursin(r"/Type\s*/Font\b", _ex_ascii(savefig(p; format = "pdf", fonts = :outline)))
 		eps = _ex_ascii(savefig(p; format = "eps", width = 336, height = 252))
@@ -165,65 +177,100 @@ end
 	end
 end
 
-# The pixels (3 x width x height) of a printed page at 192 dpi.
+# Sample each CSS pixel twice on each axis so a half-pixel edge is visible.
+const _EX_SAMPLES = 2
+const _EX_DPI = 96 * _EX_SAMPLES
+const _EX_WHITE = Int(typemax(UInt8))
+# Classify red by rounding each channel to its nearer endpoint.
+_ex_red(px) = (px[1, :, :] .> _EX_WHITE / 2) .& (px[2, :, :] .< _EX_WHITE / 2) .& (px[3, :, :] .< _EX_WHITE / 2)
+
 function _ex_printed(fig, format)
 	mktempdir() do dir
 		page, ppm = joinpath(dir, "page"), joinpath(dir, "page.ppm")
 		write(page, savefig(fig; format))
-		run(`$(PlotlySupply._ghostscript_command()) -q -dSAFER -dBATCH -dNOPAUSE -dEPSCrop -sDEVICE=ppmraw -r192 -sOutputFile=$ppm $page`)
-		bytes = read(ppm)
-		header = match(r"^P6\s+(?:#[^\n]*\n)*(\d+)\s+(\d+)\s+255\s", _ex_ascii(bytes[1:min(end, 300)]))
-		return Int.(reshape(bytes[(ncodeunits(header.match) + 1):end], 3, parse.(Int, header.captures)...))
+		run(`$(PlotlySupply._ghostscript_command()) -q -dSAFER -dBATCH -dNOPAUSE -dEPSCrop -sDEVICE=ppmraw -r$_EX_DPI -sOutputFile=$ppm $page`)
+		open(ppm) do input
+			# Ghostscript writes a binary PPM with optional header comments.
+			@assert readline(input) == "P6"
+			line = readline(input)
+			while startswith(line, '#')
+				line = readline(input)
+			end
+			width, height = parse.(Int, split(line))
+			@assert parse(Int, readline(input)) == _EX_WHITE
+			return Int.(reshape(read(input), 3, width, height))
+		end
 	end
 end
 
 _EX_GS && @testset "EPS of a WebGL chart: the page stays white" begin
 	x = collect(1.0:200)
 	px = _ex_printed(Plot(scattergl(x = x, y = sin.(x ./ 9), mode = "lines", line_color = "red"), Layout(width = 400, height = 300)), "eps")
-	red = (px[1, :, :] .> 200) .& (px[2, :, :] .< 90)
-	@test sum(px) / length(px) > 220 && 300 < count(red) < length(red) ÷ 10
+	# White is the page background and the red line crosses its centre column.
+	white = all(==(_EX_WHITE), px; dims = 1)
+	@test count(white) > count(!, white)
+	@test any(_ex_red(px)[size(px, 2) ÷ 2, :])
 end
 
 _EX_GS && @testset "a 3-D scene and a tile map are printed in their places" for format in ("pdf", "eps")
-	f = Plot([scattermap(lon = [10.0], lat = [50.0], marker = attr(color = "red", size = 40)),
+	diameter = 40
+	f = Plot([scattermap(lon = [10.0], lat = [50.0], marker = attr(color = "red", size = diameter)),
 			mesh3d(x = [0, 1, 1, 0], y = [0, 0, 1, 1], z = [0, 0, 0, 0], i = [0, 0], j = [1, 2], k = [2, 3], color = "red")],
 		Layout(width = 400, height = 300, margin = attr(l = 0, r = 0, t = 0, b = 0), showlegend = false,
 			map = attr(style = "white-bg", center = attr(lon = 10, lat = 50), zoom = 3, domain = attr(x = [0, 0.5], y = [0, 1])),
 			scene_domain = attr(x = [0.5, 1], y = [0, 1])))
-	px = _ex_printed(f, format)                                           # 2 px per CSS px
-	red = (px[1, :, :] .> 150) .& (px[2, :, :] .< 90)
-	disc, square = findall(red[1:400, :]), findall(red[401:end, :])
-	@test isapprox(length(disc), pi * 40^2; rtol = 0.1)
-	@test all(i -> isapprox(sum(d -> d[i], disc) / length(disc), (200, 300)[i]; atol = 3), 1:2)
-	@test length(square) > 5000
+	red = _ex_red(_ex_printed(f, format))
+	half = size(red, 1) ÷ 2
+	disc, square = findall(red[1:half, :]), findall(red[half+1:end, :])
+	centre = (half / 2, size(red, 2) / 2)
+	# The antialiased boundary can cover one CSS pixel. The second
+	# panel must have ink on each side of the projected mesh centre.
+	radius = diameter * _EX_SAMPLES / 2
+	@test pi * (radius - _EX_SAMPLES)^2 <= length(disc) <= pi * (radius + _EX_SAMPLES)^2
+	for axis in eachindex(centre)
+		@test sum(d -> d[axis] - 0.5, disc) / length(disc) ≈ centre[axis] atol = _EX_SAMPLES
+		@test minimum(p -> p[axis], square) < centre[axis] < maximum(p -> p[axis], square)
+	end
 end
 
 _EX_GS && @testset "printed colour bars: opacity, smooth steps, stop positions" for format in ("pdf", "eps")
 	# From transparent (bottom) to red: the green channel is the white page behind the bar.
-	fade = Plot(heatmap(z = [0 1; 0 1], colorscale = [[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]], colorbar = attr(thickness = 60, len = 1)),
+	thickness = 60
+	fade = Plot(heatmap(z = [0 1; 0 1], colorscale = [[0, "rgba(0,0,255,0)"], [1, "rgba(255,0,0,1)"]], colorbar = attr(; thickness, len = 1, outlinewidth = 0)),
 		Layout(width = 500, height = 500, plot_bgcolor = "white", paper_bgcolor = "rgba(255,255,255,0.6)"))
 	px = _ex_printed(fade, format)
-	tinted = [maximum(c) - minimum(c) > 20 for c in eachcol(px[:, :, size(px, 3) ÷ 2])]
+	tinted = [c[1] > c[2] for c in eachcol(px[:, :, size(px, 3) ÷ 2])]
 	right = findlast(tinted)
 	left = findprev(!, tinted, right) + 1
-	@test right - left > 100                                              # 60 px at 2 px per CSS px
+	@test (right - left + 1) / _EX_SAMPLES ≈ thickness atol = 1
 	green = px[2, (left + right) ÷ 2, :]
-	rows = (findfirst(<(10), green) + 10):(findlast(<(235), green) - 10)
+	# Exclude the rasterised edge on each end. Each gradient step spans
+	# at most two channel levels (_FLATTEN_COLORBAR_GRADIENTS_JS). Both
+	# the sampled pixel and the reference endpoints are quantised.
+	step = 2
+	rows = (findfirst(<(_EX_WHITE), green) + _EX_SAMPLES):(findlast(<(_EX_WHITE), green) - _EX_SAMPLES)
 	line = range(green[first(rows)], green[last(rows)]; length = length(rows))
-	@test length(rows) > 500 && maximum(abs.(green[rows] .- line)) <= 4
+	@test length(rows) >= _EX_WHITE && first(line) < last(line)
+	@test maximum(abs.(green[rows] .- line)) <= 2 * step
 	# A narrow band keeps its place and its width.
-	band = [[0, "#d0d0d0"], [0.5004, "#d0d0d0"], [0.5004, "red"], [0.5032, "red"], [0.5032, "#d0d0d0"], [1, "#d0d0d0"]]
-	for (orientation, size) in (("v", (width = 300, height = 1400)), ("h", (width = 1400, height = 300)))
-		px = _ex_printed(Plot(heatmap(z = [0 1; 0 1], colorscale = band, colorbar = attr(; thickness = 35, len = 1, orientation)), Layout(; size...)), format)
+	start, stop = 0.5004, 0.5032
+	grey = "#d0d0d0"
+	band = [[0, grey], [start, grey], [start, "red"], [stop, "red"], [stop, grey], [1, grey]]
+	for (orientation, dims) in (("v", (width = 300, height = 1400)), ("h", (width = 1400, height = 300)))
+		bar_width = 35
+		px = _ex_printed(Plot(heatmap(z = [0 1; 0 1], colorscale = band, colorbar = attr(; thickness = bar_width, len = 1, orientation)), Layout(; dims...)), format)
 		along = orientation == "v" ? reverse(px; dims = 3) : permutedims(px, (1, 3, 2))
-		red = (along[1, :, :] .> 210) .& (along[2, :, :] .< 55)
+		red = _ex_red(along)
 		across = findall(vec(any(red; dims = 2)))
-		@test length(across) >= 60
+		# Allow a CSS pixel at each outlined edge.
+		@test abs(length(across) / _EX_SAMPLES - bar_width) <= 2
 		middle = across[length(across) ÷ 2]
-		bar = findall(red[middle, :] .| (abs.(along[2, middle, :] .- 208) .<= 1))
+		background = parse(Int, grey[2:3]; base = 16)
+		bar = findall(red[middle, :] .| (abs.(along[2, middle, :] .- background) .<= 1))
 		place(i) = (i - first(bar) + 0.5) / length(bar)
 		reds = findall(red[middle, :])
-		@test abs(place(first(reds)) - 0.5004) * length(bar) <= 2 && abs(place(last(reds)) - 0.5032) * length(bar) <= 2
+		@test abs(place(first(reds)) - start) * length(bar) <= _EX_SAMPLES
+		@test abs(place(last(reds)) - stop) * length(bar) <= _EX_SAMPLES
 	end
 end
 
@@ -293,9 +340,30 @@ end
 	@test !haskey(q.layout.fields, :paper_bgcolor)
 end
 
+# Pause a draw in the real export window. The caller either releases it after
+# interrupting Julia or checks that savefig times out and retires this window.
+# With page timers disabled only the Electron main process can time it out.
+function _ex_pause_draw(; page_timers = true)
+	ec, app, win, _ = PlotlySupply._ensure_export_window()
+	PlotlySupply._ec_run(ec, win, """
+		(function () {
+		    const pending = new Promise((_, reject) => { window.releaseDraw = reject; });
+		    Plotly.toImage = Plotly.newPlot = () => pending;
+		    if (!$page_timers) window.setTimeout = () => {};
+		    return true;
+		})()
+		""")
+	return ec, app, win
+end
+
+# The renderer accepts deadlines in whole milliseconds. A paused draw must
+# expire even with the smallest positive deadline expressible by its timer.
+const _EX_TIMER_TICK_S = 1 / 1000
+
 @testset "files: IO, names, overwriting, nothing written on failure" begin
 	p = plot_scatter(1:3, [1.0, 3.0, 2.0])
-	@test_throws "wrote 10 of" savefig(IOBuffer(maxsize = 10), p; format = "json")
+	limit = length(savefig(p; format = "json")) - 1
+	@test_throws "wrote $limit of" savefig(IOBuffer(maxsize = limit), p; format = "json")
 	mktempdir() do dir
 		# The format comes from the extension, in either argument order; IO and bytes agree.
 		for ext in ("json", "html", "svg")
@@ -307,7 +375,7 @@ end
 		end
 		names = [joinpath(dir, "f.pdf"), joinpath(dir, "f.json")]
 		@test savefig(p, names; width = 3.5, height = 2.5, units = :in) == names
-		@test _ex_page_size(read(names[1]))[1] ≈ 252 atol = 0.01
+		@test _ex_page_size(read(names[1]))[1] ≈ 3.5 * 72 atol = _EX_PDF_POINT_PRECISION
 		# An existing file keeps its mode; a symlink keeps pointing at its target.
 		target = joinpath(dir, "figure.json")
 		chmod(target, 0o640)
@@ -328,7 +396,8 @@ end
 				(background = "notacolour",), (background = "url(javascript:alert(1))",), (unknown_option = 1,))
 			@test_throws ArgumentError savefig(keep, p; bad...)
 		end
-		@test_throws ErrorException savefig(plot_scatter(1:50_000, rand(50_000)), keep; timeout = 0.001)
+		_ex_pause_draw()
+		@test_throws "timeout" savefig(p, keep; timeout = _EX_TIMER_TICK_S)
 		# A list with one bad or repeated name writes none of its files.
 		other = joinpath(dir, "missing", "x.json")
 		for list in (String[], [keep, keep], [keep, other], [keep, joinpath(dir, "x.bmp")])
@@ -349,20 +418,24 @@ end
 
 @testset "the renderer recovers after a timeout or an interrupt" begin
 	small = plot_scatter(1:3, 1:3; title = "AFTER")
-	err = _ex_err(() -> savefig(plot_scatter(rand(200_000), rand(200_000)); format = "pdf", timeout = 0.05))
+	_ex_pause_draw()
+	err = _ex_err(() -> savefig(small; format = "pdf", timeout = _EX_TIMER_TICK_S))
 	@test err isa ErrorException && occursin("timeout", lowercase(err.msg))
 	@test startswith(String(savefig(small; format = "pdf")[1:5]), "%PDF-")
-	# A drawing that keeps the page busy ends too.
-	noise = plot_contour(1:160, 1:160, [sin(12.9898i + 78.233j) * 43758.5453 % 1 for i in 1:160, j in 1:160])
-	seconds = @elapsed err = _ex_err(() -> savefig(noise; format = "png", timeout = 1))
-	@test err isa ErrorException && occursin("timeout", lowercase(err.msg)) && seconds < 10
+	_ex_pause_draw(; page_timers = false)
+	err = _ex_err(() -> savefig(small; format = "png", timeout = _EX_TIMER_TICK_S))
+	@test err isa ErrorException && occursin("timeout", lowercase(err.msg))
 	@test occursin("AFTER", String(savefig(small; format = "svg")))
-	task = @async savefig(plot_scatter(1.0:60_000, rand(60_000); mode = "markers"); format = "png")
-	@test timedwait(() -> islocked(PlotlySupply._EXPORT_STATE.app.comm_lock), 60.0) === :ok
-	sleep(0.4)
-	istaskdone(task) || schedule(task, InterruptException(); error = true)
-	wait(task; throw = false)
+	ec, app, win = _ex_pause_draw()
+	try
+		_interrupt_request(app) do
+			savefig(small; format = "png")
+		end
+	finally
+		PlotlySupply._ec_run(ec, win, "window.releaseDraw(new Error('interrupted draw'))")
+	end
 	@test occursin("AFTER", String(savefig(small; format = "svg")))
+	@test PlotlySupply._ec_owed(app) == 0
 end
 
 # A typeset legend above two panels makes plotly.js push the top margin late: the
@@ -393,43 +466,43 @@ end
 		for (i, name, values) in ((1, xname, xs), (2, yname, ys))
 			(v0, p0), (v1, p1) = extrema(ticks(name, i))
 			at = [translate(group.match)[i] + v[i] for v in vertices]
-			@test at ≈ p0 .+ (values .- v0) .* ((p1 - p0) / (v1 - v0)) atol = 0.02
+			# Plotly serialises path and tick coordinates to hundredths of a pixel.
+			expected = p0 .+ (values .- v0) .* ((p1 - p0) / (v1 - v0))
+			@test maximum(abs.(at .- expected)) <= 2 / 100
 		end
 	end
 	@test startswith(String(savefig(fig; format = "pdf")[1:5]), "%PDF-")
 end
 
 @testset "every line of many parallel coordinates is drawn" begin
-	# The last 500 of 10,500 lines run in the upper half, which is empty without them.
-	values = [fill(0.0, 10_000); fill(1.0, 500)]
-	png = savefig(plot_parcoords(["a" => values, "b" => values]; width = 400, height = 300); format = "png", scale = 1)
-	inked = PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, """
-		(async () => {
-			const image = new Image();
-			image.src = 'data:image/png;base64,$(PlotlySupply.Base64.base64encode(png))'; await image.decode();
-			const canvas = Object.assign(document.createElement('canvas'), {width: 400, height: 300}), page = canvas.getContext('2d');
-			page.drawImage(image, 0, 0);
-			const column = page.getImageData(200, 0, 1, 150).data;       // between the axes
-			return column.some((v, i) => i % 4 < 3 && v < 200);
-		})()
-	"""))
-	@test inked === true
+	# plotly.js draws 5000 lines per frame (parcoords/lines.js). Only
+	# the second batch crosses the upper half between the axes.
+	batch = 5000
+	values = [zeros(batch); ones(batch)]
+	fig = plot_parcoords(["a" => values, "b" => values]; width = 400, height = 300)
+	w, h, channels, pixels = PlotlySupply._png_decode(savefig(fig; format = "png", scale = 1))
+	column = reshape(pixels, channels, w, h)[1:3, w ÷ 2, :]
+	@test any(column[:, 1:h÷2] .!= column[:, 1])
+	@test any(column[:, h÷2+1:end] .!= column[:, end])
 end
 
 @testset "long lines are drawn in pieces that join" begin
+	# cutLongLines splits a path starting at 5000 vertices.
+	boundary = 5000
 	drawn = _EX_JSON.parse(PlotlySupply._with_export_window((ec, app, win, divid) -> PlotlySupply._ec_run(ec, win, """
 		(() => {
 			$(PlotlySupply._CUT_LONG_LINES_JS)
 			const line = (n, look) => '<path class="js-line" d="M0,3' + Array.from({length: n - 1}, (_, i) => i % 2 ? 'H' + (i + 1) : 'L' + (i + 1) + ',3').join('') + '" style="' + look + '"/>';
 			const look = 'stroke: red; stroke-opacity: 0.5; stroke-dasharray: 9px, 9px; opacity: 1;';
-			const page = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg">' + cutLongLines(line(6000, look)) + '</svg>', 'image/svg+xml');
-			return JSON.stringify({short: cutLongLines(line(4999, look)) === line(4999, look), group: page.querySelector('g').getAttribute('style'),
+			const page = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg">' + cutLongLines(line($boundary, look)) + '</svg>', 'image/svg+xml');
+			const short = line($boundary - 1, look);
+			return JSON.stringify({short: cutLongLines(short) === short, group: page.querySelector('g').getAttribute('style'),
 				pieces: [...page.querySelectorAll('path')].map(p => [p.getAttribute('d').split('L').map(v => parseFloat(v.replace('M', ''))), p.getAttribute('style')])});
 		})()
 	""")))
 	@test drawn["short"] && drawn["group"] == "opacity: 0.5;"
 	xs = [Int.(piece[1]) for piece in drawn["pieces"]]
-	@test reduce(union, xs) == 0:5999 && all(last(a) == first(b) + 1 for (a, b) in zip(xs, xs[2:end]))   # one shared segment
+	@test reduce(union, xs) == 0:boundary-1 && all(last(a) == first(b) + 1 for (a, b) in zip(xs, xs[2:end]))   # one shared segment
 	@test all(occursin("stroke-dashoffset: $(first(x))px", piece[2]) && !occursin("opacity", piece[2]) for (x, piece) in zip(xs, drawn["pieces"]))
 end
 

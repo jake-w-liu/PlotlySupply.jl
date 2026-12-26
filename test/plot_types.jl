@@ -233,8 +233,9 @@ end
         overlay = plot_bar(bars; opts..., base = 0)
         stacked = plot_bar(bars; opts...)
         upper(p) = maximum(_lookup(p.layout, :yaxis, :autorangeoptions, :include))
-        @test 40 < upper(overlay) < 60 < upper(stacked)
-        @test PlotlySupply._fin_number_extent(overlay, 1:2, :y, false)[2] < 60
+        tallest, total = maximum(maximum, bars), maximum(reduce(+, bars))
+        @test tallest < upper(overlay) < total < upper(stacked)
+        @test tallest <= PlotlySupply._fin_number_extent(overlay, eachindex(bars), :y, false)[2] < total
     end
     # `barwidth` on a date axis is in days; numbers and year strings are not dates.
     days = _PT_Dates.Date(2024, 1, 1) .+ _PT_Dates.Day.(0:3)
@@ -303,7 +304,8 @@ end
     # A log axis: bins of equal width in decades; non-positive samples dropped.
     l = plot_histogram([-1.0, 1.0, 10.0, 100.0]; xscale = "log", nbinsx = 2).data[1]
     decades = log10.(edges(l))
-    @test l[:type] == "bar" && sum(l[:y]) == 3 && decades[1] <= 0 && decades[end] >= 2 - 1e-9
+    @test l[:type] == "bar" && sum(l[:y]) == 3 && first(decades) <= 0
+    @test last(decades) >= log10(100) || last(decades) ≈ log10(100)
     @test all(≈(decades[2] - decades[1]), diff(decades))
     # 2-D: counts under a log colour norm, empty bins blank.
     d = [1.0, 1, 1, 2, 3]
@@ -420,22 +422,31 @@ end
     one, zero_ = ones(41, 21), zeros(41, 21)
     # Uniform flow: horizontal lines running left to right.
     lines = _pt_polylines(plot_streamlines(sx, sy, one, zero_))
-    @test length(lines) >= 5 && all(l -> all(p -> p[2] ≈ l[1][2], l) && issorted(first.(l)), lines)
+    # At unit density each row of the occupancy mask admits one straight line.
+    @test length(lines) == PlotlySupply._STREAMLINE_MASK_PER_DENSITY
+    @test all(l -> all(p -> p[2] ≈ l[1][2], l) && issorted(first.(l)), lines)
     # A rigid rotation on a non-uniform grid draws a circle.
     g = [tanh(2s) / tanh(2) for s in range(-1, 1; length = 21)]
+    radius = 0.6
     circle = only(_pt_polylines(plot_streamlines(g, g, [-b for a in g, b in g], [a for a in g, b in g];
-        seeds = [(0.6, 0.0)], direction = :forward, maxlength = 0.6π)))
-    @test maximum(p -> abs(hypot(p...) - 0.6), circle) < 1e-4 && circle[2][2] > 0      # counter-clockwise
+        seeds = [(radius, 0.0)], direction = :forward, maxlength = radius * π)))
+    # The radial drift of the integrated vertices must be smaller than the
+    # error from drawing straight chords between them (the sagitta).
+    chord = maximum(hypot((b .- a)...) for (a, b) in zip(circle, Iterators.drop(circle, 1)))
+    @test maximum(p -> abs(hypot(p...) - radius), circle) < radius - sqrt(radius^2 - (chord / 2)^2)
+    @test circle[2][2] > 0      # counter-clockwise
     # On a log axis the flow is integrated in decades.
     lg = only(_pt_polylines(plot_streamlines(exp10.(range(0, 2; length = 21)), range(0, 1; length = 21), ones(21, 21),
         ones(21, 21); xscale = "log", seeds = [(1.0, 0.0)], direction = :forward)))
-    @test maximum(p -> abs(p[2] - log10(p[1])), lg) < 1e-9
+    @test last.(lg) ≈ log10.(first.(lg))
     # NaN marks a region without flow; a line also stops at a gap beside the edge.
     Un = copy(one); Un[21:41, :] .= NaN
-    @test all(p -> p[1] <= 1e-9, Iterators.flatten(_pt_polylines(plot_streamlines(sx, sy, Un, zero_))))
+    @test all(p -> p[1] <= 0, Iterators.flatten(_pt_polylines(plot_streamlines(sx, sy, Un, zero_))))
     U, V = ones(11, 11), ones(11, 11); U[11, 6] = V[11, 6] = NaN
     l = only(_pt_polylines(plot_streamlines(0.0:10, 0.0:10, U, V; seeds = [(5.95, 0.0)], direction = :forward, arrows = false)))
-    @test !any(p -> p[1] > 9 + 1e-9 && 4 < p[2] < 6, l) && l[end][1] > 9.7
+    @test !any(p -> p[1] > 9 && 4 < p[2] < 6, l)
+    # The last valid vertex is within one integration step of the right edge.
+    @test 0 <= 10 - l[end][1] < PlotlySupply._STREAMLINE_STEP
     # Speed colours span the speeds of the field.
     h = range(-1, 1; length = 41)
     sp = plot_streamlines(h, h, [-b for a in h, b in h], [a for a in h, b in h]; seeds = [(0.5, 0.0)], colorby = :speed)
@@ -548,7 +559,7 @@ end
     z = _pt_wire(g)["z"]
     centres(edges) = (edges[1:(end - 1)] .+ edges[2:end]) ./ 2
     gx, gy = centres(g[:x]), centres(g[:y])
-    @test maximum(abs(z[j][i] - lin(gx[i], gy[j])) for j in eachindex(gy), i in eachindex(gx) if z[j][i] !== nothing) < 1e-12
+    @test all(z[j][i] ≈ lin(gx[i], gy[j]) for j in eachindex(gy), i in eachindex(gx) if z[j][i] !== nothing)
     # The raster ends at the mesh, also when the mesh is long and thin.
     thin = [0.0, 1000, 1000, 0], [0.0, 0, 0.1, 0.1], [1 2 3; 1 3 4]
     for (equalar, rows) in ((false, 32), (true, 1))

@@ -18,9 +18,6 @@ jobs:
   test:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ github.event_name }}
     runs-on: ${{ matrix.os }}
-    # The suite opens real (hidden) Electron windows and exports images; the
-    # hosted runners are slower than a workstation, so leave headroom.
-    timeout-minutes: 120
     permissions:
       actions: write # julia-actions/cache deletes the old caches it created
       contents: read

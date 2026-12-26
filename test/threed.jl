@@ -1,6 +1,6 @@
 # 3-D figures: trace constructors and mutators, camera (view!), scene!, 3-D
 # annotate!, aspect, SubplotFigure scene cells and one real export.
-using Test, PlotlySupply
+using Test, PlotlySupply, Base64
 
 isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 
@@ -89,12 +89,18 @@ end
             (plot_quiver3d([0.0, 0], zeros(2), zeros(2), [2.0, 0], [0.0, 1], [0.0, 0]; style = :arrow), (1, 1, 1)))
         v = [p.data[2].fields[axis] for axis in (:x, :y, :z)]
         point(k) = Tuple(v[d][k] * scale[d] for d in 1:3)
-        for k in 1:26:(length(v[1]) - 2)
+        # Two copies of the rim (side and cap) follow the tip and centre.
+        # The final pair of vertices sets the scene bounds.
+        vertices = 2 + 2 * PlotlySupply._S3_HEAD_SIDES
+        for k in 1:vertices:(length(v[1]) - 2)
             len = hypot((point(k) .- point(k + 1))...)
-            @test all(m -> isapprox(hypot((point(m) .- point(k + 1))...), len / 4; rtol = 1e-6), (k + 2):(k + 25))
+            @test all(m -> hypot((point(m) .- point(k + 1))...) ≈ len / 4, (k + 2):(k + vertices - 1))
         end
-        # The axes end near the arrows, and a scene of flat arrows is as deep as it is wide.
-        @test all(d -> 0.99 < -(-(extrema(v[d])...)) * scale[d] / maximum(-(-(extrema(v[k])...)) * scale[k] for k in 1:3) + (scale[1] == 1 && d == 2 ? 1 : 0) < 2.01, 1:3)
+        # The three scaled arrows have equal lengths. For the flat pair the
+        # scene is as deep as it is wide, and the y arrow is shorter.
+        x, y, z = [(maximum(v[d]) - minimum(v[d])) * scale[d] for d in 1:3]
+        @test x ≈ z
+        @test scale == (1, 1, 1) ? 0 < y < x : y ≈ x
     end
     # Vectors of one length get a colour range around that length.
     t = range(0, 2π; length = 20)
@@ -152,14 +158,14 @@ end
         view!(f; elev, azim = 30, distance = 2)
         @test _t3offset(f) ≈ 2 .* _t3sph(elev, 30)
         up = PlotlySupply._s3_camera_frame(Tuple(_t3offset(f)), Tuple(_t3xyz(_t3cam(f)[:up])))[2:3][2]
-        @test collect(up) ≈ [-sind(elev) * cosd(30), -sind(elev) * sind(30), cosd(elev)] atol = 1e-9
+        @test collect(up) ≈ [-sind(elev) * cosd(30), -sind(elev) * sind(30), cosd(elev)]
     end
     # Automatic distance fits the labels; zoom divides it.
     view!(f; elev = 30, azim = -60)
     auto = _t3dist(f)
     @test _t3clear(f)
     view!(f; elev = 30, azim = -60, zoom = 2)
-    @test _t3dist(f) ≈ auto / 2 rtol = 1e-6
+    @test _t3dist(f) ≈ auto / 2
     # Orthographic zoom scales the box and does not compound.
     o = plot_surface(_T3_XS, _T3_YS, _T3_Z)
     for _ in 1:2
@@ -200,7 +206,10 @@ end
             PS._s3_axis_labels(f, :scene), PS._s3_scene_spans(f, :scene))
         outline = PS._s3_outline(corners)
         middle(quad) = reduce((a, b) -> a .+ b, quad) ./ 4
-        @test all(q -> PS._s3_outline_depth(outline, middle(q)) < 0, [q for (q, t) in zip(quads, tags) if abs(frame[1][t[1]]) < 0.9])
+        # Count an axis as side-on when its projection on the view plane
+        # is longer than its projection on the viewing direction.
+        side_on(axis) = abs(frame[1][axis]) < cospi(1 / 4)
+        @test all(PS._s3_outline_depth(outline, middle(q)) < 0 for (q, t) in zip(quads, tags) if side_on(t[1]))
     end
     # The title of the axis seen end-on goes with its ticks, and comes back with them.
     f = plot_surface(_T3_Z; zlabel = "height")
@@ -284,7 +293,7 @@ end
     scene!(sf; row = 1, col = 2, zlabel = "w")
     annotate!(sf, 1, 1, 1, "cell 2"; row = 1, col = 2)
     plot_scatter3d!(sf, 1:2, 1:2, 1:2; row = 1, col = 2)
-    @test last(sf.plot.data).fields[:scene] == "scene2" && isapprox(_t3xyz(_t3cam(sf, :scene2)[:eye]), [0, 2, 0]; atol = 1e-12)
+    @test last(sf.plot.data).fields[:scene] == "scene2" && _t3xyz(_t3cam(sf, :scene2)[:eye]) ≈ [0, 2, 0]
     @test _t3title(sf, :zaxis, :scene2) == "w" && length(_t3sc(sf, :scene2)[:annotations]) == 1
     @test _t3json.((:scene, :scene3), Ref(sf)) == before
     @test _t3atomic(sf, () -> plot_surface!(sf, _T3_Z; row = 2, col = 1))
@@ -305,7 +314,11 @@ end
 end
 
 @testset "a 3-D export draws, with typeset math" begin
-    raster(svg) = length(match(r"<image[^>]*href=\"data:image/png;base64,([^\"]+)\"", svg)[1])
+    function has_colour(svg)
+        data = match(r"<image[^>]*href=\"data:image/png;base64,([^\"]+)\"", svg)[1]
+        _, _, channels, pixels = PlotlySupply._png_decode(base64decode(data))
+        return any(c -> !allequal(c[1:3]), eachcol(reshape(pixels, channels, :)))
+    end
     export_svg(f) = String(savefig(f; format = "svg", width = 500, height = 400))
     f = plot_surface(0:3, 0:3, [x * y for x in 0:3, y in 0:3]; showscale = false)
     annotate!(f, 1, 1, 1, raw"$\frac{a}{b}$")
@@ -313,5 +326,5 @@ end
     @test occursin("class=\"math-strut\"", svg) && !occursin(">\$\\frac", svg)
     empty = plot_surface(0:3, 0:3, zeros(4, 4); showscale = false, showaxis = false)
     restyle!(empty; visible = false)
-    @test raster(svg) > 2 * raster(export_svg(empty))
+    @test has_colour(svg) && !has_colour(export_svg(empty))
 end

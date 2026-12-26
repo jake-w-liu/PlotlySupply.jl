@@ -49,7 +49,7 @@ end
 	end
 	uri = _PSM._plotlyjs_render_asset_uri()
 	@test occursin(uri, _PSM._export_window_html("export"))
-	@test occursin(uri, _PSM._syncplot_html("live"; autoplay = false, timeout_s = 1.0))
+	@test occursin(uri, _PSM._syncplot_html("live"; autoplay = false, timeout_s = _PSM._SYNCPLOT_STARTUP_TIMEOUT_SECONDS))
 end
 
 @testset "math is as large as the layout expects it" begin
@@ -61,15 +61,20 @@ end
 		for font in _PSM._MATHJAX_FONT_NAMES, style in (:default, :ieee)
 			with_style(style) do
 				set_default_mathtext!(; font)
-				drawn = _drawn_math(_math_sheet(labels))
+				size = 16
+				drawn = _drawn_math(_math_sheet(labels; size))
 				@test length(drawn) == length(labels)
 				family = _PSM._active_style().font_family
+				# MathJax scales the glyphs to the installed face's x-height.
+				# Allow less than one lowercase x of horizontal error, and
+				# less than one descender below the estimated line box.
+				ex = size * _PSM._text_drawn_family(family).ex
+				descender = size * _PSM._TEXT_LINE_BELOW_EM
+				line = size * _PSM._TEXT_PLAIN_LINE_EM
 				for (label, box) in zip(labels, drawn)
-					width, height = _PSM._text_extent(_PSM._label(label), 16.0; family)
-					# Math takes the size of the text font, which a system without the
-					# fonts of the style replaces: up to 4 % on a plain Linux.
-					@test width ≈ box.width rtol = 0.05
-					@test box.height / 1.03 - 0.5 <= height <= max(1.2 * box.height, 1.31 * 16)
+					width, height = _PSM._text_extent(_PSM._label(label), size; family)
+					@test abs(width - box.width) < ex
+					@test height >= line && abs(height - max(line, box.height)) < descender
 				end
 			end
 		end
@@ -131,7 +136,9 @@ end
 	@test svg == String(savefig(rare; format = "svg"))
 	labels = _drawn_math(svg)
 	outlines(label) = [m[1] for m in eachmatch(r"<path[^>]* d=\"([^\"]+)\"", label.markup)]
-	@test length(labels) == 7 && allequal(outlines.(labels)) && length(outlines(labels[1])) >= 4
+	# Title, both axes, colour bar, legend and both annotations. The formula
+	# has one glyph each for H, subscript 2, O and Fraktur g.
+	@test length(labels) == 7 && allequal(outlines.(labels)) && length(outlines(labels[1])) >= length("H2Og")
 end
 
 @testset "a math label is centred where the plain one is" begin
@@ -142,7 +149,8 @@ end
 		boxes = _svg_boxes(fig, selectors)[1]
 		return [((b[1] + b[3]) / 2, (b[2] + b[4]) / 2) for b in only.(getindex.(Ref(boxes), selectors))]
 	end
-	@test all(((a, b),) -> hypot((a .- b)...) < 0.6, zip(centres...))
+	# At most half a CSS pixel of rounding on either axis.
+	@test all(((a, b),) -> all(abs.(a .- b) .<= 0.5), zip(centres...))
 end
 
 @testset "HTML pages carry the patched plotly.js and load MathJax for math" begin
