@@ -303,9 +303,22 @@ end
 	sp = to_syncplot(plot_scatter(1:3, 1:3); show = false)
 	ec = PlotlySupply._syncplot_backend(sp)
 	try
-		PlotlySupply._ec_run(ec, sp.app, "(function () { const page = require('electron').BrowserWindow.fromId($(sp.window.id)).webContents;" *
-			" setTimeout(function () { process.kill(page.getOSProcessId(), 'SIGKILL'); }, 300); return 'ok'; })()")
-		seconds = @elapsed err = _lc_err(() -> PlotlySupply._ec_run(ec, sp.window, "new Promise(r => setTimeout(() => r('late'), 60000))"))
+		# Wait for this request to run before crashing its renderer. A timer
+		# started here can close the window while Julia is still compiling the call.
+		PlotlySupply._ec_run(ec, sp.app, """
+			(function () {
+			    const page = require('electron').BrowserWindow.fromId($(sp.window.id)).webContents;
+			    const pid = page.getOSProcessId();
+			    page.on('page-title-updated', function (event, title) {
+			        if (title === 'crash-test-ready' && pid > 0 && page.getOSProcessId() === pid) {
+			            page.forcefullyCrashRenderer();
+			        }
+			    });
+			    return 'ok';
+			})()
+			""")
+		request = "new Promise(r => { document.title = 'crash-test-ready'; setTimeout(() => r('late'), 60000); })"
+		seconds = @elapsed err = _lc_err(() -> PlotlySupply._ec_run(ec, sp.window, request))
 		@test occursin("crashed", err === nothing ? "no error" : sprint(showerror, err))
 		@test seconds < 30
 		@test _wait_for_lifecycle(() -> !isopen(sp); timeout = 10.0)
