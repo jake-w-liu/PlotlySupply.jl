@@ -237,7 +237,10 @@ end
 		# A failed export leaves an existing file alone, and no temporary file.
 		keep = joinpath(dir, "keep.svg")
 		write(keep, "sentinel")
-		for bad in ((width = 0.1, units = :in), (height = NaN,), (width = 20000, height = 20000), (scale = "2",),
+		# The canvas area limit applies to raster exports only.
+		side = isqrt(PlotlySupply._MAX_RASTER_AREA) + 1
+		@test_throws "pixel limit" savefig(p; format = "png", width = side, height = side)
+		for bad in ((width = 0.1, units = :in), (height = NaN,), (scale = "2",),
 				(dpi = 300, scale = 2), (dpi = 0,), (units = :furlong,), (fonts = :type3,),
 				(background = "notacolour",), (background = "url(javascript:alert(1))",), (unknown_option = 1,))
 			@test_throws ArgumentError savefig(keep, p; bad...)
