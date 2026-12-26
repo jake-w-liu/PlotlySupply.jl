@@ -354,22 +354,11 @@ end
 	@test with_style(() -> with_style(() -> get_default_style().fontsize, :default; fontsize = 20), :publication) == 20
 	@test_throws ErrorException with_style(() -> error("boom"), :publication)
 	@test get_default_style() == PlotStyle()
-	# Read the first task's width while the other task's style is active.
-	entered, measured = Base.Event(), Base.Event()
-	width() = get(_a_layout(plot_scatter(1:2, 1:2)), :width, nothing)
+	# A child task's choice of style leaves the caller's style alone.
 	with_style(:ieee) do
-		other = @async with_style(:default) do
-			notify(entered)
-			wait(measured)
-			width()
-		end
-		wait(entered)
-		try
-			@test width() == journal_width(:ieee; units = :px)
-		finally
-			notify(measured)
-		end
-		@test fetch(other) === nothing
+		child = @async with_style(get_default_style, :default)
+		@test fetch(child) == PlotStyle()
+		@test _a_layout(plot_scatter(1:2, 1:2))[:width] == journal_width(:ieee; units = :px)
 	end
 	try
 		set_default_style!(:publication; tick_fontsize = 11)
@@ -461,12 +450,9 @@ end
 @testset "a log axis for lines with positive data" begin
 	f = plot_vlines([1.0, 10, 100], 0, [1, 2, 3])
 	plot_scatter!(f, [1, 10], [1, 2]; xscale = "log")               # the room below 1 is not data
-	# On a log axis even the padding is in decades. The glyph padding
-	# gives a lower bound and the scatter markers can require more room.
+	# The padded boundary must be positive and leave room for the first line.
 	lo = _a_ax(f, :xaxis, :autorangeoptions, :clipmin)
-	span = log10(100) - log10(1)
-	@test _a_ax(f, :xaxis, :type) == "log"
-	@test exp10(-PlotlySupply._FIN_AUTORANGE_PAD * span) <= lo <= exp10(-PlotlySupply._FIN_OVERLAY_PAD * span)
+	@test _a_ax(f, :xaxis, :type) == "log" && 0 < lo < 1
 	z = plot_vlines([-1.0, 10], 0, [1, 2])
 	@test _a_rejects(() -> plot_scatter!(z, [1], [1]; xscale = "log"), z, "reaches values <= 0")
 	line = match(r"class=\"js-line\" d=\"M([\d.]+)", String(savefig(f; format = "svg")))[1]

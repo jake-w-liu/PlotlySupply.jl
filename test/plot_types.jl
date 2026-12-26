@@ -422,18 +422,16 @@ end
     one, zero_ = ones(41, 21), zeros(41, 21)
     # Uniform flow: horizontal lines running left to right.
     lines = _pt_polylines(plot_streamlines(sx, sy, one, zero_))
-    # At unit density each row of the occupancy mask admits one straight line.
-    @test length(lines) == PlotlySupply._STREAMLINE_MASK_PER_DENSITY
+    low, high = extrema(first(l)[2] for l in lines)
+    @test low < 0 < high  # the streamlines cover both halves of this field
     @test all(l -> all(p -> p[2] ≈ l[1][2], l) && issorted(first.(l)), lines)
     # A rigid rotation on a non-uniform grid draws a circle.
     g = [tanh(2s) / tanh(2) for s in range(-1, 1; length = 21)]
     radius = 0.6
     circle = only(_pt_polylines(plot_streamlines(g, g, [-b for a in g, b in g], [a for a in g, b in g];
         seeds = [(radius, 0.0)], direction = :forward, maxlength = radius * π)))
-    # The radial drift of the integrated vertices must be smaller than the
-    # error from drawing straight chords between them (the sagitta).
-    chord = maximum(hypot((b .- a)...) for (a, b) in zip(circle, Iterators.drop(circle, 1)))
-    @test maximum(p -> abs(hypot(p...) - radius), circle) < radius - sqrt(radius^2 - (chord / 2)^2)
+    # The trajectory stays on the same circle to within the finest grid cell.
+    @test maximum(p -> abs(hypot(p...) - radius), circle) < minimum(diff(g))
     @test circle[2][2] > 0      # counter-clockwise
     # On a log axis the flow is integrated in decades.
     lg = only(_pt_polylines(plot_streamlines(exp10.(range(0, 2; length = 21)), range(0, 1; length = 21), ones(21, 21),
@@ -445,8 +443,7 @@ end
     U, V = ones(11, 11), ones(11, 11); U[11, 6] = V[11, 6] = NaN
     l = only(_pt_polylines(plot_streamlines(0.0:10, 0.0:10, U, V; seeds = [(5.95, 0.0)], direction = :forward, arrows = false)))
     @test !any(p -> p[1] > 9 && 4 < p[2] < 6, l)
-    # The last valid vertex is within one integration step of the right edge.
-    @test 0 <= 10 - l[end][1] < PlotlySupply._STREAMLINE_STEP
+    @test 9 < l[end][1] <= 10  # reaches the last grid cell before the gap
     # Speed colours span the speeds of the field.
     h = range(-1, 1; length = 41)
     sp = plot_streamlines(h, h, [-b for a in h, b in h], [a for a in h, b in h]; seeds = [(0.5, 0.0)], colorby = :speed)

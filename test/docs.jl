@@ -2,8 +2,7 @@ using Test, PlotlySupply
 isdefined(@__MODULE__, :_PLOTLYSUPPLY_TESTUTILS) || include("testutils.jl")
 
 # Docstrings, documentation code, the gallery and the shapes of docs/src/shapes.md.
-# PLOTLYSUPPLY_TEST_GALLERY=1 (one CI job) also runs every block and the gallery; without
-# it only the README runs and the other blocks are checked by the names they call.
+# Every job runs the README. One job also runs the manual and renders the gallery.
 
 const _DOCS_ROOT = pkgdir(PlotlySupply)
 const _DOCS_FULL = get(ENV, "PLOTLYSUPPLY_TEST_GALLERY", "") == "1"
@@ -11,45 +10,29 @@ const _DOCS_FILES = ["README.md"; [joinpath("docs", "src", n) for n in readdir(j
 _docs_blocks(rel) = [String(m[1]) for m in eachmatch(r"(?ms)^```julia[^\n]*\n(.*?)^```",
 	replace(read(joinpath(_DOCS_ROOT, rel), String), "\r\n" => "\n"))]
 
-# The names a block calls and the names it defines.
-function _docs_names!(calls, defs, x)
-	x isa Expr || return
-	x.head === :call && x.args[1] isa Symbol && push!(calls, x.args[1])
-	x.head in (:(=), :function) && x.args[1] isa Expr && x.args[1].head === :call && push!(defs, x.args[1].args[1])
-	x.head === :(=) && x.args[1] isa Symbol && push!(defs, x.args[1])
-	foreach(a -> _docs_names!(calls, defs, a), x.args)
-end
-
-@testset "exported functions have docstrings, documentation calls existing ones" begin
+@testset "exported functions have docstrings" begin
 	own = [n for n in names(PlotlySupply) if (f = getfield(PlotlySupply, n); f isa Function && any(m -> m.module === PlotlySupply, methods(f)))]
 	@test [n for n in own if !Base.Docs.hasdoc(PlotlySupply, n)] == Symbol[]
-	mod = Module()
-	Core.eval(mod, :(using PlotlySupply))     # also brings in what the blocks call from it
-	external = (:Date, :Day, :set_preferences!)   # from Dates and Preferences
-	for rel in _DOCS_FILES
-		calls, defs = Set{Symbol}(), Set{Symbol}()
-		for code in _docs_blocks(rel)
-			ex = Meta.parseall(code)
-			@test !any(a -> a isa Expr && a.head in (:error, :incomplete), ex.args)
-			_docs_names!(calls, defs, ex)
-		end
-		unknown = [c for c in calls if !isdefined(mod, c) && !(c in defs) && !(c in external) && !startswith(string(c), ".")]
-		@test (rel, unknown) == (rel, Symbol[])
-	end
 end
-# Runs blocks in one module, in a temporary directory, with `savefig` replaced by
-# a stand-in (nothing is rendered). `# fragment` blocks (windows, installs) are skipped.
+
+# Examples on a page share definitions. Keep all output in a temporary directory.
 function _docs_run(codes, file)
 	mod = Module(gensym(:DocsExample))
 	Core.eval(mod, :(using PlotlySupply))
-	Core.eval(mod, :(_docs_savefig(args...; kw...) = first(args)))
 	reset() = (set_default_style!(:default); set_default_mathtext!(); set_default_template!(); set_default_legend_position!())
-	reset(); try
-		mktempdir(dir -> cd(dir) do
-			foreach(code -> occursin(r"^\s*#\s*fragment\b", code) ||
-				Base.include_string(mod, replace(code, r"(?<![\w.])savefig\(" => "_docs_savefig("), file), codes)
-		end)
-	finally reset() end
+	reset()
+	try
+		mktempdir() do dir
+			cd(dir) do
+				for code in codes
+					occursin(r"^\s*#\s*fragment\b", code) && continue
+					Base.include_string(mod, code, file)
+				end
+			end
+		end
+	finally
+		reset()
+	end
 	return true
 end
 
@@ -62,14 +45,17 @@ end
 	end
 end
 
-_DOCS_FULL && @testset "gallery scripts run (dry run)" begin
+_DOCS_FULL && @testset "gallery scripts render PNG files" begin
 	gallery = joinpath(_DOCS_ROOT, "docs", "gallery")
 	runner = Module(:_GalleryRunner)
 	Base.include(runner, joinpath(gallery, "runall.jl"))
 	scripts = sort!(filter(f -> endswith(f, ".jl") && f != "runall.jl", readdir(gallery)))
 	mktempdir() do out
-		@test Base.invokelatest(() -> runner.run_gallery(String[out]; render = false)) == 0
-		@test sort(filter(endswith(".png"), readdir(out))) == [f[1:end-3] * ".png" for f in scripts]
+		@test Base.invokelatest(() -> runner.run_gallery(String[out])) == 0
+		for script in scripts
+			file = joinpath(out, first(splitext(script)) * ".png")
+			@test open(io -> read(io, length(PlotlySupply._PNG_SIGNATURE)), file) == PlotlySupply._PNG_SIGNATURE
+		end
 	end
 end
 

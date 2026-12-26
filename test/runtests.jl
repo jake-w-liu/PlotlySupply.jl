@@ -15,11 +15,9 @@ Random.seed!(1)
 @testset "PlotlySupply.jl" begin
     for file in _TEST_FILES
         defaults = _package_defaults()
-        seconds = @elapsed @testset "$file" begin
+        @testset "$file" begin
             include(file)
             @test _package_defaults() == defaults
         end
-        println("runtests: ", file, " done in ", round(seconds; digits = 1), " s")
-        flush(stdout)
     end
 end

@@ -62,8 +62,7 @@ jobs:
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         env:
-          # One job also runs every documentation block and gallery script
-          # (test/docs.jl); the result does not depend on the system.
+          # Run the manual examples and render the gallery once, with Ghostscript.
           PLOTLYSUPPLY_TEST_GALLERY: ${{ matrix.os == 'ubuntu-latest' && matrix.version == '1.12' && '1' || '' }}
         with:
           # Coverage instrumentation slows the suite down; one job (Linux, latest

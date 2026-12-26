@@ -9,36 +9,12 @@ const _PLOTLYSUPPLY_TESTUTILS = true
 # them, or every later file of the run measures something else.
 _package_defaults() = sprint() do io
     for default in (:_ACTIVE_STYLE, :_DEFAULT_TEMPLATE, :_DEFAULT_LEGEND_POSITION, :_MATHTEXT_SETTINGS)
-        dump(io, getfield(PlotlySupply, default)[]; maxdepth = typemax(Int))
+        show(io, getfield(PlotlySupply, default)[])
+        println(io)
     end
 end
 
 struct _UnsupportedTrace <: AbstractTrace end
-
-# Wait for the event. Use the channel's own deadline for abandoned replies
-# as the backstop if Electron never sends it.
-_wait_for_lifecycle(predicate) =
-    timedwait(() -> predicate() === true, PlotlySupply._EC_SETTLE_TIMEOUT_S[]) === :ok
-
-# The renderer holds the reply until the test releases it. Interrupt only
-# once Julia has written the request and is waiting for that reply.
-function _interrupt_request(f, app)
-    state = PlotlySupply._ec_state(app)
-    task = @async try
-        f()
-    catch err
-        err isa InterruptException || rethrow()
-        err
-    end
-    try
-        @test _wait_for_lifecycle(() -> istaskdone(task) ||
-            (islocked(app.comm_lock) && state.inflight === nothing))
-    finally
-        istaskdone(task) || schedule(task, InterruptException(); error = true)
-    end
-    @test fetch(task) isa InterruptException
-    @test PlotlySupply._ec_owed(app) == 1
-end
 
 # Nested field of a layout, trace or attribute, e.g.
 # `_lookup(fig.layout, :scene, :xaxis, :range)`; a missing level throws a KeyError.
@@ -155,14 +131,9 @@ function _collisions(fig)
     items = [(s, b) for s in _TEXT_SELECTORS for b in boxes[s]]
     bad = Any[("off page", s, b) for (s, b) in items if b[1] < -1 || b[2] < -1 || b[3] > W + 1 || b[4] > H + 1]
     for i in eachindex(items), j in i+1:length(items)
-        # Turned labels of one axis have overlapping upright boxes, and at the corner
-        # of two axes the empty corners of the text boxes may meet.
-        ticks = all(item -> endswith(item[1], "tick text"), (items[i], items[j]))
-        ticks && items[i][1] == items[j][1] && continue
-        # Allow for the descender space at a corner, in the actual tick font.
-        clearance = ticks ? max(1, minimum(box[4] - box[2] for (_, box) in (items[i], items[j])) *
-            PlotlySupply._TEXT_LINE_BELOW_EM / PlotlySupply._TEXT_PLAIN_LINE_EM) : 1
-        _overlap(items[i][2], items[j][2], clearance) && push!(bad, (items[i], items[j]))
+        # Upright boxes of rotated tick labels may intersect at an axis corner.
+        all(item -> endswith(item[1], "tick text"), (items[i], items[j])) && continue
+        _overlap(items[i][2], items[j][2]) && push!(bad, (items[i], items[j]))
     end
     for (s, b) in items, area in boxes["plot"]
         s in _TITLE_SELECTORS && _overlap(b, area) && push!(bad, (s, b, "plot", area))

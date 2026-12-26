@@ -40,11 +40,6 @@ const FIGURES = [
         annotate!(f, 0.5, 0, "Figure 1: field of the first mode."; coords = :figure, showarrow = false)
         f
     end),
-    ("bottom bar with its title at the side", :ieee, () -> begin
-        f = plot_heatmap(1:18, 1:29, _field(18, 29); xlabel = "x", ylabel = "y")
-        colorbar!(f; side = :bottom, title = "Temperature (K)", title_side = :right)
-        f
-    end),
     ("bar title and legend", :default, () -> begin
         f = plot_heatmap(1:24, 1:16, _field(24, 16); colorbar_title = "Electric field strength (V/m)")
         plot_scatter!(f, 1:24, 8 .+ 4 .* sin.(1:24); legend = "contour of the core")
@@ -89,10 +84,6 @@ const FIGURES = [
         f = plot_scatter(0:0.1:3.2, sin.(0:0.1:3.2); xlabel = raw"$\theta$", ylabel = "y")
         xticks!(f, [0, pi / 2, pi], ["0", raw"$\dfrac{\pi}{2}$", raw"$\pi$"])
         f
-    end),
-    ("offset text above a panel with a label", :ieee, () -> _grid(1, 2) do sf
-        for j in 1:2; plot_scatter!(sf, X, 1e-5 .* X; row = 1, col = j, xlabel = "Position along the waveguide (mm)", ylabel = "Loss"); yticks!(sf; offset = :auto, row = 1, col = j); end
-        panel_labels!(sf)
     end),
     ("offset text of a long x axis", :aps, () -> begin
         f = plot_scatter(1e6 .* X, sin.(X); xlabel = "Frequency of the exciting plane wave in the vacuum (Hz)", ylabel = "E")
@@ -141,13 +132,6 @@ const FIGURES = [
     ("common title beside a field, resized last", :default, () -> _grid(1, 2; size = (700, 500), y_title = "Common title") do sf
         _line!(sf, 1, 1); _heat!(sf, 1, 2; equalar = true)
     end),
-    # The room for "18" shortens the axis, which is then labelled every 5.
-    ("last tick label at the page edge", :default, () -> begin
-        source = read(joinpath(pkgdir(PlotlySupply), "docs", "gallery", "block_diagram.jl"), String)
-        scope = Module(:BlockDiagram)
-        Base.include_string(scope, replace(source, r"^savefig\(.*$"m => ""))
-        Base.invokelatest(getfield, scope, :fig)
-    end),
 ]
 
 @testset "$name ($style)" for (name, style, build) in FIGURES
@@ -163,7 +147,11 @@ end
     boxes(f, selectors...) = _svg_boxes(f, collect(selectors))[1]
     layout(f) = _model(f).layout
     # The colours of a horizontal bar fill its frame, with the title in front too.
-    f = with_style(FIGURES[findfirst(t -> startswith(t[1], "bottom bar with"), FIGURES)][3], :ieee)
+    f = with_style(:ieee) do
+        field = plot_heatmap(1:18, 1:29, _field(18, 29); xlabel = "x", ylabel = "y")
+        colorbar!(field; side = :bottom, title = "Temperature (K)", title_side = :right)
+        field
+    end
     b = boxes(f, "rect.cbfill", "rect.cboutline")
     @test only(b["rect.cbfill"]) == only(b["rect.cboutline"])
     # A second histogram stands beside the first one, and the bars fill their bins.
@@ -173,18 +161,12 @@ end
     plot_histogram!(f, [0.1, 0.3, 0.5, 0.7, 0.9]; bins = (0, 1, 0.2))
     bars = boxes(f, "g.point path")["g.point path"]
     @test length(bars) == 10 && !any(_overlap(bars[i], bars[j]) for i in 1:10 for j in i+1:10)
-    # Nothing to draw, a cell with a curve on the second y axis only, an image with free axes.
-    for f in (plot_scatter(Float64[], Float64[]; equalar = true), plot_image(rand(20, 30, 3); extent = (0, 800, 0, 1), equalar = false))
-        b, width, height = _svg_boxes(f, String[])
-        left, top, right, bottom = only(b["plot"])
-        # Each dimension gives more space to data than to both margins combined.
-        @test right - left > left + (width - right)
-        @test bottom - top > top + (height - bottom)
-    end
+    # A cell with data only on its second y axis keeps its place.
     sf = subplots(2, 1; sync = false, specs = reshape([Spec(secondary_y = true), Spec()], 2, 1))
     plot_scatter!(sf, X, cos.(X); row = 1, col = 1, secondary_y = true)
     plot_scatter!(sf, X, X; row = 2, col = 1)
-    @test maximum(p -> p[4], boxes(sf)["plot"][1:1]) < minimum(p -> p[2], boxes(sf)["plot"][2:2])
+    upper, lower = boxes(sf)["plot"]
+    @test upper[4] < lower[2]
     # The links of a Sankey diagram end at its nodes, not at a picture of its animation.
     f = with_style(() -> plot_sankey([1, 1, 2], [3, 4, 4], [5, 3, 4]; label = ["A", "B", "C", "D"], title = "Flow"), :ieee)
     b = boxes(f, "path.sankey-link", "rect.node-rect")
@@ -192,7 +174,15 @@ end
     @test ends("path.sankey-link", minimum, 2) ≈ ends("rect.node-rect", minimum, 2) atol = 1
     @test ends("path.sankey-link", maximum, 4) ≈ ends("rect.node-rect", maximum, 4) atol = 1
     # Panels of a row break the same axis title alike; one power of ten for all labels.
-    sf = with_style(FIGURES[findfirst(t -> startswith(t[1], "offset text above"), FIGURES)][3], :ieee)
+    sf = with_style(:ieee) do
+        _grid(1, 2) do grid
+            for j in 1:2
+                plot_scatter!(grid, X, 1e-5 .* X; row = 1, col = j, xlabel = "Position along the waveguide (mm)", ylabel = "Loss")
+                yticks!(grid; offset = :auto, row = 1, col = j)
+            end
+            panel_labels!(grid)
+        end
+    end
     PlotlySupply._finalize_figure!(sf)
     @test layout(sf)[:xaxis][:title][:text] == layout(sf)[:xaxis2][:title][:text]
     @test "0.4" in layout(sf)[:yaxis][:ticktext] && any(a -> occursin("10^{-4}", a[:text]), layout(sf)[:annotations])

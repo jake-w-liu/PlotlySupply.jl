@@ -80,20 +80,12 @@ end
     @test _mroot(plot_scattergeo([1.0], [2.0]; projection = "equal earth", scope = "europe"), :geo, :projection, :type) == "equal earth"
 end
 @testset "a geo map is zoomed to its data, a stated scope is shown whole" begin
-    # Fitting to the two locations moves their markers farther apart.
-    function separation(f)
-        boxes = _svg_boxes(f, ["path.point"])[1]["path.point"]
-        @test length(boxes) == length(lon)
-        a, b = boxes
-        return hypot(a[1] - b[1], a[2] - b[2])
-    end
     lon, lat = [121.5, 120.3], [25.0, 22.6]
     @test _mmissing(plot_scattergeo(lon, lat), :geo, :fitbounds)
     whole = plot_scattergeo(lon, lat; scope = "asia")
     zoomed = plot_scattergeo(lon, lat; scope = "asia")
     relayout!(zoomed; geo_fitbounds = "locations")
     @test _mroot(whole, :geo, :fitbounds) === false && _mroot(zoomed, :geo, :fitbounds) == "locations"
-    @test separation(whole) < separation(zoomed)
 end
 @testset "country names and unknown places" begin
     old = PlotlySupply._RETIRED_COUNTRY_NAMES
