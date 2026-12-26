@@ -5591,12 +5591,12 @@ end
 # shrinks) when the gap to the neighbouring cell is too small, or from the
 # figure margin at the paper edge, never from a neighbour.
 #
-# Contract for other owners (decision D12, CONTRACT.md):
+# Room provider contract:
 # - measure: `_finalize_figure!` calls `_room_requests!(plan, Val(owner))` for
 #   every owner in `_ROOM_OWNERS`; a provider calls `_request_room!` once per
 #   decoration it has in `plan.p`.
 # - place: after the solve it calls `_room_place!(plan, Val(owner))`; the
-#   provider reads `_room_slot(plan, owner, key)` (and `_room_domain`) and
+#   provider reads `_room_slot(plan, owner, key)` and
 #   writes only through `_room_relayout!` / `_room_annotations!`.
 # Both fall back to doing nothing, so an owner without a provider is a no-op.
 # ---------------------------------------------------------------------------
@@ -5670,7 +5670,7 @@ The state of one room-reservation pass of `_finalize_figure!`. Providers read
 `plan.p` (the figure; never write it), `plan.W`/`plan.H` (figure px),
 `plan.Wp`/`plan.Hp` (estimated px of the paper's plot region) and
 `plan.font` (layout font size), and use `_request_room!`, `_room_slot`,
-`_room_domain`, `_room_relayout!` and `_room_annotations!`.
+`_room_relayout!` and `_room_annotations!`.
 """
 mutable struct _RoomPlan
 	ctx::_FinContext
@@ -5764,13 +5764,6 @@ function _room_slot(plan, owner::Symbol, key::AbstractString)
 end
 
 _room_slots(plan, owner::Symbol, key::AbstractString) = get(plan.slots, (owner, String(key)), Any[])
-
-"""
-	_room_domain(plan, area::Symbol) -> ((x0, x1), (y0, y1)) | nothing
-
-Final paper domains of plot area `area` after the solve.
-"""
-_room_domain(plan, area::Symbol) = (a = get(plan.areas, area, nothing); a === nothing ? nothing : a.final)
 
 """
 	_room_relayout!(plan, key::Symbol, value)
@@ -6457,9 +6450,9 @@ function _room_solve!(plan::_RoomPlan)
 	yb = _room_bands(plan, 2)
 	# Rows only: closing the gaps between columns moved a 1 x 3 row of
 	# height-limited maps (chama_a5) off centre past its shared bar.
-	xbands = _room_band_solve(plan, xb, group, :left, :right, plan.Wp,
+	xbands = _room_band_solve(xb, group, :left, :right, plan.Wp,
 		compress === nothing ? nothing : compress.x)
-	ybands = _room_band_solve(plan, yb, group, :bottom, :top, plan.Hp,
+	ybands = _room_band_solve(yb, group, :bottom, :top, plan.Hp,
 		compress === nothing ? nothing : compress.y;
 		gapneed = collapse ? _room_gap_needs(plan, need, yb, :bottom, :top, 2) : nothing,
 		outer = collapse ? _room_outer_needs(plan, need, yb, :bottom, :top, 2; by_side = by_side) : (0.0, 0.0))
@@ -6666,7 +6659,7 @@ end
 # take what it frees, in proportion to their spans (a grid of equal-aspect
 # cells only, `_room_collapse`: the fit then grows the boxes or leaves the
 # blank that `compress` removes).
-function _room_band_solve(plan::_RoomPlan, bands, group, lo_side::Symbol, hi_side::Symbol, px::Float64,
+function _room_band_solve(bands, group, lo_side::Symbol, hi_side::Symbol, px::Float64,
 		compress = nothing; gapneed = nothing, outer::Tuple{Float64, Float64} = (0.0, 0.0))
 	bands === nothing && return nothing
 	lo, hi = bands
@@ -6991,23 +6984,6 @@ function _room_build(ctx::_FinContext, accs, bars, W::Float64, H::Float64, aspec
 	end
 	return plan
 end
-
-"""
-	_room_plan(fig; size = nothing) -> _RoomPlan
-
-Measure and solve the room of `fig` without writing anything (introspection
-for tests): `plan.requests`, `_room_slot(plan, owner, key)`,
-`_room_domain(plan, area)`. `size` is the figure size (px) to plan for.
-"""
-function _room_plan(fig; size = nothing)
-	ctx = _fin_context(fig, nothing, size, false)
-	accs = _fin_collect_axes(ctx.p)
-	bars = _fin_collect_bars(ctx.p, ctx.insets)
-	W, H = _fin_figure_size(ctx, ctx.p.layout)
-	plan, _ = _fin_plan_and_fit(ctx, accs, bars, W, H)
-	return plan
-end
-
 
 # Queue the domain writes of the managed areas whose final domains differ.
 function _room_write_domains!(plan::_RoomPlan)

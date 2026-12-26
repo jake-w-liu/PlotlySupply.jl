@@ -6204,7 +6204,8 @@ function _do_movetraces!(p::Plot, to_end::Int...)
 	staged = copy(p.data)
 	inds = collect(to_end)
 	moved = staged[inds]
-	append!(deleteat!(staged, inds), moved)
+	# Only deletion needs sorted indices. Append in the caller's order.
+	append!(deleteat!(staged, sort!(inds)), moved)
 	copyto!(p.data, staged)
 	return p
 end

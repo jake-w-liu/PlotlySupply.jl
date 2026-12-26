@@ -4,7 +4,7 @@
 #
 #     julia --project=benchmark benchmark/precompile_cost.jl [--repeats N]
 #
-# Prints `RESULT compilecache=<seconds>` and `RESULT image_megabytes=<MB>`
+# Prints `RESULT compilecache=<seconds>` and `RESULT image_megabytes=<MiB>`
 # per repeat. Included by `benchmarks.jl` (`--precompile-cost`).
 
 function precompile_cost_measure(; repeats::Integer = 1)

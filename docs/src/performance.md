@@ -50,8 +50,10 @@ set_preferences!(PlotlySupply, "precompile_workload" => false; force = true)
 
 - Constructors keep a reference to your arrays instead of a copy: `plot_scatter` allocates
   0.4 MB and `plot_histogram` 0.4 MB for 10 000 or 1 000 000 values, and `plot_heatmap` and
-  `plot_contour` about 1 MB from 250 x 250 to 2000 x 2000. `plot_bar` needs 77 MB and 47 ms
-  for 1 000 000 bars while it works out their extent, and does not keep them.
+  `plot_contour` about 1 MB from 250 x 250 to 2000 x 2000. The recorded run predates
+  a change to `plot_bar`. For one series of bars at sorted numeric positions on linear
+  axes, the layout now measures the extent directly. Stacked bars and bars with
+  custom widths, bases or errors still use the full rectangle geometry.
 - Changing a figure does not copy its data: `plot_scatter!` with ten points on
   a figure of 1 000 000 points allocates 0.3 MB, `relayout!` 0.06 MB and `xlabel!` 0.5 MB.
 - The layout pass, `set_legend!`, `tight_layout!` (1 to 500 traces), JSON, HTML

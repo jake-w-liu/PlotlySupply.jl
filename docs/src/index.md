@@ -19,14 +19,14 @@ using Pkg
 Pkg.add("PlotlySupply")
 ```
 
-The package precompiles a workload of the common calls, so the first figure
-of a session takes about a third of a second instead of 15 seconds. The price is
-a longer one-time precompilation after each install or update (minutes) and a
-larger package image (about 110 MB). To skip the workload, see
+PlotlySupply precompiles common plotting calls at installation time. This
+takes a few minutes and saves compilation time on the first figure in a new
+session. For measured times, package image sizes and how to opt out, see
 [Performance](performance.md).
-plotly.js (a 1.6 MB download) is fetched once, the first time a window is
-opened or a figure is exported, and MathJax with its math font (19 MB) with the
-first label that has math; to prepare an offline machine, see
+
+The first window or image export downloads plotly.js (1.6 MB). The first
+math label in a window or static export downloads MathJax and the default
+math font (19 MB together). To prepare an offline machine, see
 [Live windows](windows.md).
 
 ## Quick tour

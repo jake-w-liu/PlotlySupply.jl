@@ -175,6 +175,10 @@ end
     end
 end
 @testset "trace list verbs" begin
+    reversed = _mu_three()
+    movetraces!(reversed, 3, 1)
+    @test _mu_names(reversed) == ["two", "three", "one"]
+    @test _mu_atomic(reversed, () -> movetraces!(reversed, 2, 2))
     p = _mu_three()
     movetraces!(p, [1, 3], [2, 1])
     @test _mu_names(p) == ["three", "two", "one"]

@@ -1276,7 +1276,7 @@ end
 # so a call bound to a colour axis counts the members of the other cells
 # (`_field2d_axis_extent`). A
 # plain call takes the delegate's append-only fast path, which finalizes the
-# figure itself (field-layout contract, CONTRACT.md §4). An explicit
+# figure itself. An explicit
 # `xrange`/`yrange` needs work on the real figure after the transplant, so
 # those calls run as one fully staged transaction that also finalizes
 # explicitly: the ranges go to the root of the cell axis's `matches` group

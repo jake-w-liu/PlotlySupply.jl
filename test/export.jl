@@ -77,6 +77,20 @@ const _EX_GS = PlotlySupply._ghostscript_available()
 	@test png[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 	@test _ex_png_size(png) == (1050, 750)
 	@test _ex_png_density(png) == (round(Int, 300 / 0.0254), round(Int, 300 / 0.0254), 0x01)
+	# The signature and IHDR occupy the first 33 bytes, IEND the last 12.
+	bad_crc = copy(png)
+	bad_crc[30] ⊻= 0x01
+	empty_data = take!(PlotlySupply._image_png_chunk!(IOBuffer(), "IDAT", UInt8[]))
+	for malformed in (bad_crc, [png[1:33]; png[9:end]], [png[1:33]; png[end-11:end]],
+			[png[1:33]; empty_data; png[end-11:end]], png[1:end-1])
+		@test_throws ArgumentError PlotlySupply._png_set_phys(malformed, 300)
+		@test_throws ArgumentError PlotlySupply._png_decode(malformed)
+	end
+	# A zero-length IDAT may accompany actual image data.
+	first_data = first(i for (i, _) in PlotlySupply._png_chunks(png) if png[i+4:i+7] == codeunits("IDAT"))
+	extra = [png[1:first_data-1]; empty_data; png[first_data:end]]
+	@test PlotlySupply._png_set_phys(extra, 300) == extra
+	@test PlotlySupply._png_decode(extra) == PlotlySupply._png_decode(png)
 	# No layout size: 700 x 500 px, also inside with_style; `scale` multiplies the pixels.
 	plain = plot_scatter(1:3, 1:3)
 	@test _ex_png_size(with_style(() -> savefig(plain; format = "png", scale = 2), :ieee)) == (1400, 1000)
@@ -281,6 +295,7 @@ end
 
 @testset "files: IO, names, overwriting, nothing written on failure" begin
 	p = plot_scatter(1:3, [1.0, 3.0, 2.0])
+	@test_throws "wrote 10 of" savefig(IOBuffer(maxsize = 10), p; format = "json")
 	mktempdir() do dir
 		# The format comes from the extension, in either argument order; IO and bytes agree.
 		for ext in ("json", "html", "svg")

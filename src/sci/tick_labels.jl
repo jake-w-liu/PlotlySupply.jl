@@ -142,7 +142,7 @@ function _fin_number_extent(p::Plot, indices, letter::Symbol, islog::Bool)
 		end
 	end
 	for (xkey, list) in blocks
-		_fin_extend_blocks!(extend!, p, list, xkey, indices, letter, islog)
+		_fin_extend_blocks!(extend!, p, list, xkey, letter, islog)
 	end
 	lo <= hi || return (NaN, NaN)
 	pad = _FIN_AUTORANGE_PAD * (hi - lo)
@@ -176,12 +176,57 @@ function _fin_error_extent(values::AbstractVector, minus::AbstractVector, plus::
 	return lo, hi
 end
 
+# A single ordinary bar series needs only two extrema on each linear axis.
+# Scan the pairs directly instead of allocating position and rectangle arrays
+# for both tick estimates. Use the full geometry for unsorted positions, gaps
+# in the data, stacks and per-bar geometry.
+function _fin_simple_bar_extent(positions, values, along::Bool, gap::Float64)
+	(positions isa AbstractVector{<:Real} && values isa AbstractVector{<:Real} &&
+		!isempty(positions) && length(positions) == length(values)) || return nothing
+	lo = hi = 0.0
+	left = previous = Float64(first(positions))
+	slot = Inf
+	for (position, value) in zip(positions, values)
+		x, y = Float64(position), Float64(value)
+		(position isa Bool || value isa Bool || !isfinite(x) || !isfinite(y) || x < previous) && return nothing
+		if along
+			lo, hi = min(lo, y), max(hi, y)
+		else
+			x > previous && (slot = min(slot, x - previous))
+		end
+		previous = x
+	end
+	along && return (lo, hi)
+	# As in _scat_legend_slot, one distinct position has a unit slot.
+	half = (isfinite(slot) ? slot : 1.0) * (1 - clamp(gap, 0.0, 1.0)) / 2
+	return (left - half, previous + half)
+end
+
 # What the bars, boxes and violins `list` on x axis `xkey` cover along
 # `letter`, stacked and side by side as the legend placement reads them. The
 # end at 0 of a bar is not padded.
-function _fin_extend_blocks!(extend!, p::Plot, list, xkey::Symbol, indices, letter::Symbol, islog::Bool)
+function _fin_extend_blocks!(extend!, p::Plot, list, xkey::Symbol, letter::Symbol, islog::Bool)
 	axes = Dict{Symbol, Union{Nothing, _ScatLegendAxis}}()
 	axis_of(key::Symbol, side::Symbol) = get!(() -> _scat_legend_axis(p, eachindex(p.data), key, side), axes, key)
+	linear(axis) = axis !== nothing && axis.kind === :linear
+	if length(list) == 1 && !islog
+		fields, type, ykey = only(list)
+		if type == "bar" && !(string(get(p.layout.fields, :barmode, "")) in ("stack", "relative")) &&
+				all(k -> get(fields, k, nothing) === nothing, (:base, :offset, :width, :error_x, :error_y)) &&
+				linear(axis_of(xkey, :x)) && linear(axis_of(ykey, :y))
+			pos, val = _scat_legend_horizontal(fields, type) ? (:y, :x) : (:x, :y)
+			gap_key, default = _SCAT_LEGEND_BLOCK_LAYOUT[type]
+			gap = something(_scat_legend_number(get(p.layout.fields, gap_key, nothing)), default)
+			extent = _fin_simple_bar_extent(get(fields, pos, nothing), get(fields, val, nothing), letter === val, gap)
+			if extent !== nothing
+				a, b = extent
+				extend!(a, b, false)
+				letter === val && a != 0 && extend!(a, a, true)
+				letter === val && b != 0 && extend!(b, b, true)
+				return nothing
+			end
+		end
+	end
 	series = _ScatLegendSeries[]
 	ok, _, _ = _scat_legend_block_series!(series, Float64[], Dict{Symbol, Bool}(), Set{Symbol}(), p, list, xkey, axis_of)
 	along_values = [letter === (_scat_legend_horizontal(fields, type) ? :x : :y) for (fields, type, _) in list]

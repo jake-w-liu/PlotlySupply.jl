@@ -105,6 +105,49 @@ function _png_density_ppm(dpi::Real)
 	return ppm
 end
 
+# Check the renderer output before rewriting its density or decoding it
+# for TIFF. The CRC covers the chunk type and data, excluding the length.
+function _png_chunks(bytes::Vector{UInt8})
+	n = length(bytes)
+	n >= 8 && bytes[1:8] == _PNG_SIGNATURE ||
+		throw(ArgumentError("savefig: the renderer did not return a PNG image."))
+	chunks = Tuple{Int, Int}[]
+	i = 9
+	seen_data = false
+	has_payload = false
+	last_data = false
+	while i <= n
+		n - i >= 11 || throw(ArgumentError("savefig: truncated PNG chunk header."))
+		len = _read_be_u32(bytes, i)
+		len <= _PNG_MAX_UINT && len <= n - i - 11 || throw(ArgumentError("savefig: invalid PNG chunk length."))
+		total = 12 + Int(len)
+		kind = @view bytes[(i + 4):(i + 7)]
+		crc = _crc32(@view bytes[(i + 4):(i + total - 5)])
+		crc == _read_be_u32(bytes, i + total - 4) || throw(ArgumentError("savefig: PNG chunk checksum mismatch."))
+		if kind == codeunits("IHDR")
+			isempty(chunks) && len == 13 || throw(ArgumentError("savefig: duplicate or malformed PNG header."))
+			for offset in (8, 12)
+				1 <= _read_be_u32(bytes, i + offset) <= _PNG_MAX_UINT ||
+					throw(ArgumentError("savefig: invalid PNG dimensions."))
+			end
+		elseif isempty(chunks)
+			throw(ArgumentError("savefig: PNG image does not start with an IHDR chunk."))
+		elseif kind == codeunits("IDAT")
+			seen_data && !last_data && throw(ArgumentError("savefig: nonconsecutive PNG data chunks."))
+			seen_data = true
+			has_payload |= len > 0
+		end
+		push!(chunks, (i, total))
+		if kind == codeunits("IEND")
+			has_payload && len == 0 || throw(ArgumentError("savefig: missing PNG data or malformed end chunk."))
+			return chunks
+		end
+		last_data = kind == codeunits("IDAT")
+		i += total
+	end
+	throw(ArgumentError("savefig: PNG image has no IEND chunk."))
+end
+
 """
 	_png_set_phys(bytes::Vector{UInt8}, dpi::Real) -> Vector{UInt8}
 
@@ -115,31 +158,8 @@ image data. Throws `ArgumentError` for a malformed PNG or an invalid `dpi`.
 """
 function _png_set_phys(bytes::Vector{UInt8}, dpi::Real)::Vector{UInt8}
 	ppm = _png_density_ppm(dpi)
+	chunks = _png_chunks(bytes)
 	n = length(bytes)
-	n >= 8 && bytes[1:8] == _PNG_SIGNATURE ||
-		throw(ArgumentError("savefig: the renderer did not return a PNG image."))
-
-	chunks = Tuple{Int,Int}[]   # (start index, total chunk length) of every chunk
-	i = 9
-	seen_iend = false
-	while i <= n
-		i + 7 <= n || throw(ArgumentError("savefig: truncated PNG chunk header."))
-		len = Int(_read_be_u32(bytes, i))
-		total = 12 + len
-		i + total - 1 <= n || throw(ArgumentError("savefig: truncated PNG chunk."))
-		push!(chunks, (i, total))
-		kind = @view bytes[(i + 4):(i + 7)]
-		if kind == codeunits("IEND")
-			seen_iend = true
-			break
-		end
-		i += total
-	end
-	seen_iend || throw(ArgumentError("savefig: PNG image has no IEND chunk."))
-	first_start, first_total = first(chunks)
-	@view(bytes[(first_start + 4):(first_start + 7)]) == codeunits("IHDR") ||
-		throw(ArgumentError("savefig: PNG image does not start with an IHDR chunk."))
-
 	payload = vcat(collect(codeunits("pHYs")), _be_u32(ppm), _be_u32(ppm), UInt8[0x01])
 	phys = vcat(_be_u32(9), payload, _be_u32(_crc32(payload)))
 
@@ -502,41 +522,24 @@ PNG, the formats Chromium's canvas encoder writes, into row-major pixel bytes
 premultiplied). Other PNG kinds and malformed data raise `ArgumentError`.
 """
 function _png_decode(bytes::Vector{UInt8})
-	n = length(bytes)
-	n >= 8 && bytes[1:8] == _PNG_SIGNATURE ||
-		throw(ArgumentError("savefig: the renderer did not return a PNG image."))
-	width = height = channels = 0
+	chunks = _png_chunks(bytes)
+	# The 13-byte header always starts after the signature, length and type.
+	header = @view bytes[17:29]
+	width, height = Int(_read_be_u32(header, 1)), Int(_read_be_u32(header, 5))
+	depth, colour, compression, filter, interlace = header[9:13]
+	depth == 8 && colour in (0x02, 0x06) || throw(ArgumentError(
+		"savefig: unsupported PNG kind (bit depth $(depth), colour type $(colour)); expected 8-bit RGB or RGBA.",
+	))
+	compression == 0 && filter == 0 && interlace == 0 ||
+		throw(ArgumentError("savefig: unsupported PNG compression, filter or interlace method."))
+	channels = colour == 0x06 ? 4 : 3
+	width <= (typemax(Int) ÷ height - 1) ÷ channels ||
+		throw(ArgumentError("savefig: decoded PNG size overflows Int."))
 	idat = UInt8[]
-	i = 9
-	seen_header = false
-	while true
-		i + 7 <= n || throw(ArgumentError("savefig: truncated PNG chunk header."))
-		len = Int(_read_be_u32(bytes, i))
-		i + 11 + len <= n || throw(ArgumentError("savefig: truncated PNG chunk."))
-		kind = String(bytes[(i + 4):(i + 7)])
-		body = @view bytes[(i + 8):(i + 7 + len)]
-		if kind == "IHDR"
-			len == 13 || throw(ArgumentError("savefig: malformed PNG IHDR chunk."))
-			width = Int(_read_be_u32(body, 1))
-			height = Int(_read_be_u32(body, 5))
-			depth, colour, compression, filter, interlace = body[9], body[10], body[11], body[12], body[13]
-			(width >= 1 && height >= 1) || throw(ArgumentError("savefig: PNG image has zero size."))
-			depth == 8 && colour in (0x02, 0x06) || throw(ArgumentError(
-				"savefig: unsupported PNG kind (bit depth $(depth), colour type $(colour)); expected 8-bit RGB or RGBA.",
-			))
-			compression == 0 && filter == 0 && interlace == 0 ||
-				throw(ArgumentError("savefig: unsupported PNG compression, filter or interlace method."))
-			channels = colour == 0x06 ? 4 : 3
-			seen_header = true
-		elseif kind == "IDAT"
-			seen_header || throw(ArgumentError("savefig: PNG image data precedes its header."))
-			append!(idat, body)
-		elseif kind == "IEND"
-			break
-		end
-		i += 12 + len
+	for (i, total) in chunks
+		@view(bytes[(i + 4):(i + 7)]) == codeunits("IDAT") || continue
+		append!(idat, @view bytes[(i + 8):(i + total - 5)])
 	end
-	seen_header || throw(ArgumentError("savefig: PNG image has no IHDR chunk."))
 	stride = width * channels
 	raw = _inflate_zlib(idat; expected = height * (stride + 1))
 	pixels = Vector{UInt8}(undef, height * stride)

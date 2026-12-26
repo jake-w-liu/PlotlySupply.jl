@@ -411,14 +411,6 @@ end
 Base.show(io::IO, ::MIME"application/vnd.plotly.v1+json", p::_GenericTracePlot) =
 	(JSON.json(io, _notebook_copy(p); _JSON_NONFINITE_AS_NULL...); nothing)
 
-# The lowered (plain Dict/Array) form of a figure part, with every non-finite
-# number replaced by `nothing` (JSON `null`, which plotly.js draws as a gap).
-_nonfinite_as_nothing(x::AbstractFloat) = isfinite(x) ? x : nothing
-_nonfinite_as_nothing(x::AbstractDict) = Dict{Any,Any}(k => _nonfinite_as_nothing(v) for (k, v) in pairs(x))
-_nonfinite_as_nothing(x::AbstractArray{<:Union{Integer,AbstractString,Nothing,Missing}}) = x
-_nonfinite_as_nothing(x::Union{AbstractArray,Tuple}) = map(_nonfinite_as_nothing, x)
-_nonfinite_as_nothing(x) = x
-
 # Notebooks, Documenter pages and VS Code show a figure through the text/html MIME
 # type. The output is a fragment that loads the plotly.js version of this package
 # from its CDN, once per page. It is the stock plotly.js (`_stock_copy`). Every
@@ -2686,6 +2678,14 @@ function _export_outputs(
 	return outputs
 end
 
+# A bounded stream may accept only a prefix without throwing. Do not report
+# success or publish a temporary file in that case.
+function _write_export_bytes(io, bytes::AbstractVector{UInt8})
+	written = write(io, bytes)
+	written == length(bytes) || error("savefig: wrote $(written) of $(length(bytes)) bytes.")
+	return nothing
+end
+
 function _savefig_prepared(
 	io::Union{IO,Nothing},
 	p::Plot,
@@ -2715,8 +2715,7 @@ function _savefig_prepared(
 	# Publish or return existing bytes without copying them into another buffer.
 	io === nothing && return bytes
 	# User-controlled I/O happens after the renderer lock is released.
-	write(io, bytes)
-	return nothing
+	return _write_export_bytes(io, bytes)
 end
 
 # ── savefig: files ──────────────────────────────────────────────────
@@ -2840,7 +2839,7 @@ function _publish_atomically(
 	temp_path, file = _create_exclusive_temp(dirname(target))
 	try
 		try
-			write(file, bytes)
+			_write_export_bytes(file, bytes)
 		finally
 			close(file)
 		end

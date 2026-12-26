@@ -834,11 +834,6 @@ function _text_tag_name(chars::Vector{Char}, i::Int, close::Int)
 	return lowercase(String(chars[first:(stop - 1)])), closing
 end
 
-# Width (em) of plain text in family `m` as plotly.js draws it
-# (`_text_plain_run`).
-_text_plain_em(s::AbstractString, m::_TextFamilyMetrics, bold::Bool = false) =
-	_text_run_width(_text_plain_run(s, m, bold))
-
 # The run box (`_TextRunBox`) of plain text `s` (one line) in family `m`,
 # its markup read as plotly.js reads it (`_MATHTEXT_HTML_TAGS`,
 # `_text_entity_char`). `styles` is the stack of the open tags' styles, the
@@ -892,11 +887,6 @@ function _text_plain_run(s::AbstractString, m::_TextFamilyMetrics, bold::Bool = 
 	end
 	return box
 end
-
-# The same in the scoped style's family (the widest of the families it may be
-# drawn in).
-_text_plain_em(s::AbstractString) =
-	maximum(m -> _text_plain_em(s, m), _text_family_candidates(_text_scope_family()))
 
 # plotly.js lays plain text out at 1.3 em per line (svg_text_utils
 # LINE_SPACING). A math label is drawn on the baseline of a plain one and is as

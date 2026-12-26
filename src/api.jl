@@ -8821,8 +8821,8 @@ end
 # does not know that a cell axis is logarithmic or matched to another), the
 # equal aspect (scaleanchor naming the cell's x axis) and `_finalize_figure!`
 # over the whole figure. Without those a call takes the delegate's
-# append-only fast path, which finalizes the figure itself (field-layout
-# contract, CONTRACT.md §4). The style gives field overlays only its line
+# append-only fast path, which finalizes the figure itself.
+# The style gives field overlays only its line
 # width, which does not depend on the cycle position, so the scratch
 # figure's trace numbering needs no offset.
 function _field2d_subplot!(
@@ -10142,6 +10142,18 @@ function _stats_bar_base(
 	return Any[_stats_bar_base_entry(entry, who) for entry in part]
 end
 
+# Use the same tolerance in bin units when extending an automatic range
+# and when locating samples (plotly.js Lib.findBin).
+const _STATS_BIN_TOL = 1e-9
+
+# Subtraction loses precision when the bin width is small compared with the
+# origin. An endpoint equal to the generated edge still closes that bin.
+function _stats_bin_span(start, stop, width)
+	span = (stop - start) / width
+	n = round(span)
+	return n >= 1 && (abs(span - n) <= _STATS_BIN_TOL || start + n * width == stop) ? n : span
+end
+
 # Explicit histogram bins `(start, stop, width)` in data units.
 function _stats_bins(bins, who::AbstractString)
 	bins === nothing && return nothing
@@ -10154,7 +10166,9 @@ function _stats_bins(bins, who::AbstractString)
 		(entry isa Real && !(entry isa Bool) && isfinite(entry)) || throw(ArgumentError(
 			"$(who): `bins` $(name) must be a finite number; got $(repr(entry)).",
 		))
-		push!(values, Float64(entry))
+		value = Float64(entry)
+		isfinite(value) || throw(ArgumentError("$(who): `bins` $(name) must fit in finite Float64."))
+		push!(values, value)
 	end
 	values[1] < values[2] || throw(ArgumentError(
 		"$(who): `bins` start must be less than stop; got $(repr(bins)).",
@@ -10163,15 +10177,15 @@ function _stats_bins(bins, who::AbstractString)
 		"$(who): `bins` width must be positive; got $(repr(bins)).",
 	))
 	# Three bin edges ([0, 10, 20]) would be drawn as one bar without a message.
-	(values[3] > values[2] - values[1] || (bins isa AbstractVector && issorted(values))) && throw(ArgumentError(
+	count = _stats_bin_span(values...)
+	(count < 1 || (bins isa AbstractVector && issorted(values))) && throw(ArgumentError(
 		"$(who): `bins` is (start, stop, width), not a list of bin edges, and the width must not exceed stop - start; " *
-		"got $(repr(bins))." * (values[3] > values[2] - values[1] ? "" :
+		"got $(repr(bins))." * (count < 1 ? "" :
 			" An ascending vector could be either: write the tuple $(repr(Tuple(bins)))."),
 	))
-	# The work (here for log axes, in plotly.js otherwise) grows with the
+	# Computing the bars in Julia takes time proportional to the
 	# declared bin count, not the data: a width typo (1e-12) would hang
 	# (numerics-06). The bound is far beyond what a figure can show.
-	count = (values[2] - values[1]) / values[3]
 	count <= _STATS_MAX_BINS || throw(ArgumentError(
 		"$(who): `bins` $(repr(bins)) declares $(round(count; sigdigits = 3)) bins; at most " *
 		"$(_STATS_MAX_BINS) are supported (a figure cannot show more). Use a larger width.",
@@ -10199,14 +10213,6 @@ function _stats_nbins(value::Integer, who::AbstractString, name::AbstractString)
 		"supported (a figure cannot show more).",
 	))
 	return Int(value)
-end
-
-function _stats_bins_attr(bins)
-	return attr(Dict{Symbol, Any}(
-		:start => bins[1],
-		Symbol("end") => bins[2],
-		:size => bins[3],
-	))
 end
 
 # Deterministic id shared by the traces of one multi-series histogram call: it
@@ -12463,9 +12469,11 @@ function _scat_legend_block_series!(series::Vector{_ScatLegendSeries}, reaches::
 		us, vs = Float64[], Float64[]
 		if bars(type)
 			error = _scat_legend_error_arrays(get(fields, horizontal ? :error_x : :error_y, nothing))
+			# plotly.js overlays bars with an explicit base, even in stack mode.
+			overlay = type == "candlestick" || (type == "bar" && get(fields, :base, nothing) !== nothing)
 			_scat_legend_bar_rects!(us, vs, geometry, values, positions, get(fields, :base, nothing),
 				get(fields, :width, nothing), get(fields, :offset, nothing), error,
-				type == "candlestick" || !(mode in ("stack", "relative")) ? "" : type == "funnel" ? "centre" : mode, stacked, pos_key, val_key, group)
+				overlay || !(mode in ("stack", "relative")) ? "" : type == "funnel" ? "centre" : mode, stacked, pos_key, val_key, group)
 			horizontal ? (xpadded = true; xzero = true) : (pads[val_key] = true; push!(zero_keys, val_key))
 		else
 			_scat_legend_sample_rects!(us, vs, geometry, fields, type, values, positions)
@@ -12499,7 +12507,6 @@ function _scat_legend_scores(
 	series = _ScatLegendSeries[]
 	reaches = Float64[]
 	xpadded = false
-	xlog = _axis_type(layout, xkey) == "log"
 	# vm-05: categories and dates are mapped as plotly.js maps them; bars,
 	# boxes and violins score as the rectangles they fill
 	# (`_scat_legend_block_series!`, after every trace is known).
@@ -12613,7 +12620,7 @@ function _scat_legend_scores(
 
 	# Shapes drawn on these axes widen the autorange like data (plotly.js
 	# `shapes/calc_autorange`): their extents join the windows.
-	shape_x, shape_y = _scat_legend_shape_extents(layout, xref, xlog)
+	shape_x, shape_y = _scat_legend_shape_extents(layout, xref)
 	is_date(key::Symbol, letter::Symbol) = let axis = axis_of(key, letter)
 		axis !== nothing && axis.kind === :date
 	end
@@ -12835,7 +12842,7 @@ end
 # The x values on axis `xref` and the y values per y axis key of the line,
 # rectangle and ellipse shapes drawn in data coordinates, for the autorange
 # windows.
-function _scat_legend_shape_extents(layout::Layout, xref::AbstractString, xlog::Bool)
+function _scat_legend_shape_extents(layout::Layout, xref::AbstractString)
 	xs = Float64[]
 	ys = Dict{Symbol, Vector{Float64}}()
 	shapes = get(layout.fields, :shapes, nothing)
@@ -13631,7 +13638,6 @@ function _histogram_trace(;
 	samples,
 	orientation::AbstractString = "",
 	nbins::Int = 0,
-	bins = nothing,
 	histnorm::AbstractString = "",
 	cumulative::Bool = false,
 	color::AbstractString = "",
@@ -13647,7 +13653,6 @@ function _histogram_trace(;
 	kw[horizontal ? :y : :x] = samples
 	isempty(orientation) || (kw[:orientation] = String(orientation))
 	nbins > 0 && (kw[horizontal ? :nbinsy : :nbinsx] = nbins)
-	bins === nothing || (kw[horizontal ? :ybins : :xbins] = _stats_bins_attr(bins))
 	isempty(histnorm) || (kw[:histnorm] = String(histnorm))
 	cumulative && (kw[:cumulative] = attr(enabled = true))
 	marker = Dict{Symbol, Any}()
@@ -13693,7 +13698,8 @@ function _stats_bin_bars(low::Vector{Float64}, high::Vector{Float64}, slot::Int,
 	share = (scale.(high) .- scale.(low)) ./ slots
 	left = slot == 1 ? low : unscale.(scale.(low) .+ (slot - 1) .* share)
 	right = slot == slots ? high : unscale.(scale.(low) .+ slot .* share)
-	x = unscale.((scale.(left) .+ scale.(right)) ./ 2)
+	# The endpoints may be finite even when their sum overflows.
+	x = unscale.(scale.(left) .+ (scale.(right) .- scale.(left)) ./ 2)
 	return x, left .- x, right .- left
 end
 
@@ -13774,7 +13780,7 @@ function _stats_log_histogram_traces(
 		start, stop, width = _stats_autobins(pooled, nbins; total = total_length, is2d = false)
 		if lattice !== nothing
 			first_edge, step = lattice
-			low, high = floor.((extrema(pooled) .- first_edge) ./ step .+ 1e-9)
+			low, high = floor.((extrema(pooled) .- first_edge) ./ step .+ _STATS_BIN_TOL)
 			high - low < 1000 &&  # far wider data get bins of their own
 				((start, stop, width) = (first_edge + low * step, first_edge + (high + 1) * step, step))
 		end
@@ -13786,9 +13792,9 @@ function _stats_log_histogram_traces(
 		))
 		# plotly keeps every bin whose left edge lies below `stop`; when `stop`
 		# is itself a bin edge, the last bin includes it.
-		exact = (stop - start) / width
-		bin_count = max(1, ceil(Int, exact - 1e-9))
-		closed_end = abs(exact - round(exact)) <= 1e-9 * max(1.0, abs(exact))
+		exact = _stats_bin_span(start, stop, width)
+		bin_count = ceil(Int, exact)
+		closed_end = isinteger(exact)
 	end
 	edges = _stats_bin_edges(start, width, bin_count, bins === nothing, who)
 	bin_widths = diff(edges)
@@ -13806,7 +13812,7 @@ function _stats_log_histogram_traces(
 	traces = Vector{GenericTrace}(undef, series_count)
 	for index in 1:series_count
 		counts = zeros(Float64, bin_count)
-		binned = _stats_count_bins!(counts, positions[index], start, width, bin_count, closed_end)
+		binned = _stats_count_bins!(counts, positions[index], start, width, bin_count, closed_end ? stop : nothing)
 		if norm == "percent"
 			binned > 0 && (counts .*= 100 / binned)
 		elseif norm == "probability"
@@ -14124,7 +14130,6 @@ function _stats_histogram!(
 				samples = sample_list[index],
 				orientation = orientation,
 				nbins = nbins,
-				bins = bins,
 				histnorm = histnorm,
 				cumulative = o.cumulative,
 				color = colors[index],
@@ -17041,7 +17046,7 @@ end
 
 # D10 (3): the `tight` flag of a field trace, read by `_finalize_figure!`'s
 # sticky-edge logic (src/sci/finalize.jl, owned by field-layout). Per the
-# field-layout contract (CONTRACT.md §1-2) a trace that draws the field
+# field-layout contract a trace that draws the field
 # itself carries `meta = "plotlysupply:field"` (tight, the default) or
 # `"plotlysupply:field:loose"` (`tight = false`), compared exactly, so nothing
 # else may go into `meta`. Overlays (quiver arrows, streamlines, edge and
@@ -17924,7 +17929,7 @@ function _contour_add!(
 	end
 	# Filled contours draw the field: tight/loose `meta`. Line contours are
 	# overlays and carry no field `meta` (a native contour trace already
-	# counts as tight); `tight = false` still opts them out (CONTRACT.md §1).
+	# counts as tight); `tight = false` still opts them out.
 	(spec.coloring in ("lines", "none") && tight_value) ||
 		_field2d_mark_field!(base, tight_value)
 	line = Dict{Symbol, Any}()
@@ -24117,35 +24122,31 @@ end
 
 # ── 2D histogram (density) ───────────────────────────────────────────
 
-# Finite numeric samples of one histogram axis (the Julia-binned path needs
-# numbers; missing and non-finite samples are skipped).
+# Validate the sample before converting to Float64. A gap has no bin, and
+# only positive numbers have a position on a logarithmic axis.
+function _stats_bin_position(value, log_axis::Bool, who::AbstractString, name::AbstractString)
+	value === missing && return nothing
+	(value isa Real && !(value isa Bool)) || throw(ArgumentError(
+		"$(who): explicit `bins`, a logarithmic binning axis and `colornorm = :log` need " *
+		"numeric samples; `$(name)` holds $(repr(value)).",
+	))
+	isfinite(value) || return nothing
+	sample = Float64(value)
+	isfinite(sample) || throw(ArgumentError(
+		"$(who): samples of `$(name)` must fit in finite Float64 for binning. Got $(repr(value)).",
+	))
+	log_axis || return sample
+	return sample > 0 ? log10(sample) : nothing
+end
+
 function _stats_numeric_samples(values, who::AbstractString, name::AbstractString)
 	samples = Float64[]
 	sizehint!(samples, length(values))
 	for value in values
-		value === missing && continue
-		(value isa Real && !(value isa Bool)) || throw(ArgumentError(
-			"$(who): explicit `bins`, a logarithmic binning axis and `colornorm = :log` need " *
-			"numeric samples; `$(name)` holds $(repr(value)).",
-		))
-		isfinite(value) || continue
-		sample = Float64(value)
-		isfinite(sample) || throw(ArgumentError(
-			"$(who): samples of `$(name)` must fit in finite Float64 for binning. Got $(repr(value)).",
-		))
-		push!(samples, sample)
+		sample = _stats_bin_position(value, false, who, name)
+		sample === nothing || push!(samples, sample)
 	end
 	return samples
-end
-
-# Where a sample falls on its axis for binning: the value on a linear axis,
-# log10 of it on a log axis (where non-positive values cannot be shown).
-# `nothing` for samples that are not binned (missing, non-finite, ≤ 0 on log).
-function _stats_bin_position(value, log_axis::Bool)
-	(value isa Real && !(value isa Bool) && isfinite(value)) || return nothing
-	log_axis || return Float64(value)
-	value > 0 || return nothing
-	return log10(Float64(value))
 end
 
 # Whether a histogram's binning axis is logarithmic after this call: the
@@ -24241,7 +24242,9 @@ function _stats_autobins(samples::Vector{Float64}, nbins::Int; total::Int = leng
 		half = width / 2
 		shifted += shifted + half < lower ? half : -half
 	end
-	stop = shifted + (1 + floor((upper - shifted) / width)) * width
+	# The last bin is half-open. A sample rounded onto its right edge by
+	# _stats_bin_index needs one further bin, including on a logarithmic axis.
+	stop = shifted + (1 + floor((upper - shifted) / width + _STATS_BIN_TOL)) * width
 	return shifted, stop, width
 end
 
@@ -24272,15 +24275,21 @@ end
 
 # Bin index (1-based) of `value` for bins starting at `start` of `width`, or 0
 # outside; plotly's `Lib.findBin` uses the same 1e-9 tolerance. With
-# `closed_end`, the last bin also holds its right edge (numpy's histogram).
-function _stats_bin_index(value::Float64, start::Float64, width::Float64, nbins::Int; closed_end::Bool = false)
+# `closed_stop`, the last bin also holds its right edge (numpy's histogram).
+function _stats_bin_index(value::Float64, start::Float64, width::Float64, nbins::Int; closed_stop = nothing)
+	if closed_stop !== nothing
+		start <= value <= closed_stop || return 0
+		value == closed_stop && return nbins
+	end
 	# numerics-02: the bin is located in Float64 first, so a sample far
 	# outside the bins (1e300, a 1e17 sample over 1e-3 bins, NaN) is dropped
 	# instead of overflowing `floor(Int, …)`: 1-based index = floor(t) + 1.
-	t = (value - start) / width + 1e-9
-	0 <= t < nbins && return floor(Int, t) + 1
-	(closed_end && nbins <= t < nbins + 1 && value <= start + nbins * width + 1e-9 * width) && return nbins
-	return 0
+	t = (value - start) / width + _STATS_BIN_TOL
+	0 <= t < nbins || return closed_stop !== nothing && t >= nbins ? nbins : 0
+	bin = floor(Int, t) + 1
+	# At a large origin, the quotient can round down even for a value
+	# exactly on the generated edge. That edge belongs to the next bin.
+	return bin < nbins && value >= start + bin * width ? bin + 1 : bin
 end
 
 # mres-04, perf-histlog: the per-sample count of one histogram series into
@@ -24288,10 +24297,10 @@ end
 # 1e6 samples neither boxes nor dispatches per sample. Returns the number of
 # samples counted.
 function _stats_count_bins!(counts::Vector{Float64}, positions::Vector{Float64}, start::Float64,
-	width::Float64, nbins::Int, closed_end::Bool)
+	width::Float64, nbins::Int, closed_stop::Union{Nothing, Float64})
 	binned = 0
 	for position in positions
-		bin = _stats_bin_index(position, start, width, nbins; closed_end = closed_end)
+		bin = _stats_bin_index(position, start, width, nbins; closed_stop)
 		bin == 0 && continue
 		counts[bin] += 1
 		binned += 1
@@ -24323,16 +24332,33 @@ function _stats_histogram2d_counts(
 	xlog::Bool,
 	ylog::Bool,
 )
-	x_numeric = _stats_numeric_samples(x, who, "x")
-	y_numeric = _stats_numeric_samples(y, who, "y")
-	x_samples = xlog ? Float64[log10(value) for value in x_numeric if value > 0] : x_numeric
-	y_samples = ylog ? Float64[log10(value) for value in y_numeric if value > 0] : y_numeric
-	requirement = (xlog || ylog) ? "finite (and on a log axis positive)" : "finite"
+	paired = xlog || ylog
+	if paired
+		# A pair that cannot appear on a log plot must not widen the other
+		# axis. Keep the transformed pairs together for the counting pass.
+		x_samples = sizehint!(Float64[], length(x))
+		y_samples = sizehint!(Float64[], length(y))
+		for (a, b) in zip(x, y)
+			u = _stats_bin_position(a, xlog, who, "x")
+			v = _stats_bin_position(b, ylog, who, "y")
+			(u === nothing || v === nothing) && continue
+			push!(x_samples, u)
+			push!(y_samples, v)
+		end
+		sample_count = length(x_samples)
+	else
+		# A log colour scale alone must use plotly.js's linear-axis bins.
+		# It chooses each range independently, including gaps in the count.
+		x_samples = _stats_numeric_samples(x, who, "x")
+		y_samples = _stats_numeric_samples(y, who, "y")
+		sample_count = length(x)
+	end
+	requirement = paired ? "finite (and on a log axis positive)" : "finite"
 	(isempty(x_samples) || isempty(y_samples)) && throw(ArgumentError(
 		"$(who): binning in Julia needs at least one $(requirement) x and y sample.",
 	))
-	x_start, x_stop, x_width = _stats_autobins(x_samples, nbinsx; total = length(x))
-	y_start, y_stop, y_width = _stats_autobins(y_samples, nbinsy; total = length(y))
+	x_start, x_stop, x_width = _stats_autobins(x_samples, nbinsx; total = sample_count)
+	y_start, y_stop, y_width = _stats_autobins(y_samples, nbinsy; total = sample_count)
 	nx = _stats_auto_bin_count(x_start, x_stop, x_width, who)
 	ny = _stats_auto_bin_count(y_start, y_stop, y_width, who)
 	Int64(nx) * ny <= _STATS_MAX_BINS_2D || throw(ArgumentError(
@@ -24343,9 +24369,9 @@ function _stats_histogram2d_counts(
 	y_edges = _stats_bin_edges(y_start, y_width, ny, ylog, who)
 	counts = zeros(Float64, ny, nx)
 	total = 0
-	for (x_value, y_value) in zip(x, y)
-		x_position = _stats_bin_position(x_value, xlog)
-		y_position = _stats_bin_position(y_value, ylog)
+	for (x_value, y_value) in (paired ? zip(x_samples, y_samples) : zip(x, y))
+		x_position = paired ? x_value : _stats_bin_position(x_value, false, who, "x")
+		y_position = paired ? y_value : _stats_bin_position(y_value, false, who, "y")
 		(x_position === nothing || y_position === nothing) && continue
 		ix = _stats_bin_index(x_position, x_start, x_width, nx)
 		iy = _stats_bin_index(y_position, y_start, y_width, ny)
@@ -24538,7 +24564,8 @@ numeric data only, missing and non-finite samples are skipped:
   is already logarithmic), where plotly.js cannot bin a `histogram2d` and
   would draw nothing: along a log axis the bins have equal width in decades
   (chosen like plotly's automatic bins, over log10 of the data), and
-  non-positive samples, which a log axis cannot show, are dropped. Densities
+  incomplete pairs and pairs with non-positive values on a logarithmic
+  axis are dropped before choosing the bins on either axis. Densities
   divide by each bin's area in data units.
 
 #### Keyword Arguments

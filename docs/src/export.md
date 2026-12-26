@@ -134,7 +134,9 @@ end
 
 A file is written to a temporary file in the same directory and then renamed
 over the destination, so an interrupted export never leaves a half-written
-file.
+file. If a stream accepts only part of the output, `savefig(io, fig; ...)`
+raises an error reporting the number of bytes written. The stream keeps
+the bytes it accepted.
 
 ## HTML and JSON documents
 

@@ -1967,6 +1967,8 @@ function _axes_stacked_bar_extent(p::Plot, key::Symbol, horizontal::Bool, relati
 		_axes_is_bar_trace(trace) || continue
 		(get(trace.fields, :orientation, nothing) == "h") == horizontal || continue
 		_cmn_mapping_get(trace.fields, :visible) === false && continue
+		# Explicit bases draw independently of the stack, including base = 0.
+		get(trace.fields, :base, nothing) === nothing || continue
 		ref = get(trace.fields, horizontal ? :xaxis : :yaxis, horizontal ? "x" : "y")
 		ref isa Symbol && (ref = String(ref))
 		(ref isa AbstractString && _axis_layout_key(ref, horizontal ? :x : :y) === key) || continue
@@ -2107,9 +2109,10 @@ function _axes_bar_label_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_Ax
 		room = _axes_bar_label_room(trace, horizontal, root_font) +
 			_axes_bar_counter_ticks(fields, trace, horizontal, lo < 0)
 		pos = minimum(e -> e > 0 ? e : Inf, ends)
-		# Stacked bars end at their stack's sum.
+		# Each stack includes all traces on this axis. Once included in
+		# `needs`, its endpoints remain in the union for subsequent traces.
 		barmode = _cmn_mapping_get(fields, :barmode)
-		if barmode == "stack" || barmode == "relative"
+		if !haskey(needs, key) && (barmode == "stack" || barmode == "relative")
 			slo, shi = _axes_stacked_bar_extent(p, key, horizontal, barmode == "relative")
 			lo, hi = min(lo, slo), max(hi, shi)
 		end
@@ -2200,12 +2203,11 @@ function _axes_bar_label_include(layout::Layout, plan::_AxesFitPlan, key::Symbol
 end
 
 """
-	_axes_log_tick_updates!(updates, p::Plot, size_or_plan; mode = _style_log_ticks(p.layout)) -> updates
+	_axes_log_tick_updates!(updates, p::Plot, plan::_AxesFitPlan) -> updates
 
 Add to `updates` (`relayout!` keys, `nothing` removes) the tick settings the
-log axes of `p` need for a figure of `size = (width, height)` px (or an
-`_AxesFitPlan`; see the comment above): decade labels on a log axis without
-a tick setting when `mode == :decades` and the axis shows two decade ticks
+log axes of `p` need at the figure size in `plan`. Use decade labels on a log
+axis without a tick setting when the style selects `:decades` and the axis shows two decade ticks
 or more, or when plotly's automatic labels would overlap; a re-fitted decade
 step on an axis that has them; plotly's automatic labels back when neither
 holds any more. A `matches` group is decided once (any member whose labels
@@ -2213,13 +2215,9 @@ would overlap) and written on every member without a tick setting of the
 user's. Axes with one are never touched. Figures without a log axis cost
 nothing. Idempotent.
 """
-function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, size; mode::Symbol = _style_log_ticks(p.layout))
-	_axes_has_log_axis(p.layout) || return updates
-	return _axes_log_tick_updates!(updates, p, _axes_fit_plan(p, size); mode = mode)
-end
-
-function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_AxesFitPlan; mode::Symbol = _style_log_ticks(p.layout))
+function _axes_log_tick_updates!(updates::Dict{Symbol, Any}, p::Plot, plan::_AxesFitPlan)
 	layout = p.layout
+	mode = _style_log_ticks(layout)
 	fields = layout.fields
 	groups = Dict{Symbol, Vector{Symbol}}()
 	for key in keys(fields)
@@ -2543,36 +2541,6 @@ function _axes_fitted_decades_updates!(updates, layout::Layout, key::Symbol, axi
 		updates[Symbol(key, :_, name)] = value
 	end
 	return updates
-end
-
-"""
-	_axes_apply_style_log_ticks!(fig; size = nothing, mode = nothing) -> Bool
-
-Apply the log-axis tick rule (`_axes_log_tick_updates!`) to `fig` (a `Plot`,
-`SyncPlot` or `SubplotFigure`) at `size = (width, height)` px (default: the
-figure's layout size, else the active style's default figure size) with the
-rule the figure was built under (`_style_log_ticks(layout)`; `mode` overrides
-it). Returns
-whether anything was written. Idempotent; never changes an axis with a tick
-setting of its own. `_finalize_figure!` applies the rule after every
-mutation and on the export copy, so callers rarely need this directly.
-"""
-function _axes_apply_style_log_ticks!(fig; size = nothing, mode::Union{Nothing, Symbol} = nothing)
-	p = _cmn_plot(fig)
-	mode === nothing && (mode = _style_log_ticks(p.layout))
-	mode in (:auto, :decades) || throw(ArgumentError(
-		"_axes_apply_style_log_ticks!: `mode` must be :auto or :decades; got $(repr(mode)).",
-	))
-	if size === nothing
-		w = get(p.layout.fields, :width, nothing)
-		h = get(p.layout.fields, :height, nothing)
-		dw, dh = _figure_default_size(p)
-		size = (_axes_real_value_or(w, dw), _axes_real_value_or(h, dh))
-	end
-	updates = _axes_log_tick_updates!(Dict{Symbol, Any}(), p, size; mode = mode)
-	isempty(updates) && return false
-	relayout!(_cmn_relayout_target(fig); updates...)
-	return true
 end
 
 """

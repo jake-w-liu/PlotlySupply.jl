@@ -78,6 +78,10 @@ token-free `"open-street-map"` style by default. Tiles are downloaded when the
 map is drawn. plotly.js 4 no longer has Mapbox maps, so the `*mapbox` functions
 draw the same MapLibre maps as the functions without the suffix.
 
+With `zoom > 0`, a tile map fills in a missing `center_lon` or `center_lat`
+from the points. Only pairs with both a finite longitude and a finite latitude
+count. Longitudes near 180° and −180° are neighbours across the date line.
+
 A geographic map without `scope` is zoomed to its data. `scope = "europe"` shows
 the whole of Europe and `scope = "world"` the whole world, wherever the data lie.
 Countries can be given by name, and an export warns about names, codes and

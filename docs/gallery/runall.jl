@@ -62,7 +62,8 @@ function run_gallery(args::Vector{String}; render::Bool = true, dir::AbstractStr
 				println("ok    ", f, "  ", round(time() - t0; digits = 1), " s")
 			catch err
 				push!(failed, f)
-				println("FAIL  ", f, "  ", sprint(showerror, err)[1:min(end, 600)])
+				# Limit the report to 600 characters without splitting a UTF-8 character.
+				println("FAIL  ", f, "  ", first(sprint(showerror, err), 600))
 			end
 			flush(stdout)
 		end

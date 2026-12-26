@@ -79,6 +79,17 @@
 
 ### Fixes
 
+- Histograms counted in Julia keep samples on the last automatic bin edge.
+  Decimal bins also keep their boundaries when the data have a large offset.
+  A 2-D histogram with a log axis skips incomplete and out-of-domain pairs
+  before choosing either axis's bins.
+- Zoomed tile maps ignore both coordinates of a point when either one is missing.
+- `movetraces!(fig, 3, 1)` moves the two traces to the end in the order given.
+- Bars with an explicit `base` stay out of the stack when the layout measures
+  the data. The layout measures each stack once per axis for outside labels
+  and skips building rectangles for a single series of ordinary sorted bars.
+- `savefig` reports an incomplete write to a stream. PNG density updates and
+  TIFF conversion check the PNG header, data chunks and checksums.
 - The title of a shared colorbar has the size of the other titles. It was 1.2
   times too large in the journal styles. A math colorbar title matches a plain
   one in the default style as well, and `set_fonts!(fig; colorbar = ...)` sets it.

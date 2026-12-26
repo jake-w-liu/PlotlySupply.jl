@@ -226,6 +226,16 @@ end
     @test (_lookup(a, :marker, :pattern, :shape), _lookup(b, :marker, :pattern, :shape)) == ("/", "x")
     @test _lookup(b, :marker, :color) == "blue" && _lookup(a, :error_y, :array) == [0.1, 0.2]
     @test _lookup(f.layout, :barmode) == "stack" && _lookup(f.layout, :bargap) == 0.4
+    # plotly.js excludes explicit bases from the running stack.
+    for barmode in ("stack", "relative")
+        bars = [[10.0, 20], [30.0, 40]]
+        opts = (; barmode, text = ["a", "b"], textposition = "outside")
+        overlay = plot_bar(bars; opts..., base = 0)
+        stacked = plot_bar(bars; opts...)
+        upper(p) = maximum(_lookup(p.layout, :yaxis, :autorangeoptions, :include))
+        @test 40 < upper(overlay) < 60 < upper(stacked)
+        @test PlotlySupply._fin_number_extent(overlay, 1:2, :y, false)[2] < 60
+    end
     # `barwidth` on a date axis is in days; numbers and year strings are not dates.
     days = _PT_Dates.Date(2024, 1, 1) .+ _PT_Dates.Day.(0:3)
     @test plot_bar(days, 1:4; barwidth = 0.8).data[1][:width] == 0.8 * 86_400_000
@@ -235,6 +245,17 @@ end
         @test occursin(needle, _pt_msg(() -> plot_bar([1, 2]; kw...)))
     end
     @test occursin("DateTime", _pt_msg(() -> plot_bar([_PT_Dates.Day(1)])))       # a Period is not a value
+    # A bare series and the full rectangle calculation (an explicit zero
+    # base) must give the same tick range, including repeats and negative bars.
+    for orientation in ("h", "v"), positions in ([1, 1, 3, 6], [6, 3, 1, 1], 0:3)
+        args = orientation == "h" ? ([-2, 0, 3, 1], positions) : (positions, [-2, 0, 3, 1])
+        bare = plot_bar(args...; orientation, bargap = 0.4)
+        full = plot_bar(args...; orientation, bargap = 0.4, base = 0)
+        for letter in (:x, :y)
+            @test PlotlySupply._fin_number_extent(bare, 1:1, letter, false) ==
+                PlotlySupply._fin_number_extent(full, 1:1, letter, false)
+        end
+    end
 end
 
 @testset "histograms: overlay, explicit and logarithmic bins, 2-D" begin
@@ -257,6 +278,28 @@ end
     @test edges(b) == [1.0, 2.0, 3.0, 4.0] && b[:x] == [1.5, 2.5, 3.5] && b[:y] == [1.0, 2.0, 7.0]
     @test plot_histogram(data; bins = (1, 4, 1), histnorm = "probability").data[1][:y] ≈ [0.1, 0.2, 0.7]
     @test plot_histogram(data; bins = (1, 4, 1), cumulative = true).data[1][:y] == [1.0, 3.0, 10.0]
+    # Decimal edges must stay in their own bins, even after a large translation.
+    @test plot_histogram([0.1, 0.2, 0.3]; bins = (0.1, 0.3, 0.2)).data[1][:y] == [3]
+    @test plot_histogram([-1e-10, 0.0, 1.0, 1 + 1e-10]; bins = (0, 1, 1)).data[1][:y] == [2]
+    for origin in (0.0, 1e9, 1e12)
+        t = plot_histogram(origin .+ (0:4) .* 0.1; bins = (origin, origin + 0.4, 0.1)).data[1]
+        @test t[:y] == [1, 1, 1, 2] && last(t[:customdata])[3] == "]"
+    end
+    @test all(isfinite, plot_histogram([1e308, 1.1e308]; bins = (1e308, 1.1e308, 5e306)).data[1][:x])
+    # A maximum within roundoff of an automatic edge must be counted.
+    x = [-0.07, -0.085]
+    @test sum(plot_histogram(exp10.(x); xscale = "log", nbinsx = 2).data[1][:y]) == 2
+    h2 = plot_histogram2d(x, ones(2); nbinsx = 2, yscale = "log").data[1]
+    @test sum(sum, h2[:z]) == 2
+    # A point outside the log domain must not widen the other axis either.
+    for options in ((xscale = "log",), (yscale = "log",), (xscale = "log", yscale = "log"))
+        a, b = [1.0, 10, 100], [1.0, 2, 3]
+        keep = plot_histogram2d(a, b; options...).data[1]
+        extra = haskey(options, :xscale) ? (0.0, 1e6) : (1e6, 0.0)
+        gaps = plot_histogram2d([a; extra[1]; missing; 1e12], [b; extra[2]; 1e12; NaN]; options...).data[1]
+        @test all(k -> keep[k] == gaps[k], (:x, :y, :z))
+    end
+    @test_throws ArgumentError plot_histogram2d([0.0, 1.0], [1.0, missing]; xscale = "log")
     # A log axis: bins of equal width in decades; non-positive samples dropped.
     l = plot_histogram([-1.0, 1.0, 10.0, 100.0]; xscale = "log", nbinsx = 2).data[1]
     decades = log10.(edges(l))

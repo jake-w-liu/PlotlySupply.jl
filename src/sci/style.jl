@@ -166,8 +166,7 @@
 #       700 x 500. Not rounded (89 mm = 336.378 px). `_apply_style_layout!`
 #       writes it into every new figure built under a sized style, so the
 #       export honours it through the layout; savefig (math-export) uses it
-#       for figures that carry no size at all. Contract:
-#       <scratch>/v4/publication-style/CONTRACT.md.
+#       for figures that carry no size at all.
 #
 #   _style_ink(fig)::String
 #       Default colour of lines PlotlySupply draws on its own (reference
@@ -2204,7 +2203,7 @@ function _apply_style_layout!(
 		)
 		updates[:margin] = margin
 		title === nothing || (updates[:title] = title)
-		updates[:margin] = _style_domain_subplot_margin(p, updates, style, "PlotStyle")
+		updates[:margin] = _style_domain_subplot_margin(p, updates, "PlotStyle")
 	end
 	merge!(updates, _style_figure_size_updates(fields, style))
 	# The figure carries the style it is built under (`_style_record`): what a
@@ -2228,7 +2227,7 @@ end
 # under :publication/:ieee). A style margin therefore never goes below the room
 # of one tick label on a figure that has such a subplot, nor, at the top,
 # below that room plus the figure title.
-function _style_domain_subplot_margin(p::Plot, updates::AbstractDict, style::PlotStyle, who::AbstractString)
+function _style_domain_subplot_margin(p::Plot, updates::AbstractDict, who::AbstractString)
 	fields = p.layout.fields
 	margin = updates[:margin]
 	any(key -> occursin(_FIN_LABELS_OUTSIDE, String(key)), keys(fields)) || return margin

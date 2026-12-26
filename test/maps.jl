@@ -150,6 +150,13 @@ end
     centre(f) = (_mroot(f, :map, :center, :lon), _mroot(f, :map, :center, :lat))
     @test all(centre(plot_scattermap([2.0, 14.0], [48.0, 52.0]; zoom = 4, style = "white-bg")) .≈ (8, 50))
     @test abs(centre(plot_densitymap([179.0, -179.0], [1.0, 3.0], [1, 2]; zoom = 4, style = "white-bg"))[1]) ≈ 180
+    # Neither half of an incomplete coordinate pair shifts the view.
+    g = plot_scattermap([2.0, 14, 140, NaN], [48.0, 52, missing, -70]; zoom = 4, style = "white-bg")
+    @test centre(g) == (8, 50)
+    g = plot_scattermap([2.0], [48.0]; style = "white-bg")
+    plot_scattermap!(g, [14.0, 140.0], [52.0, NaN]; zoom = 4)
+    @test centre(g) == (8, 50)
+    @test _mmissing(plot_scattermap([1.0, NaN], [NaN, 3.0]; zoom = 4), :map, :center)
     f = plot_scattermap([1.0], [2.0]; center_lon = 1, center_lat = 2, style = "white-bg")
     @test update_maps!(f; zoom = 4, center_lat = 9) === f
     @test (_mroot(f, :map, :zoom), _mroot(f, :map, :center, :lat), _mroot(f, :map, :center, :lon)) == (4, 9, 1)

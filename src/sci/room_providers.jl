@@ -336,7 +336,7 @@ end
 function _lt_empty_cell_legend!(out, plan, id::String, area::Symbol, boxes)
 	d = _symbol_dict(get(plan.layout.fields, Symbol(id), nothing))
 	(isempty(d) || get(d, :visible, true) === false) && return out
-	role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), false; id = id)
+	role = _lt_legend_role(plan, d, boxes(area), false; id = id)
 	role === nothing && return out
 	if role.side === :none
 		push!(out, _LtDecor("legend:" * id, area, :none, 0.0, 0, false, false, :inside_legend, id, role.position))
@@ -390,7 +390,7 @@ const _LT_INSIDE_POSITIONS = (:topright, :topleft, :bottomleft, :bottomright, :r
 # How legend box `d` sits relative to plot area `a`: `(side, …)` for a box
 # anchored outside one of its edges (`:top`, `:bottom`, `:right`, `:left`),
 # `(side = :none, position)` for one at an inside position, or `nothing`.
-function _lt_legend_role(plan, d::AbstractDict, a, boxes, figure::Bool; id::Union{Nothing, String} = nothing)
+function _lt_legend_role(plan, d::AbstractDict, boxes, figure::Bool; id::Union{Nothing, String} = nothing)
 	_fin_string(get(d, :xref, "paper")) == "paper" || return nothing
 	x = _lt_real(get(d, :x, nothing))
 	y = _lt_real(get(d, :y, nothing))
@@ -924,7 +924,7 @@ function _lt_legend_decorations!(out, plan, cells, single::Bool, boxes)
 			single || _lt_empty_cell_legend!(out, plan, id, area, boxes)
 			continue
 		end
-		role = _lt_legend_role(plan, d, plan.areas[area], boxes(area), single; id = id)
+		role = _lt_legend_role(plan, d, boxes(area), single; id = id)
 		if role === nothing
 			# At none of the positions the package gives a cell legend: the
 			# user's (`_lt_release_user_placed!`).

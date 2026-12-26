@@ -3943,7 +3943,7 @@ function _s3_cycle_tick_cap(cycle, state::_S3SceneState)
 	return varied ? cap : nothing
 end
 
-function _s3_capped_rounds!(p::Plot, key::Symbol, target::_CellTarget, state::_S3SceneState, pan::Bool, cap)
+function _s3_capped_rounds!(p::Plot, target::_CellTarget, state::_S3SceneState, pan::Bool, cap)
 	for _ in 1:_S3_REFIT_ROUNDS
 		changed = state.auto_camera && _s3_frame_camera!(p, target; fit_labels = true, pan = pan)
 		changed |= _s3_finish_ticks!(p, target, state; cap = cap)
@@ -4145,7 +4145,7 @@ function _s3_refit_rounds!(p::Plot, key::Symbol, target::_CellTarget, state::_S3
 		# (`_S3_CAP_CLOSER`); otherwise the cycle's best keeps the counts its
 		# axes' lengths give.
 		cap = _s3_cycle_tick_cap(view(snapshots, first_seen:length(snapshots)), state)
-		if cap !== nothing && _s3_capped_rounds!(p, key, target, state, pan, cap)
+		if cap !== nothing && _s3_capped_rounds!(p, target, state, pan, cap)
 			collisions, overflow = _s3_drawn_score(p, key)
 			score, best_score = (collisions, overflow), (best[1][1], best[1][2])
 			if score < best_score || (score == best_score && _s3_camera_distance(p, key) < _S3_CAP_CLOSER * best[3])

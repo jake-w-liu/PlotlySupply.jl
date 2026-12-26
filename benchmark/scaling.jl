@@ -430,7 +430,7 @@ end
 function scaling_report(rows, fits, rep, mem)
 	io = IOBuffer()
 	println(io, "### Size sweeps\n")
-	println(io, "| group | benchmark | n | unit | min time (ms) | max time (ms) | allocated (MB) |")
+	println(io, "| group | benchmark | n | unit | min time (ms) | max time (ms) | allocated (MiB) |")
 	println(io, "|---|---|---:|---|---:|---:|---:|")
 	for r in rows
 		@printf(io, "| %s | %s | %d | %s | %.2f | %.2f | %.2f |\n", r.group, r.name, r.n, r.unit,
@@ -444,7 +444,7 @@ function scaling_report(rows, fits, rep, mem)
 			f.time_exponent, f.bytes_exponent, f.expected)
 	end
 	println(io, "\n### Repeated mutators (median per call over the first and the last calls)\n")
-	println(io, "| case | calls | first (ms) | last (ms) | last/first time | first (KB) | last (KB) | last/first bytes | total (s) |")
+	println(io, "| case | calls | first (ms) | last (ms) | last/first time | first (KiB) | last (KiB) | last/first bytes | total (s) |")
 	println(io, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")
 	for r in rep
 		@printf(io, "| %s | %d | %.2f | %.2f | %.2f | %.1f | %.1f | %.2f | %.2f |\n", r.name, r.calls,
@@ -452,7 +452,7 @@ function scaling_report(rows, fits, rep, mem)
 			r.first_bytes / 1024, r.last_bytes / 1024, r.last_bytes / r.first_bytes, r.total)
 	end
 	println(io, "\n### Memory (what the figure keeps of the caller's data)\n")
-	println(io, "| case | n | input (MB) | figure beyond shared input (MB) | allocated per call (MB) | input shared by reference |")
+	println(io, "| case | n | input (MiB) | figure beyond shared input (MiB) | allocated per call (MiB) | input shared by reference |")
 	println(io, "|---|---:|---:|---:|---:|---|")
 	for m in mem
 		@printf(io, "| %s | %d | %.2f | %.2f | %.3f | %s |\n", m.name, m.n, m.user_bytes / 2^20,

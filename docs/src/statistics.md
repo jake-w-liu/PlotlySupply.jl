@@ -50,7 +50,11 @@ fig2 = plot_bar([1.0, 10.0, 100.0]; yscale = "log", yrange = (0.5, 200))
 ## Histograms
 
 [`plot_histogram`](@ref) bins samples. `nbinsx` is an approximate bin count
-(plotly rounds the bin width); `bins = (start, stop, width)` gives exact bins.
+(plotly rounds the bin width). For exact bins, set `bins = (start, stop, width)`.
+Each bin includes its left edge. A sample on a shared edge goes in the bin
+to its right. If `stop` falls on an edge, the last bin includes it. Otherwise
+the last bin extends to the next edge and excludes that edge.
+
 `histnorm` is `""` (counts), `"percent"`, `"probability"`, `"density"` or
 `"probability density"`. Several series in one call share their bins and are
 overlaid.
@@ -62,8 +66,9 @@ fig = plot_histogram([a, b]; bins = (-4, 5, 0.25), histnorm = "probability densi
     legend = ["control", "treated"], xlabel = "value")
 ```
 
-On a logarithmic binning axis plotly.js cannot bin, so the samples are counted
-in Julia and drawn as bars with bins of equal width in decades:
+On a logarithmic axis Julia counts the samples and draws the bars. Automatic
+bins have equal width in decades. Explicit bins use the original data units
+and must start above zero.
 
 ```julia
 sizes = exp.(2 .* randn(1000))
@@ -72,7 +77,9 @@ fig = plot_histogram(sizes; xscale = "log", xlabel = "particle size")
 
 [`plot_histogram2d`](@ref) counts pairs on a grid and colours the counts
 (`colornorm = :log` for counts that span decades). It takes the colour
-keywords of the field plots but no `legend`.
+keywords of the field plots but no `legend`. If either axis is logarithmic,
+only complete pairs with positive values on each logarithmic axis contribute
+to the bin edges and counts.
 
 ```julia
 x = randn(2000)

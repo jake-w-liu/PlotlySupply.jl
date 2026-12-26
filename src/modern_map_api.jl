@@ -179,19 +179,35 @@ end
 # The centre of a map that is zoomed in without one: the middle of its points
 # (plotly.js starts at 0°, 0°, in the sea). In longitude that is the middle of
 # the shortest arc that holds them all.
-function _map_data_centre(lon, lat, zoom, center_lon, center_lat)
-	(zoom isa Real && zoom > 0) || return center_lon, center_lat
-	finite(values) = Float64[v for v in values if v isa Real && !(v isa Bool) && isfinite(v)]
-	if center_lat === nothing
-		y = finite(lat)
-		isempty(y) || (center_lat = clamp(sum(extrema(y)) / 2, -85.0, 85.0))
+function _map_data_centre(points, zoom, center_lon, center_lat)
+	(zoom isa Real && zoom > 0 && (center_lon === nothing || center_lat === nothing)) ||
+		return center_lon, center_lat
+	# A gap in either coordinate hides the whole point. A latitude needs
+	# only running extrema, and only longitudes need sorting.
+	x = Float64[]
+	if center_lon === nothing && Base.IteratorSize(typeof(points)) isa Union{Base.HasLength, Base.HasShape}
+		sizehint!(x, length(points))
 	end
-	if center_lon === nothing
-		x = sort!(mod.(finite(lon), 360.0))
-		if !isempty(x)
-			gaps = [k == length(x) ? x[1] + 360 - x[k] : x[k + 1] - x[k] for k in eachindex(x)]
-			center_lon = rem(x[argmax(gaps)] + maximum(gaps) / 2 + 180, 360.0, RoundNearest)
+	south, north = Inf, -Inf
+	for (lon, lat) in points
+		(_fin_isfinite_real(lon) && _fin_isfinite_real(lat)) || continue
+		a, b = Float64(lon), Float64(lat)
+		(isfinite(a) && isfinite(b)) || continue
+		center_lon === nothing && push!(x, mod(a, 360.0))
+		south, north = min(south, b), max(north, b)
+	end
+	if center_lat === nothing && south <= north
+		center_lat = clamp((south + north) / 2, -85.0, 85.0)
+	end
+	if !isempty(x)
+		sort!(x)
+		# The complement of the widest gap is the shortest covering arc.
+		widest, edge = -Inf, 0.0
+		for k in eachindex(x)
+			gap = (k == length(x) ? first(x) + 360 : x[k + 1]) - x[k]
+			gap > widest && ((widest, edge) = (gap, x[k]))
 		end
+		center_lon = rem(edge + widest / 2 + 180, 360.0, RoundNearest)
 	end
 	return center_lon, center_lat
 end
@@ -234,9 +250,10 @@ function _apply_map_layout_options!(
 	if centre_on_data
 		# A map zoomed in that has no centre yet: the middle of its points.
 		centre = _cmn_mapping_get(get(_plot_layout(fig).fields, :map, nothing), :center)
-		traces = [t for t in _plot_data(fig) if t isa GenericTrace && string(get(t.fields, :subplot, "map")) == "map"]
-		points(letter) = Iterators.flatten(v for v in (get(t.fields, letter, nothing) for t in traces) if v isa AbstractVector)
-		lon, lat = _map_data_centre(points(:lon), points(:lat), zoom, center_lon, center_lat)
+		points = Iterators.flatten(zip(t.fields[:lon], t.fields[:lat]) for t in _plot_data(fig)
+			if t isa GenericTrace && string(get(t.fields, :subplot, "map")) == "map" &&
+				get(t.fields, :lon, nothing) isa AbstractVector && get(t.fields, :lat, nothing) isa AbstractVector)
+		lon, lat = _map_data_centre(points, zoom, center_lon, center_lat)
 		_cmn_mapping_get(centre, :lon) === nothing && (center_lon = lon)
 		_cmn_mapping_get(centre, :lat) === nothing && (center_lat = lat)
 	end
@@ -502,7 +519,7 @@ function plot_scattermap(
 		height = height,
 		fontsize = fontsize,
 	)
-	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
+	center_lon, center_lat = _map_data_centre(zip(lon, lat), zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _geo_scatter_trace(
 		"scattermap",
@@ -882,7 +899,7 @@ function plot_densitymap(
 		height = height,
 		fontsize = fontsize,
 	)
-	center_lon, center_lat = _map_data_centre(lon, lat, zoom, center_lon, center_lat)
+	center_lon, center_lat = _map_data_centre(zip(lon, lat), zoom, center_lon, center_lat)
 	layout = _map_layout(style, zoom, center_lon, center_lat; who = who)
 	built = _densitymap_trace(
 		lon,
